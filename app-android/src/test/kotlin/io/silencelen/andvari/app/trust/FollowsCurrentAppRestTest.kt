@@ -41,7 +41,7 @@ class FollowsCurrentAppRestTest {
     fun theExportIsADialogOverTheScreenItWasAskedFrom() {
         val panel = src("VaultTransferScreens.kt").substringAfter("internal fun ExportPanel(").substringBefore("/** What writing an export file came to. */")
         assertTrue("AlertDialog(" in panel)
-        assertTrue("onDismissRequest = { if (idle) c.closeExport() }" in panel, "the way out waits while a file is being made")
+        assertTrue("onDismissRequest = { if (idle) leave.press { c.closeExport() } }" in panel, "the way out waits while a file is being made")
         val confirm = panel.substringAfter("confirmButton = {").substringBefore("dismissButton =")
         assertTrue("saver.launch(" in confirm && "ExternalExcursion.begin()" in confirm, "the main action picks where the file goes")
         assertTrue("c.closeExport()" in panel.substringAfter("dismissButton ="))

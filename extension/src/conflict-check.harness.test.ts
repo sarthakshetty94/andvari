@@ -222,11 +222,12 @@ withRig("a card's save loses its answer, a second expiry is typed and pressed, a
   const cardId = crypto.randomUUID();
   rig.write(cardId, { type: "card", name: "Visa", card } as CardDoc);
   await rig.sync();
+  let seq: unknown; // of the question that the page drew last: its press names it
   const caught = async (expYear: string): Promise<void> => {
-    await rig.w.page({ type: "captureCard", fields: { ...card, expYear } }, TAB, SITE);
+    seq = (await rig.w.page({ type: "captureCard", fields: { ...card, expYear } }, TAB, SITE))?.pending?.seq;
     await new Promise((r) => setTimeout(r, 1_600)); // the worker takes the same number twice in one moment for one capture
   };
-  const pressCard = (): Promise<any> => rig.w.page({ type: "resolvePendingCardSave", action: "save" }, TAB, SITE);
+  const pressCard = (): Promise<any> => rig.w.page({ type: "resolvePendingCardSave", action: "save", seq }, TAB, SITE);
   await caught("2031");
   const lost = await withAnswersLost(rig, pressCard, cardId);
   assert.equal(lost?.ok, false, why(rig, lost));

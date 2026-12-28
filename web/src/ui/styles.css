@@ -293,6 +293,10 @@ input.mono, textarea.mono { font-family: var(--mono); font-size: 13px; }
    in the sans. */
 .item-editor :is(input, textarea, select) { font-size: 16px; }
 .item-editor select.mono { font-family: var(--mono); }
+/* A vault picker (VaultPicker.tsx): a long name is cut at the control's edge. The owner of the chosen vault is read whole
+   on a line of its own under the control: it wraps, is never cut, and a disabled control does not dim it. */
+.vault-pick { min-width: 0; text-overflow: ellipsis; }
+.vault-owner-line { margin-top: 6px; font-size: 13px; color: var(--ink-dim); overflow-wrap: anywhere; }
 /* H52 (audit 2026-09-13) — the port of the popup's a11y 7b rule that web never got: with no
    author colour, placeholders fell to the UA default, which on the light theme's #fff inputs is
    Chromium's darkgray at ≈2.4:1 (Firefox: the text colour at 0.54 alpha, ≈3.6:1) — and differs
@@ -485,7 +489,7 @@ label.prompt { font-size: 13px; color: var(--ink-dim); }
 /* Sort/facet row — tucks under the toolbar, which owns the top
    margin; small selects so it reads as list furniture, not another action row. */
 .listctl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: -6px 0 16px; }
-.listctl select { width: auto; font-size: 13px; }
+.listctl select { width: auto; max-width: min(100%, 22em); font-size: 13px; text-overflow: ellipsis; }
 
 /* ---- toolbar dropdown (Export ▾) ---- */
 .menu-wrap { position: relative; display: inline-flex; }
@@ -543,8 +547,9 @@ label.prompt { font-size: 13px; color: var(--ink-dim); }
 /* A vault's owner (the Sharing list): read whole, never cut short with an ellipsis; a long label wraps instead. */
 .item .sub.owner { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .item .tag { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-faint); border: 1px solid var(--edge); border-radius: 5px; padding: 2px 6px; }
-/* A shared vault's name is shown as it was typed, never in forced capitals; the chip keeps its border and size. */
-.item .tag.vault-name { text-transform: none; }
+/* A shared vault's name is shown as it was typed, never in forced capitals; the chip keeps its border and size, and is cut
+   before it takes the item's room. */
+.item .tag.vault-name { text-transform: none; max-width: 45%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---- card chips ---- */
 /* The .item .tag geometry restated: these render OUTSIDE list rows too (editor label badge,
@@ -728,8 +733,18 @@ label.prompt { font-size: 13px; color: var(--ink-dim); }
 .attach-name.two-line { white-space: normal; }
 .attach-name.two-line .attach-title { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .attach-name.two-line .attach-sub { display: block; font-size: 13px; overflow-wrap: anywhere; }
-/* The backup's list of vaults: the name and any same-name tail are read whole, so the title wraps instead of being cut. */
-.attach-name.two-line.export-vault .attach-title { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+/* The backup's list of vaults: the name wraps, in ink, over its owner's quiet line. Nothing of it is drawn outside its own box,
+   such as the many marks one letter can have, so it never covers that line. */
+.attach-name.two-line.export-vault .attach-title { white-space: normal; overflow: hidden; text-overflow: clip; overflow-wrap: anywhere; padding: 2px 0; font-size: 14px; color: var(--ink); }
+/* People in a list: a name is read whole. A short one stands beside its controls; a longer one takes the row's first line and
+   wraps, and the controls go under it together. */
+.attach-list.people .attach-row { flex-wrap: wrap; }
+.attach-list.people .attach-name { flex: 1 1 auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.attach-list.people .row-controls { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.attach-list.people .attach-name + .tag { margin-left: auto; }
+/* A contact to choose: the name beside the button, a note under the name. */
+.attach-list.people label .attach-name { flex-basis: 8em; }
+.attach-list.people label .muted { flex: 1 0 100%; padding-left: 33px; }
 
 /* ---- a list of people that is read, not typed into (the move's members): plain lines, not field boxes ---- */
 .member-lines { display: flex; flex-direction: column; margin: 10px 0; border-top: 1px solid var(--edge); }

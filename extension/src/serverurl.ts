@@ -72,12 +72,12 @@ export async function getServerUrl(area: ServerUrlArea | null = trustedStore()):
   }
 }
 
-/** Persist a server origin (canonical first). Throws on an origin outside the grammar and rethrows a store failure. */
-export async function setServerUrl(url: string, area: ServerUrlArea | null = trustedStore()): Promise<string> {
+/** Persist a server origin (canonical first), and [also] in the same write. Throws on an origin outside the grammar and rethrows a store failure. */
+export async function setServerUrl(url: string, area: ServerUrlArea | null = trustedStore(), also: Readonly<Record<string, unknown>> = {}): Promise<string> {
   const canonical = canonicalizeServerUrl(url);
   if (canonical === null || canonical === NO_SERVER_ORIGIN) throw new Error(ORIGIN_REFUSED);
   if (!area) throw new Error("trusted store unavailable");
-  await area.set({ [SERVER_URL_KEY]: canonical });
+  await area.set({ ...also, [SERVER_URL_KEY]: canonical });
   return canonical;
 }
 

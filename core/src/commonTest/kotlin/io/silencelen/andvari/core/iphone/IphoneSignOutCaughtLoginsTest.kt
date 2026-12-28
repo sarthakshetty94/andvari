@@ -1,10 +1,14 @@
 package io.silencelen.andvari.core.iphone
 
+import io.silencelen.andvari.core.app.AppApi
 import io.silencelen.andvari.core.app.CopyKey
 import io.silencelen.andvari.core.app.CopyLine
 import io.silencelen.andvari.core.app.InMemorySaveQueue
+import io.silencelen.andvari.core.app.LinksApi
+import io.silencelen.andvari.core.app.OpenedInvite
 import io.silencelen.andvari.core.app.SaveQueueStore
 import io.silencelen.andvari.core.app.SendFirstResult
+import io.silencelen.andvari.core.app.ServerResult
 import io.silencelen.andvari.core.app.SignOutCheck
 import io.silencelen.andvari.core.app.content.QueueEntries
 import io.silencelen.andvari.core.app.content.QueueEntry
@@ -16,13 +20,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 
 /**
  * A login that autofill caught while the vault was closed waits on this phone until the vault opens, and a sign-out
- * deletes it. The iPhone's question says so, last of what would be lost, wherever it is asked: in Settings, on the lock
- * screen, before a kept account is signed out, and on the page of a switch to another server. Only the logins of the
- * account that goes are counted.
+ * deletes it, except over a stopped copy. The iPhone's question says so, last of what would be lost, wherever it is asked:
+ * in Settings, on the lock screen, before a kept account is signed out, and on the page of a switch to another server.
+ * Only the logins of the account that goes are counted.
  */
 class IphoneSignOutCaughtLoginsTest {
     private val one = "1 login from autofill for this account hasn't been saved yet. If you continue, it's lost."
@@ -40,7 +43,13 @@ class IphoneSignOutCaughtLoginsTest {
         check: SignOutCheck, caught: Int?, step: SignOutStep = SignOutStep.FIRST, switching: Boolean = false,
         answer: SendFirstResult? = null, sending: Boolean = false,
     ): List<String> =
-        assertNotNull(IphoneSentences.signOutAsk(SignOutAskState(step, check, answer, sending, switching, caught = caught))).lines.map { it.shown() }
+        assertNotNull(IphoneSentences.signOutAsk(SignOutAskState(step, counting(check, caught), answer, sending, switching))).lines.map { it.shown() }
+
+    /** [check] with [caught] logins that go with the sign-out, as the engine makes it. Everything else in it stays. */
+    private fun counting(check: SignOutCheck, caught: Int?) = SignOutCheck(
+        check.unsentChanges, check.canSendFirst, check.origin, check.userId, check.restoredStop, check.unopenableCopy,
+        check.unlockTriesAgain, check.heldCopies, check.vaultOpen, caught, check.formerOrigins, check.queuedPasskeys,
+    )
 
     @Test
     fun theyAreSaidLastOfWhatIsLostAtBothSteps() {
@@ -67,8 +76,8 @@ class IphoneSignOutCaughtLoginsTest {
         assertEquals(listOf(own), said(check(null, null, unopenable = true), 0), "no login")
     }
 
-    /** The screens over the made-up engine, on a phone that holds the logins autofill caught. */
-    private class Bed(scene: FakeScene = FakeScene.VAULTS, ready: (FakeAppApi) -> Unit = {}) {
+    /** The screens over the made-up engine ([over]: with some of its answers changed), on a phone that holds the logins autofill caught. */
+    private class Bed(scene: FakeScene = FakeScene.VAULTS, over: (FakeAppApi) -> AppApi = { it }, ready: (FakeAppApi) -> Unit = {}) {
         val crashes = Crashes()
         val engine: FakeAppApi = fake(scene).also(ready)
         private val own: SignOutCheck = assertNotNull(engine.signOutCheck(), "the bed: an account to sign out")
@@ -76,11 +85,16 @@ class IphoneSignOutCaughtLoginsTest {
 
         /** The logins as the phone reads them. */
         var store: SaveQueueStore = queue
+            set(value) {
+                field = value
+                engine.script.caughtQueue = value
+            }
         var now = 0L
-        val m = IphoneTrustModel(engine, crashes.scope, JOIN_BASE, { now }, caughtLogins = { count -> count(store) }).also { it.asksQuickByItself = false }
+        val m = IphoneTrustModel(over(engine), crashes.scope, JOIN_BASE, { now }).also { it.asksQuickByItself = false }
         val screens = IphoneScreens(m, crashes.scope, {})
 
         init {
+            engine.script.caughtQueue = queue
             seen()
         }
 
@@ -102,9 +116,13 @@ class IphoneSignOutCaughtLoginsTest {
             tap("vault.settings.signOut")
         }
 
-        /** The yes of the second step, once that step has been on show for its hold. */
-        fun yesOfTheSecondStep() {
+        /** The question on show has stood long enough for its yes to count. */
+        fun read() {
             now += IphoneTrustModel.SIGN_OUT_SECOND_YES_HOLD_MS
+        }
+
+        fun yesOfTheSecondStep() {
+            read()
             tap("$ASK.yes.second")
         }
 
@@ -129,6 +147,7 @@ class IphoneSignOutCaughtLoginsTest {
         b.catches("a")
         b.askToSignOut()
         assertEquals(listOf(one), b.lines(ASK))
+        b.read()
         b.tap("$ASK.yes.first")
         assertEquals(false, b.signedIn, "the one yes signs out")
         b.crashes.none()
@@ -151,10 +170,14 @@ class IphoneSignOutCaughtLoginsTest {
         b.catches("a")
         b.askToSignOut()
         assertEquals(listOf(one), b.lines(ASK), "the question opens with one login")
+        b.read()
         b.catches("b")
         b.tap("$ASK.yes.first")
         assertEquals(true, b.signedIn, "the yes to one login does not delete two")
         assertEquals(listOf(two), b.lines(ASK), "the question stands, with the new count")
+        b.tap("$ASK.yes.first")
+        assertEquals(true, b.signedIn, "nor does the second touch of a double tap: the new count is still unread")
+        b.read()
         b.tap("$ASK.yes.first")
         assertEquals(false, b.signedIn, "with nothing caught since, the same yes signs out")
         b.crashes.none()
@@ -223,15 +246,76 @@ class IphoneSignOutCaughtLoginsTest {
         b.seen()
         assertEquals(listOf(one), b.lines(IphoneOpenedRows.UNSENT), "before any tap")
         b.theSwitchsQuestionIsClosed()
+        // The other question has stood long enough for a yes. The hold of the switch's own starts when it opens.
+        b.read()
         b.tap(IphoneOpenedRows.SWITCH)
         assertEquals(true, b.signedIn, "the first tap signs nobody out")
         assertEquals(listOf(one), b.lines(IphoneOpenedRows.UNSENT), "after the first tap")
+        b.tap(IphoneOpenedRows.SWITCH)
+        assertEquals(true, b.signedIn, "nor does the second touch of a double tap: the line is still unread")
         b.crashes.none()
         val none = Bed(FakeScene.OPENED_OTHER_INSTANCE)
         none.theSwitchsQuestionIsClosed()
         none.tap(IphoneOpenedRows.SWITCH)
         assertEquals(false, none.signedIn, "with no such login, the same tap signs out")
         none.crashes.none()
+    }
+
+    private fun Bed.press(id: String): IphoneRow.Press = assertIs(all().single { it.id == id }, id)
+
+    /** Where the switch's own tap deletes these logins, with no second question, its press is red as the yes of a question is. */
+    @Test
+    fun theSwitchIsRedWhereItsOwnTapDeletesThem() {
+        val b = Bed(FakeScene.OPENED_OTHER_INSTANCE)
+        b.catches("a")
+        b.seen()
+        assertEquals(listOf(one), b.lines(IphoneOpenedRows.UNSENT), "the bed: the only loss")
+        assertEquals(IphonePressStyle.DANGER, b.press(IphoneOpenedRows.SWITCH).style, "the press")
+        b.read()
+        b.tap(IphoneOpenedRows.SWITCH)
+        assertEquals(false, b.signedIn, "its tap signs out, with no second question")
+        b.crashes.none()
+    }
+
+    /** Over a copy that cannot be opened, the same tap deletes the copy: its press is red there too. */
+    @Test
+    fun theSwitchIsRedOverACopyThatCannotBeOpened() {
+        val unopenable = SignOutCheck(null, false, "https://home.example", "u1", unopenableCopy = true)
+        val taken = ArrayList<SignOutCheck>()
+        val b = Bed(FakeScene.OPENED_OTHER_INSTANCE, over = { engine ->
+            object : AppApi by engine {
+                override fun signOutCheck(): SignOutCheck = unopenable
+                override val links: LinksApi = object : LinksApi by engine.links {
+                    override suspend fun switchInstanceConfirmed(prompt: OpenedInvite.OtherInstance, check: SignOutCheck): ServerResult {
+                        taken += check
+                        return ServerResult.DONE
+                    }
+                }
+            }
+        })
+        assertEquals(listOf(words(CopyKey.SIGN_OUT_COPY_UNOPENABLE)), b.lines(IphoneOpenedRows.UNSENT), "the bed: the only loss")
+        assertEquals(IphonePressStyle.DANGER, b.press(IphoneOpenedRows.SWITCH).style, "the press")
+        b.tap(IphoneOpenedRows.SWITCH)
+        assertEquals(listOf(unopenable), taken, "its tap goes on with the switch, with no second question")
+        b.crashes.none()
+    }
+
+    /** Where nothing is lost, or a second question with a red yes comes first, the switch's press stays neutral. */
+    @Test
+    fun twin_theSwitchStaysNeutralWhereItsOwnTapGivesNothingUp() {
+        val none = Bed(FakeScene.OPENED_OTHER_INSTANCE)
+        assertEquals(emptyList(), none.lines(IphoneOpenedRows.UNSENT), "the bed: nothing is lost")
+        assertEquals(IphonePressStyle.SECOND, none.press(IphoneOpenedRows.SWITCH).style, "nothing is lost")
+        none.crashes.none()
+        val more = Bed(FakeScene.OPENED_OTHER_INSTANCE) { it.offlineSave("Bank") }
+        more.catches("a")
+        more.seen()
+        assertEquals(2, more.lines(IphoneOpenedRows.UNSENT).size, "the bed: a change not sent, and a login")
+        assertEquals(IphonePressStyle.SECOND, more.press(IphoneOpenedRows.SWITCH).style, "a second question comes first")
+        more.tap(IphoneOpenedRows.SWITCH)
+        assertEquals(SignOutStep.SECOND, more.step, "that question")
+        assertEquals(IphonePressStyle.DANGER, more.press(IphoneOpenedRows.SWITCH_YES).style, "its yes")
+        more.crashes.none()
     }
 
     @Test
@@ -245,15 +329,15 @@ class IphoneSignOutCaughtLoginsTest {
         b.crashes.none()
     }
 
-    /** The sign-out of a copy stopped at a jump of the server's counter keeps the caught logins for the next sign-in. */
+    /** The sign-out of a copy stopped at a jump of the server's counter keeps the caught logins for the next sign-in, and says so. */
     @Test
-    fun twin_aStoppedCopyKeepsThemAndSaysNothingOfThem() {
+    fun aStoppedCopyKeepsThemAndSaysSo() {
         val b = Bed { it.script.jumpStopsTheCopy() }
         b.catches("a")
         b.askToSignOut()
         assertEquals(true, b.m.signOutAskShown.value.check?.restoredStop, "the bed: a stopped copy")
         assertEquals(words(CopyKey.RESTORED_KEEP_SAVES), b.lines(ASK).firstOrNull(), "the question about a backup file is first")
-        assertNull(b.lines(ASK).firstOrNull { "autofill" in it })
+        assertEquals(listOf(words(CopyKey.SIGN_OUT_CAUGHT_LOGINS_KEPT_ONE)), b.lines(ASK).filter { "autofill" in it })
         b.crashes.none()
     }
 

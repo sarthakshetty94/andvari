@@ -208,16 +208,15 @@ enum class SignOutStep {
      */
     FIRST,
 
-    /** The second confirmation, over a check that needs one ([SignOutCheck.needsConfirmation]). */
+    /** The second confirmation, where more would be lost than logins autofill caught ([SignOutCheck.losesMoreThanCaughtLogins]). */
     SECOND,
 }
 
 /**
  * Where one sign-out confirmation stands: its [step], the engine's [check] as it shows it, what the last "try sending
  * them first" answered ([sendAnswer]), whether that is running ([sending]), whether it is the switch to another
- * server's invitation ([switching]) rather than a plain sign-out, whether the first answer over a copy that cannot be
- * opened, the opening tried again, is running ([trying]), and how many logins autofill caught for the check's account
- * would go with the sign-out, read with the check ([caught]; null: this phone cannot tell).
+ * server's invitation ([switching]) rather than a plain sign-out, and whether the first answer over a copy that cannot be
+ * opened, the opening tried again, is running ([trying]).
  */
 class SignOutAskState internal constructor(
     val step: SignOutStep,
@@ -226,12 +225,27 @@ class SignOutAskState internal constructor(
     val sending: Boolean,
     val switching: Boolean,
     val trying: Boolean = false,
-    caught: Int? = 0,
 ) {
-    /** [caught], held as a plain number as every value here is: below 0 where this phone cannot tell. */
-    private val caughtOrUnknown: Int = caught ?: -1
+    /** How many logins autofill caught go with the sign-out, as the engine counted them for [check]; null: this phone cannot tell. */
+    val caught: Int? get() = if (check == null) 0 else check.caughtLogins
 
-    val caught: Int? get() = caughtOrUnknown.takeIf { it >= 0 }
+    /**
+     * The first step's yes ends the session itself, with no second question after it: no more is lost than logins that
+     * autofill caught ([SignOutCheck.losesMoreThanCaughtLogins]), or the copy cannot be opened ([SignOutCheck.unopenableCopy]).
+     */
+    val endsAtOnce: Boolean get() = check == null || check.unopenableCopy || !check.losesMoreThanCaughtLogins
+
+    /**
+     * This step's yes counts only once what it answers has been on show for the hold
+     * ([IphoneTrustModel.signOutYesMayCount]): the second step's yes, and the first step's where it [endsAtOnce] and a
+     * line says what autofill left, or what andvari still has to tell.
+     */
+    internal val yesIsHeld: Boolean get() = when (step) {
+        SignOutStep.CLOSED -> false
+        SignOutStep.FIRST -> endsAtOnce &&
+            (caught != 0 || check?.caughtKeptLine != null || check?.passkeysLine != null || check?.notedLines.orEmpty().isNotEmpty())
+        SignOutStep.SECOND -> true
+    }
 }
 
 /** The second step of forgetting an account whose deletion got no answer, open for the engine's [check]. */

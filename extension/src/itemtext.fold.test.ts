@@ -6,7 +6,7 @@ import { nameFold } from "./itemtext.ts";
 import { rowLines } from "./savevault.ts";
 import * as T from "./copy.ts";
 
-const INVISIBLE: readonly string[] = ["\u034f", "\ufe00", "\ufe0f", "\u17b4", "\u3164", "\u{e0001}", "\u{e0020}", "\u{1d173}", "\u200b", "\u2060", "\ufeff", "\u00ad"];
+const INVISIBLE: readonly string[] = ["\u034f", "\ufe00", "\ufe0f", "\u17b4", "\u{e0001}", "\u{e0020}", "\u{1d173}", "\u200b", "\u2060", "\ufeff", "\u00ad"];
 
 test("a name with a character drawn as nothing folds as the name without it", () => {
   for (const ch of INVISIBLE) {

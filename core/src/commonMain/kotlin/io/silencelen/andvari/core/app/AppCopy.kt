@@ -103,6 +103,18 @@ enum class CopyKey(
     /** §3.11: a deletion met an unverified head dated more than a day ahead; nothing was signed (FS-R7). */
     DELETION_FAR_FUTURE("One of your shared vaults reports a time far in the future. Try again later."),
 
+    /**
+     * [DeletionResult.UNREACHABLE]: the deletion stopped because something that andvari asks the server before the request, or
+     * after the server refused it, got no answer or an error. This try deleted nothing.
+     */
+    DELETION_NOTHING_DELETED("andvari couldn't get what it needed from the server, so nothing was deleted this time. Check your connection and try again in a moment."),
+
+    /**
+     * [DeletionResult.STALE]: the page has changed since the person opened it (other vaults, or other counts), and shows what
+     * holds now.
+     */
+    DELETION_PAGE_CHANGED("Nothing was deleted: this page has changed since you opened it. It's up to date now. Check it, then confirm again if you still want to delete your account."),
+
     /** §3.11: {0} the member's name (their label where pinned, else as the server names them). */
     MEMBER_DELETED_BY_OPERATOR("{0}'s account was deleted by the server's operator."),
     REMOVE_FROM_THE_LIST("Remove from the list"),
@@ -567,7 +579,7 @@ enum class CopyKey(
      * the server is forgotten with the account, its pin and address included. {0} the account's address,
      * {1} the server's name, {2} its address, all as this device knew them before the deletion.
      */
-    ACCOUNT_DELETED_SERVER_FORGOTTEN("{0} on {1} ({2}) was deleted. Everything only that account held is gone from the server, and nothing of it is left on this device. This device has also forgotten {1}: to use it again, connect to it by its address, as on a new device."),
+    ACCOUNT_DELETED_SERVER_FORGOTTEN("{0} on {1} ({2}) was deleted. Everything only that account held is gone from the server. This device has also forgotten {1}: to use it again, connect to it by its address, as on a new device."),
 
     /** [ForgetUnknownDeletion.unsentLine]: {0} the number of changes made here and not sent that go (more than one). */
     DELETION_UNKNOWN_FORGET_UNSENT("{0} changes on this device haven't synced yet. If you continue, any the server doesn't have are lost."),
@@ -577,6 +589,18 @@ enum class CopyKey(
 
     /** [ForgetUnknownDeletion.unsentLine] where every change made here was sent. */
     DELETION_UNKNOWN_FORGET_ALL_SENT("Every change on this device has synced."),
+
+    /** [ForgetUnknownDeletion.unsentLine] where nothing waits unsent but vaults kept under Recently removed go ([ForgetUnknownDeletion.heldCopies] not 0): never "every change synced" of them. */
+    DELETION_UNKNOWN_FORGET_ALL_SENT_KEPT("Every change on this device has synced, except any in vaults kept under Recently removed."),
+
+    /** [ForgetUnknownDeletion.heldLine]: one vault kept under Recently removed goes. */
+    DELETION_UNKNOWN_FORGET_HELD_ONE("Forgetting this account deletes the vault kept on this device under Recently removed, with any changes in it that aren't saved anywhere else."),
+
+    /** [ForgetUnknownDeletion.heldLine]: {0} vaults kept under Recently removed go. */
+    DELETION_UNKNOWN_FORGET_HELD("Forgetting this account deletes the {0} vaults kept on this device under Recently removed, with any changes in them that aren't saved anywhere else."),
+
+    /** [ForgetUnknownDeletion.heldLine]: this device cannot tell whether vaults are kept under Recently removed. */
+    DELETION_UNKNOWN_FORGET_HELD_UNKNOWN("andvari can't tell whether vaults are kept on this device under Recently removed. Forgetting this account deletes any that are, with any changes in them that aren't saved anywhere else."),
 
     /**
      * [ForgetServerCheck.countLine] where this device cannot count the changes made here that never reached the server,
@@ -588,6 +612,216 @@ enum class CopyKey(
      */
     FORGET_SERVER_UNSENT_UNKNOWN("andvari can't tell whether changes on this device haven't synced yet. If you continue, any that haven't are lost when you forget this server."),
 
+    /**
+     * [ForgetServerCheck.countLine] in place of [RESTORED_UNSENT_MANY] where an account that signed out on this device made
+     * some of the {0} changes: a sign-out leaves no copy here, so the line names none.
+     */
+    FORGET_SERVER_UNSENT_MANY("{0} changes made on this device haven't synced. Any the server doesn't have are lost when you forget this server."),
+
+    /** As [FORGET_SERVER_UNSENT_MANY], for one change. */
+    FORGET_SERVER_UNSENT_ONE("1 change made on this device hasn't synced. If the server doesn't have it, it's lost when you forget this server."),
+
+    /** [ForgetServerCheck.heldLine]: forgetting the server also removes the 1 vault kept here under Recently removed, with its parked changes. */
+    FORGET_HELD_LOST_ONE("Forgetting this server deletes the vault kept on this device under Recently removed, with any changes in it that aren't saved anywhere else. To keep its items, first choose “Copy its items to your personal vault” under Recently removed."),
+
+    /** [ForgetServerCheck.heldLine]: {0} how many vaults kept here under Recently removed forgetting the server also removes, with their parked changes. */
+    FORGET_HELD_LOST("Forgetting this server deletes the {0} vaults kept on this device under Recently removed, with any changes in them that aren't saved anywhere else. To keep their items, first choose “Copy its items to your personal vault” for each one under Recently removed."),
+
+    /** [ForgetServerCheck.heldLine] where the held count cannot be told: the vaults kept here under Recently removed, if any, go with the forgetting. */
+    FORGET_HELD_UNKNOWN("andvari can't tell whether vaults are kept on this device under Recently removed. Forgetting this server deletes any that are, with any changes in them that aren't saved anywhere else. If you want to keep any, first open your vault and look under Recently removed. That list may not show all of them."),
+
+    /** [ForgetServerCheck.heldLine] where a copy there is stopped ([ForgetServerCheck.restoredStop]): nothing can be copied out of it, so the line ends before any pointer. One vault. */
+    FORGET_HELD_LOST_ONE_STOPPED("Forgetting this server deletes the vault kept on this device under Recently removed, with any changes in it that aren't saved anywhere else."),
+
+    /** As [FORGET_HELD_LOST_ONE_STOPPED] for {0} vaults. */
+    FORGET_HELD_LOST_STOPPED("Forgetting this server deletes the {0} vaults kept on this device under Recently removed, with any changes in them that aren't saved anywhere else."),
+
+    /** As [FORGET_HELD_LOST_ONE_STOPPED] where the held count cannot be told. */
+    FORGET_HELD_UNKNOWN_STOPPED("andvari can't tell whether vaults are kept on this device under Recently removed. Forgetting this server deletes any that are, with any changes in them that aren't saved anywhere else."),
+
+    /** [ForgetServerCheck.caughtLine]: one login autofill caught for an account of this server waits, and the forgetting deletes it. */
+    FORGET_CAUGHT_LOGINS_LOST_ONE("1 login from autofill hasn't been saved yet. If you continue, it's lost."),
+
+    /** [ForgetServerCheck.caughtLine]: {0} logins autofill caught for the accounts of this server wait, and the forgetting deletes them. */
+    FORGET_CAUGHT_LOGINS_LOST_MANY("{0} logins from autofill haven't been saved yet. If you continue, they're lost."),
+
+    /** [ForgetServerCheck.caughtLine] where the save queue cannot be read now. */
+    FORGET_CAUGHT_LOGINS_UNKNOWN("andvari can't tell whether logins from autofill are still waiting to be saved. If you continue, any that are waiting are lost."),
+
+    /**
+     * [CaughtLoginsCount.line], in a question about one account that names it (the forgetting after an unanswered deletion,
+     * the held operator account's removal, the account's deletion): one login autofill caught for it waits and goes.
+     * Android's sign-out words.
+     */
+    CAUGHT_LOGINS_LOST_ONE("1 login from autofill for this account hasn't been saved yet. If you continue, it's lost."),
+
+    /** As [CAUGHT_LOGINS_LOST_ONE] for {0} logins. */
+    CAUGHT_LOGINS_LOST_MANY("{0} logins from autofill for this account haven't been saved yet. If you continue, they're lost."),
+
+    /** As [CAUGHT_LOGINS_LOST_ONE] where the save queue cannot be read now. */
+    CAUGHT_LOGINS_UNKNOWN("andvari can't tell whether logins from autofill for this account are still waiting to be saved. If you continue, any that are waiting are lost."),
+
+    /**
+     * The sign-out's question over a stopped copy: one login autofill caught for the account waits, and the sign-out keeps
+     * it. andvari can save it only after the account signs in here again, and only while the login is less than 30 days old
+     * ([SaveQueue.MAX_AGE_MS]).
+     */
+    SIGN_OUT_CAUGHT_LOGINS_KEPT_ONE("1 login from autofill for this account hasn't been saved yet, and a backup file doesn't include it. It stays on this device, but andvari can save it only if you sign in to this account here again before the login is 30 days old."),
+
+    /** As [SIGN_OUT_CAUGHT_LOGINS_KEPT_ONE] for {0} logins. */
+    SIGN_OUT_CAUGHT_LOGINS_KEPT_MANY("{0} logins from autofill for this account haven't been saved yet, and a backup file doesn't include them. They stay on this device, but andvari can save each of them only if you sign in to this account here again before that login is 30 days old."),
+
+    /** As [SIGN_OUT_CAUGHT_LOGINS_KEPT_ONE] where the save queue cannot be read now. */
+    SIGN_OUT_CAUGHT_LOGINS_KEPT_UNKNOWN("andvari can't tell whether logins from autofill for this account are still waiting to be saved. A backup file doesn't include them. Any that are waiting stay on this device, but andvari can save each of them only if you sign in to this account here again before that login is 30 days old."),
+
+    /**
+     * As [SIGN_OUT_CAUGHT_LOGINS_KEPT_ONE], in the question of forgetting the account after a deletion that got no answer:
+     * where the account was deleted, nothing can open the login anymore.
+     */
+    DELETION_UNKNOWN_FORGET_CAUGHT_LOGINS_KEPT_ONE("1 login from autofill for this account hasn't been saved yet, and a backup file doesn't include it. It stays on this device, but andvari can save it only if you sign in to this account here again before the login is 30 days old. If the account was deleted, that's not possible, so make sure you still have the password."),
+
+    /** As [DELETION_UNKNOWN_FORGET_CAUGHT_LOGINS_KEPT_ONE] for {0} logins. */
+    DELETION_UNKNOWN_FORGET_CAUGHT_LOGINS_KEPT_MANY("{0} logins from autofill for this account haven't been saved yet, and a backup file doesn't include them. They stay on this device, but andvari can save each of them only if you sign in to this account here again before that login is 30 days old. If the account was deleted, that's not possible, so make sure you still have the passwords."),
+
+    /** As [DELETION_UNKNOWN_FORGET_CAUGHT_LOGINS_KEPT_ONE] where the save queue cannot be read now. */
+    DELETION_UNKNOWN_FORGET_CAUGHT_LOGINS_KEPT_UNKNOWN("andvari can't tell whether logins from autofill for this account are still waiting to be saved. A backup file doesn't include them. Any that are waiting stay on this device, but andvari can save each of them only if you sign in to this account here again before that login is 30 days old. If the account was deleted, that's not possible, so make sure you still have the passwords."),
+
+    /**
+     * In a question that forgets a server or takes an account off this device, whether that account's vault is open here or
+     * not: that account's note holds a deletion that a lock cut short. No name and no number, because anyone may be reading.
+     */
+    UNTOLD_DELETION("Earlier, andvari locked while an item was being deleted, so it may still be in the vault."),
+
+    /**
+     * As [UNTOLD_DELETION]: the note holds changes that weren't saved (a save, an import's items, a file, a version, an edit,
+     * an item being added, an editor's end), or the mark of an editor with work not saved. That editor can be open now, so
+     * the line names no time.
+     */
+    UNTOLD_NOT_SAVED("Some changes made on this device haven't been saved at all."),
+
+    /** As [UNTOLD_DELETION]: the note holds a move, a copy or a restore that a lock cut short. */
+    UNTOLD_UNFINISHED("Earlier, andvari locked during a move, a copy or a restore, so it may not have finished."),
+
+    /** As [UNTOLD_DELETION]: the note holds a new password andvari made for a login. */
+    UNTOLD_NEW_PASSWORD("Earlier, andvari made a new password for a login. Check in the vault which password that login has now."),
+
+    /** As [UNTOLD_DELETION]: the note's mark of loss lines that couldn't be shown, or the record of loss lines not yet seen (read or not), is there. */
+    UNTOLD_MESSAGES("You may not have seen earlier messages about changes that weren't fully saved."),
+
+    /** As [UNTOLD_DELETION]: the note's own record is there, but it can't be read, or doesn't read as a note, so what it holds can't be told. */
+    UNTOLD_UNKNOWN("Earlier, some changes made on this device may not have been saved. andvari can't read its record of them, so check in the vault whether your latest changes are there."),
+
+    /**
+     * In a question whose yes ends the account here (a sign-out, a switch to another server, Delete account, Forget this
+     * server and the like): the account's last backup wasn't saved. The vault's own list gives the way on
+     * ([BACKUP_CUT_SHORT]), so this line has none. [UNTOLD_GOES] ends such a question. The one that removes the admin
+     * account from a phone ends with this line where it stands alone, and with [UNTOLD_OPERATOR_HELD] after any other.
+     */
+    BACKUP_CUT_SHORT_IN_QUESTION("The last backup wasn't saved."),
+
+    /** [BACKUP_CUT_SHORT_UNKNOWN] in the same questions, with the same ending. */
+    BACKUP_CUT_SHORT_UNKNOWN_IN_QUESTION("andvari can't tell whether the last backup was saved, so don't count on it."),
+
+    /**
+     * In the same questions, while a backup is being made and hasn't been handed over yet, so the vault is open: the yes
+     * ends it. An earlier backup's line stands right before it. By itself it needs no ending.
+     */
+    BACKUP_STILL_BEING_MADE("andvari is still making a backup. If you continue, it won't be saved. If you need it, go back and wait until it's saved."),
+
+    /**
+     * In the same questions: changes or deletions that only the app's memory held when an earlier run of it ended; the
+     * server may have them or not. No number here: the vault's own list gives it. An ending follows: [UNTOLD_GOES], or
+     * [UNTOLD_OPERATOR_HELD] where the admin account is removed from a phone.
+     */
+    WAITED_IN_MEMORY_IN_QUESTION("Earlier, andvari closed before the server confirmed everything, so changes or deletions may not have gone through."),
+
+    /** As [UNTOLD_DELETION]: last, once, after any of the others. */
+    UNTOLD_GOES("If you can, look in the vault first to see more. If you continue, andvari can't tell you anymore."),
+
+    /**
+     * In place of [UNTOLD_GOES] in the question that removes an account held as the admin account: no vault of that account
+     * opens on this phone, so nothing here can say more.
+     */
+    UNTOLD_OPERATOR_HELD("This phone can't tell you more, because the admin account can't be used on a phone. Check the vault in the andvari desktop app."),
+
+    /**
+     * Delete account's question: one passkey the iPhone's AutoFill extension made for the account waits on this device,
+     * the only copy of its private half, and goes with the account.
+     */
+    DELETION_PASSKEYS_LOST_ONE("1 passkey from autofill for this account is still waiting on this device. If you continue, it's lost with the account. Make sure you can sign in to its site another way."),
+
+    /** As [DELETION_PASSKEYS_LOST_ONE] for {0} passkeys. */
+    DELETION_PASSKEYS_LOST_MANY("{0} passkeys from autofill for this account are still waiting on this device. If you continue, they're lost with the account. Make sure you can sign in to their sites another way."),
+
+    /** As [DELETION_PASSKEYS_LOST_ONE] where this device cannot tell: none is removed then, but nothing can open them once the account is gone. */
+    DELETION_PASSKEYS_UNKNOWN("andvari can't tell whether passkeys from autofill for this account are still waiting on this device. If you continue, any that are waiting are lost with the account. Make sure you can sign in to their sites another way."),
+
+    /**
+     * [SignOutCheck.passkeysLine]: one passkey the AutoFill extension made for the account waits, and the sign-out keeps
+     * it. It promises nothing: another device may have deleted the account, and this one may not have heard of it yet.
+     */
+    SIGN_OUT_PASSKEYS_KEPT_ONE("1 passkey from autofill for this account is still waiting on this device. It stays here, but andvari can add it to your vault only if you sign in to this account here again."),
+
+    /** As [SIGN_OUT_PASSKEYS_KEPT_ONE] for {0} passkeys. */
+    SIGN_OUT_PASSKEYS_KEPT_MANY("{0} passkeys from autofill for this account are still waiting on this device. They stay here, but andvari can add them to your vault only if you sign in to this account here again."),
+
+    /** As [SIGN_OUT_PASSKEYS_KEPT_ONE] where the passkeys' store cannot be read now. */
+    SIGN_OUT_PASSKEYS_UNKNOWN("andvari can't tell whether passkeys from autofill for this account are still waiting on this device. Any that are stay here, but andvari can add them to your vault only if you sign in to this account here again."),
+
+    /**
+     * [ForgetServerCheck.passkeysLine], here and at a moved server's new address: one passkey the AutoFill extension made
+     * for an account of this server waits, and the forgetting keeps it.
+     */
+    FORGET_PASSKEYS_KEPT_ONE("1 passkey from autofill is still waiting on this device. It stays here, but andvari can add it to your vault only if you add this server again and sign in to the same account here."),
+
+    /** As [FORGET_PASSKEYS_KEPT_ONE] for {0} passkeys. */
+    FORGET_PASSKEYS_KEPT_MANY("{0} passkeys from autofill are still waiting on this device. They stay here, but andvari can add them to your vault only if you add this server again and sign in to the same account here."),
+
+    /** As [FORGET_PASSKEYS_KEPT_ONE] where the passkeys' store cannot be read now. */
+    FORGET_PASSKEYS_UNKNOWN("andvari can't tell whether passkeys from autofill are still waiting on this device. Any that are stay here, but andvari can add them to your vault only if you add this server again and sign in to the same account here."),
+
+    /**
+     * The confirmation of forgetting the earlier account: one passkey the AutoFill extension made for that account waits,
+     * and the forgetting keeps it, with no promise that it can be added.
+     */
+    REMADE_ACCOUNT_PASSKEYS_KEPT_ONE("1 passkey from autofill for the old account is still waiting on this device. It stays here, but andvari can add it only if you sign in to the old account here again. If that account was deleted, the passkey can't be used."),
+
+    /** As [REMADE_ACCOUNT_PASSKEYS_KEPT_ONE] for {0} passkeys. */
+    REMADE_ACCOUNT_PASSKEYS_KEPT_MANY("{0} passkeys from autofill for the old account are still waiting on this device. They stay here, but andvari can add them only if you sign in to the old account here again. If that account was deleted, they can't be used."),
+
+    /** As [REMADE_ACCOUNT_PASSKEYS_KEPT_ONE] where the passkeys' store cannot be read now. */
+    REMADE_ACCOUNT_PASSKEYS_UNKNOWN("andvari can't tell whether passkeys from autofill for the old account are still waiting on this device. Any that are stay here, but andvari can add them only if you sign in to the old account here again. If that account was deleted, they can't be used."),
+
+    /**
+     * The question of forgetting the account after a deletion that got no answer: one passkey the AutoFill extension made
+     * for it waits, and the forgetting keeps it, with no promise that it can be added.
+     */
+    DELETION_UNKNOWN_FORGET_PASSKEYS_KEPT_ONE("1 passkey from autofill for this account is still waiting on this device. It stays here, but andvari can add it only if you sign in to this account here again. If the account was deleted, the passkey can't be used."),
+
+    /** As [DELETION_UNKNOWN_FORGET_PASSKEYS_KEPT_ONE] for {0} passkeys. */
+    DELETION_UNKNOWN_FORGET_PASSKEYS_KEPT_MANY("{0} passkeys from autofill for this account are still waiting on this device. They stay here, but andvari can add them only if you sign in to this account here again. If the account was deleted, they can't be used."),
+
+    /** As [DELETION_UNKNOWN_FORGET_PASSKEYS_KEPT_ONE] where the passkeys' store cannot be read now. */
+    DELETION_UNKNOWN_FORGET_PASSKEYS_UNKNOWN("andvari can't tell whether passkeys from autofill for this account are still waiting on this device. Any that are stay here, but andvari can add them only if you sign in to this account here again. If the account was deleted, they can't be used."),
+
+    /**
+     * The removal of the account held as its server's admin account: one passkey the AutoFill extension made for it waits
+     * on this phone, and the removal keeps it, with no promise that it can be added.
+     */
+    OPERATOR_HELD_PASSKEYS_KEPT_ONE("1 passkey from autofill for this account is still waiting on this phone. It stays here, but andvari can add it only if this account stops being the admin account and you sign in to it on this phone again."),
+
+    /** As [OPERATOR_HELD_PASSKEYS_KEPT_ONE] for {0} passkeys. */
+    OPERATOR_HELD_PASSKEYS_KEPT_MANY("{0} passkeys from autofill for this account are still waiting on this phone. They stay here, but andvari can add them only if this account stops being the admin account and you sign in to it on this phone again."),
+
+    /** As [OPERATOR_HELD_PASSKEYS_KEPT_ONE] where the passkeys' store cannot be read now. */
+    OPERATOR_HELD_PASSKEYS_UNKNOWN("This phone can't tell whether passkeys from autofill for this account are still waiting on it. Any that are stay here, but andvari can add them only if this account stops being the admin account and you sign in to it on this phone again."),
+
+    /**
+     * [ForgetServerCheck.restoredLine] in place of [FORGET_UNSENT_KEEP_BACKUP] where passkeys the AutoFill extension made
+     * wait, or this device cannot tell: in the same words. [ForgetServerCheck.passkeysLine] says that those passkeys stay.
+     */
+    FORGET_UNSENT_KEEP_BACKUP_PASSKEYS("To keep your items as they are on this device, export a backup first with the button below. The file may not have every change that hasn't synced."),
+
     /** [ForgetUnknownDeletion.unsentLine] where this device cannot count them (its copy is not open). */
     DELETION_UNKNOWN_FORGET_UNSENT_CANNOT_TELL("andvari can't tell whether changes on this device have synced. If you continue, any that haven't are lost."),
 
@@ -596,7 +830,37 @@ enum class CopyKey(
      * record of its identity key, a device's row or an address's record, a record kept under its id there; no copy is
      * claimed): {0} the address, {1} the server's name, {2} its address.
      */
-    ACCOUNT_DELETED_SERVER_KEPT("{0} on {1} ({2}) was deleted. Everything only that account held is gone from the server, and nothing of it is left on this device. This device still knows {1}, because it still keeps something of another account there."),
+    ACCOUNT_DELETED_SERVER_KEPT("{0} on {1} ({2}) was deleted. Everything only that account held is gone from the server. This device still knows {1}, because it still keeps something of another account there."),
+
+    /**
+     * [AccountDeletedNotice.lateLine], a line of its own under [AccountDeletedNotice.line]: one login autofill caught for
+     * the account after the person's yes was counted went with the account.
+     */
+    ACCOUNT_DELETED_LATE_CAUGHT_ONE("1 login from autofill came in after you confirmed, and it was lost with the account. Make sure you still have that password."),
+
+    /** As [ACCOUNT_DELETED_LATE_CAUGHT_ONE] for {0} logins. */
+    ACCOUNT_DELETED_LATE_CAUGHT_MANY("{0} logins from autofill came in after you confirmed, and they were lost with the account. Make sure you still have those passwords."),
+
+    /** As [ACCOUNT_DELETED_LATE_CAUGHT_ONE] where the last count could not be read, after a question that gave a number. */
+    ACCOUNT_DELETED_LATE_CAUGHT_UNKNOWN("andvari couldn't check whether more logins from autofill came in after you confirmed. Any that did can't be opened on this device, so make sure you still have those passwords."),
+
+    /**
+     * [AccountDeletedNotice.latePasskeysLine], a line of its own after [AccountDeletedNotice.lateLine]: one passkey the
+     * iPhone's AutoFill extension made for the account came in after the person's yes was counted, and went with the
+     * account. It may have been made just before the yes, so the line says when it came in, not when it was made.
+     */
+    ACCOUNT_DELETED_LATE_PASSKEYS_ONE("1 passkey from autofill came in after you confirmed, and it was lost with the account. Make sure you can sign in to its site another way."),
+
+    /** As [ACCOUNT_DELETED_LATE_PASSKEYS_ONE] for {0} passkeys. */
+    ACCOUNT_DELETED_LATE_PASSKEYS_MANY("{0} passkeys from autofill came in after you confirmed, and they were lost with the account. Make sure you can sign in to their sites another way."),
+
+    /**
+     * Said last in the notice after a deletion, where at its end the store of the passkeys autofill made could not be read,
+     * or still held one of the account's: one it refused to remove, all of them where the yes could not count them, or one
+     * under a former address that has a pin again. That one may belong to an account kept and live there: the line then
+     * warns of more than is lost, never of less.
+     */
+    ACCOUNT_DELETED_PASSKEYS_MAYBE_LEFT("Passkeys from autofill may still be on this device. They can't be used, so make sure you can sign in to their sites another way."),
 
     /**
      * [LockedScreen.endLine] and [EntryScreen.FirstRun.sessionNotConfirmed]: the session ended on this device because it
@@ -632,6 +896,9 @@ enum class CopyKey(
      */
     DELETION_UNKNOWN_FORGET_CONFIRM("Forget {0} on {1} ({2}) on this device? This device's copy of the account is deleted, and changes on this device that haven't synced yet are lost. This device still knows {1}. If the account wasn't deleted, it is still on the server, and you can sign in to it again. andvari asks the server to sign this device out there."),
 
+    /** [ForgetUnknownDeletion.confirmLine] where vaults kept under Recently removed go ([ForgetUnknownDeletion.heldCopies] not 0): never "still on the server" of them. {0} the address, {1} the server's name, {2} its address. */
+    DELETION_UNKNOWN_FORGET_CONFIRM_KEPT("Forget {0} on {1} ({2}) on this device? This device's copy of the account is deleted, and changes on this device that haven't synced yet are lost. This device still knows {1}. If the account wasn't deleted, you can sign in to it again, but vaults kept under Recently removed don't come back. andvari asks the server to sign this device out there."),
+
     /**
      * [DeletionOutcomeUnknownNotice.line]: the first screen, after a deletion sent from here got
      * no answer and the server then signed this device out. {0} the account's address, {1} the server's name, {2} its address.
@@ -648,29 +915,100 @@ enum class CopyKey(
      * [HeldOperatorAccount.removeLine] when the device counted what it had not sent: the confirmation before
      * [EntryApi.removeHeldOperatorAccount]. {0} the account's address, {1} the number of changes not sent.
      */
-    OPERATOR_HELD_REMOVE_LOSES("This deletes this phone's copy of {0}. {1} changes on this phone haven't synced yet. If you continue, they're lost. The account itself and everything already on the server stay."),
+    OPERATOR_HELD_REMOVE_LOSES("This deletes this phone's copy of {0}. {1} changes on this phone haven't synced yet. If you continue, any the server doesn't have are lost. The account itself and everything already on the server stay."),
 
     /** [HeldOperatorAccount.removeLine] when the device could not count what it had not sent. {0} the account's address. */
     OPERATOR_HELD_REMOVE_UNKNOWN("This deletes this phone's copy of {0}. This phone can't tell whether changes on it haven't synced yet. If you continue, any that haven't are lost. The account itself and everything already on the server stay."),
+
+    /**
+     * [HeldOperatorAccount.notStoredLine], on the card right after [OPERATOR_HELD_ON_PHONE]: the changes the phone counted
+     * when it stopped using the account may include some that only andvari's memory held then, and the phone can't tell
+     * how many. Never beside a line that says that every change has synced.
+     */
+    OPERATOR_HELD_NOT_STORED_UNKNOWN("When this phone stopped using this account, it may not have stored every change that hadn't synced yet. Any that it didn't store are lost, unless the server has them."),
 
     /**
      * [HeldOperatorAccount.line] on a phone that keeps no copy ([HeldOperatorAccount.keptNoCopy]: the server's rules allow
      * none on devices) and counted no change it had not sent. {0} the account's address,
      * {1} the server's name, {2} its address.
      */
-    OPERATOR_HELD_ON_PHONE_NO_COPY("{0} is now the operator account of {1} ({2}), and the operator account can't be used on a phone. This phone stopped using it and sends nothing with it. This server doesn't allow a copy on devices, so this phone kept none. Use the account in the andvari desktop app."),
+    OPERATOR_HELD_ON_PHONE_NO_COPY("{0} is now the admin account of {1} ({2}), and the admin account can't be used on a phone. This phone stopped using it and sends nothing with it. This server doesn't allow a copy on devices, so this phone kept none. Use the account in the andvari desktop app."),
 
     /** As [OPERATOR_HELD_ON_PHONE_NO_COPY], where the phone counted more than one change not sent: {3} their number. */
-    OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_MANY("{0} is now the operator account of {1} ({2}), and the operator account can't be used on a phone. This phone stopped using it and sends nothing with it. This server doesn't allow a copy on devices, so this phone kept none. {3} changes made on this phone that weren't sent yet were lost when it stopped. Use the account in the andvari desktop app."),
+    OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_MANY("{0} is now the admin account of {1} ({2}), and the admin account can't be used on a phone. This phone stopped using it and sends nothing with it. This server doesn't allow a copy on devices, so this phone kept none. {3} changes made on this phone hadn't synced when it stopped. Any the server doesn't have are lost. Use the account in the andvari desktop app."),
 
     /** As [OPERATOR_HELD_ON_PHONE_NO_COPY], where the phone counted one change not sent. */
-    OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_ONE("{0} is now the operator account of {1} ({2}), and the operator account can't be used on a phone. This phone stopped using it and sends nothing with it. This server doesn't allow a copy on devices, so this phone kept none. 1 change made on this phone that wasn't sent yet was lost when it stopped. Use the account in the andvari desktop app."),
+    OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_ONE("{0} is now the admin account of {1} ({2}), and the admin account can't be used on a phone. This phone stopped using it and sends nothing with it. This server doesn't allow a copy on devices, so this phone kept none. 1 change made on this phone hadn't synced when it stopped. If the server doesn't have it, it's lost. Use the account in the andvari desktop app."),
 
     /** As [OPERATOR_HELD_ON_PHONE_NO_COPY], where the phone could not count what it had not sent (it stopped while locked). */
-    OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN("{0} is now the operator account of {1} ({2}), and the operator account can't be used on a phone. This phone stopped using it and sends nothing with it. This server doesn't allow a copy on devices, so this phone kept none. Anything made on this phone that wasn't sent yet was lost when it stopped, and this phone can't tell whether there was any. Use the account in the andvari desktop app."),
+    OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN("{0} is now the admin account of {1} ({2}), and the admin account can't be used on a phone. This phone stopped using it and sends nothing with it. This server doesn't allow a copy on devices, so this phone kept none. This phone can't tell whether changes made on it had synced when it stopped. Any the server doesn't have are lost. Use the account in the andvari desktop app."),
+
+    /** As [OPERATOR_HELD_ON_PHONE_NO_COPY] where vaults kept under Recently removed go ([HeldOperatorAccount.heldCopies] not 0, or not known). */
+    OPERATOR_HELD_ON_PHONE_NO_COPY_KEPT("{0} is now the admin account of {1} ({2}), and the admin account can't be used on a phone. This phone stopped using it and sends nothing with it. This server doesn't allow a copy on devices, so this phone kept none, except any vaults under Recently removed. Use the account in the andvari desktop app."),
+
+    /** As [OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_MANY] where vaults kept under Recently removed go: {3} the changes not sent. */
+    OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_MANY_KEPT("{0} is now the admin account of {1} ({2}), and the admin account can't be used on a phone. This phone stopped using it and sends nothing with it. This server doesn't allow a copy on devices, so this phone kept none, except any vaults under Recently removed. {3} changes made on this phone hadn't synced when it stopped. Any the server doesn't have are lost. Use the account in the andvari desktop app."),
+
+    /** As [OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_ONE] where vaults kept under Recently removed go. */
+    OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_ONE_KEPT("{0} is now the admin account of {1} ({2}), and the admin account can't be used on a phone. This phone stopped using it and sends nothing with it. This server doesn't allow a copy on devices, so this phone kept none, except any vaults under Recently removed. 1 change made on this phone hadn't synced when it stopped. If the server doesn't have it, it's lost. Use the account in the andvari desktop app."),
+
+    /** As [OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN] where vaults kept under Recently removed go. */
+    OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN_KEPT("{0} is now the admin account of {1} ({2}), and the admin account can't be used on a phone. This phone stopped using it and sends nothing with it. This server doesn't allow a copy on devices, so this phone kept none, except any vaults under Recently removed. This phone can't tell whether changes made on it had synced when it stopped. Any the server doesn't have are lost. Use the account in the andvari desktop app."),
+
+    /**
+     * In place of a [HeldOperatorAccount.removeLine] that would say every change has synced, where that cannot be said: the
+     * copy is stopped, caught logins go, passkeys wait, the account's notes still have something to tell
+     * ([HeldOperatorAccount.notedLines]), or this phone cannot tell. Only what is deleted and what stays; the lines of what
+     * else goes or waits follow it. {0} the account's address.
+     */
+    OPERATOR_HELD_REMOVE_DELETES_COPY("This deletes this phone's copy of {0}. The account itself stays on the server."),
+
+    /**
+     * Drawn right after [HeldOperatorAccount.removeLine] where this phone's copy is stopped at a jump of the server's change
+     * counter, or where this phone cannot tell whether it is: the copy may hold saves the server no longer has, and the
+     * removal deletes them with it. It names no backup file, because the account cannot be opened on this phone. It never
+     * stands beside a line that says this phone kept no copy.
+     */
+    OPERATOR_HELD_REMOVE_STOPPED_COPY("This phone's copy may hold saves the server no longer has. If you continue, they're lost with it."),
+
+    /** [EarlierAccountKnown.confirmLinesWith]: one login autofill caught for the old account waits, and the forgetting deletes it. */
+    REMADE_ACCOUNT_CAUGHT_LOGINS_LOST_ONE("1 login from autofill for the old account hasn't been saved yet. If you continue, it's lost."),
+
+    /** As [REMADE_ACCOUNT_CAUGHT_LOGINS_LOST_ONE] for {0} logins. */
+    REMADE_ACCOUNT_CAUGHT_LOGINS_LOST_MANY("{0} logins from autofill for the old account haven't been saved yet. If you continue, they're lost."),
+
+    /** As [REMADE_ACCOUNT_CAUGHT_LOGINS_LOST_ONE] where the save queue cannot be read now. */
+    REMADE_ACCOUNT_CAUGHT_LOGINS_UNKNOWN("andvari can't tell whether logins from autofill for the old account are still waiting to be saved. If you continue, any that are waiting are lost."),
+
+    /** [EarlierAccountKnown.confirmLinesWith] in place of either REMADE_ACCOUNT_CONFIRM_COPY_ALL_SENT line while caught logins go (or that can't be told). */
+    REMADE_ACCOUNT_CONFIRM_COPY_DELETED("This device's copy of the old account is deleted."),
 
     /** [HeldOperatorAccount.removeLine] on a phone that keeps no copy, whatever it counted. {0} the account's address. */
     OPERATOR_HELD_REMOVE_NO_COPY("This removes {0} from this phone. It kept no copy of it. The account itself and everything already on the server stay."),
+
+    /** [HeldOperatorAccount.removeLine] where [HeldOperatorAccount.keptNoCopy] and vaults kept under Recently removed go ([HeldOperatorAccount.heldCopies] not 0): never "kept no copy", and only the account stays on the server. */
+    OPERATOR_HELD_REMOVE_NO_COPY_KEPT("This removes {0} from this phone. The account itself stays on the server."),
+
+    /** As [OPERATOR_HELD_REMOVE_LOSES] where vaults kept under Recently removed go: {1} the changes not sent. */
+    OPERATOR_HELD_REMOVE_LOSES_KEPT("This deletes this phone's copy of {0}. {1} changes on this phone haven't synced yet. If you continue, any the server doesn't have are lost. The account itself stays on the server."),
+
+    /** As [OPERATOR_HELD_REMOVE_UNKNOWN] where vaults kept under Recently removed go. */
+    OPERATOR_HELD_REMOVE_UNKNOWN_KEPT("This deletes this phone's copy of {0}. This phone can't tell whether changes on it haven't synced yet. If you continue, any that haven't are lost. The account itself stays on the server."),
+
+    /** As [OPERATOR_HELD_REMOVE_LOSES_KEPT] where nothing made on this phone is unsent: {0} the account's address. */
+    OPERATOR_HELD_REMOVE_ALL_SENT_KEPT("This deletes this phone's copy of {0}. Every change on this phone has synced, except any in vaults kept under Recently removed. The account itself stays on the server."),
+
+    /** As [OPERATOR_HELD_REMOVE_LOSES_KEPT] for one change not sent: {0} the account's address. */
+    OPERATOR_HELD_REMOVE_LOSES_ONE_KEPT("This deletes this phone's copy of {0}. 1 change on this phone hasn't synced yet. If you continue and the server doesn't have it, it's lost. The account itself stays on the server."),
+
+    /** [HeldOperatorAccount.heldLine]: one vault kept under Recently removed goes. */
+    OPERATOR_HELD_REMOVE_HELD_ONE("Removing {0} from this phone deletes the vault kept here under Recently removed, with any changes in it that aren't saved anywhere else."),
+
+    /** [HeldOperatorAccount.heldLine]: {1} vaults kept under Recently removed go. */
+    OPERATOR_HELD_REMOVE_HELD("Removing {0} from this phone deletes the {1} vaults kept here under Recently removed, with any changes in them that aren't saved anywhere else."),
+
+    /** [HeldOperatorAccount.heldLine]: this phone cannot tell whether vaults are kept under Recently removed. */
+    OPERATOR_HELD_REMOVE_HELD_UNKNOWN("This phone can't tell whether it keeps vaults of {0} under Recently removed. Removing {0} deletes any it keeps, with any changes in them that aren't saved anywhere else."),
 
     LIVE_UPDATES_NOT_CONNECTED("andvari isn't getting changes as they happen right now. Changes from your other devices show up the next time this vault syncs."),
 
@@ -799,14 +1137,28 @@ enum class CopyKey(
     /** [SignOutCheck.line] while the vault is locked. */
     SIGN_OUT_UNSENT_UNKNOWN("andvari can't tell while it's locked whether changes on this device haven't synced yet. Unlock first to see. If you continue, any that haven't are lost."),
 
+    /**
+     * [SignOutCheck.line] in place of [SIGN_OUT_UNSENT_UNKNOWN] while the vault is open ([SignOutCheck.vaultOpen]) and the
+     * count cannot be read: it says nothing of a lock or of unlocking. The words of [DELETION_UNKNOWN_FORGET_UNSENT_CANNOT_TELL].
+     */
+    SIGN_OUT_UNSENT_UNKNOWN_OPEN("andvari can't tell whether changes on this device have synced. If you continue, any that haven't are lost."),
+
+    /**
+     * In place of [RESTORED_UNSENT_UNKNOWN] while the vault is open and what goes with the stopped copy cannot be counted:
+     * [SignOutCheck.line] (with [SignOutCheck.vaultOpen]), the switch's [KeepOffCheck.countLine] (not locked) and
+     * [ForgetServerCheck.countLine] (the kept account's vault open). It says nothing of a lock, and that a backup file may
+     * not hold those changes, since the line before it says to make one to keep them.
+     */
+    RESTORED_UNSENT_UNKNOWN_OPEN("andvari can't tell whether changes made on this device are on the server. Any that aren't go with this device's copy, and a backup file may not have them."),
+
     /** [SignOutCheck.heldLine]: the sign-out also removes the 1 vault kept here under Recently removed, with its parked changes. */
-    SIGN_OUT_HELD_LOST_ONE("Signing out also removes the vault kept here under Recently removed, with any changes waiting in it."),
+    SIGN_OUT_HELD_LOST_ONE("Signing out also removes the vault kept here under Recently removed, with any changes in it that aren't saved anywhere else."),
 
     /** [SignOutCheck.heldLine]: {0} how many vaults kept here under Recently removed the sign-out also removes, with their parked changes. */
-    SIGN_OUT_HELD_LOST("Signing out also removes the {0} vaults kept here under Recently removed, with any changes waiting in them."),
+    SIGN_OUT_HELD_LOST("Signing out also removes the {0} vaults kept here under Recently removed, with any changes in them that aren't saved anywhere else."),
 
     /** [SignOutCheck.heldLine] where the held count cannot be told (and the copy can be opened): the vaults kept here under Recently removed, if any, go with the sign-out. */
-    SIGN_OUT_HELD_UNKNOWN("andvari can't tell whether vaults are kept here under Recently removed. Signing out also removes any that are, with any changes waiting in them."),
+    SIGN_OUT_HELD_UNKNOWN("andvari can't tell whether vaults are kept here under Recently removed. Signing out also removes any that are, with any changes in them that aren't saved anywhere else."),
 
     /** [DeletionScreen.countLines]: 1 change made on this device has not synced; deleting the account removes it. */
     DELETION_UNSENT_ONE("1 change on this device hasn't synced."),
@@ -814,16 +1166,19 @@ enum class CopyKey(
     /** [DeletionScreen.countLines]: {0} changes made on this device have not synced; deleting the account removes them. */
     DELETION_UNSENT("{0} changes on this device haven't synced."),
 
+    /** [DeletionScreen.countLines], in the unsent line's place where the unsent count cannot be told; a held line may come next, and DELETION_COUNTS_CLOSE is always last. */
+    DELETION_UNSENT_UNKNOWN("andvari can't tell whether changes on this device have synced."),
+
     /** [DeletionScreen.countLines]: 1 vault kept here under Recently removed, with its parked changes; deleting the account removes it. */
-    DELETION_HELD_ONE("1 vault is kept on this device under Recently removed, with any changes waiting in it."),
+    DELETION_HELD_ONE("1 vault is kept on this device under Recently removed, with any changes in it that aren't saved anywhere else."),
 
     /** [DeletionScreen.countLines]: {1} how many vaults are kept here under Recently removed, with their parked changes ({0} is the unsent count, not shown here). */
-    DELETION_HELD("{1} vaults are kept on this device under Recently removed, with any changes waiting in them."),
+    DELETION_HELD("{1} vaults are kept on this device under Recently removed, with any changes in them that aren't saved anywhere else."),
 
     /** [DeletionScreen.countLines], in the held slot where the held count cannot be told; DELETION_COUNTS_CLOSE always follows it. */
-    DELETION_HELD_UNKNOWN("andvari can't tell whether vaults are kept on this device under Recently removed, with any changes waiting in them."),
+    DELETION_HELD_UNKNOWN("andvari can't tell whether vaults are kept on this device under Recently removed, with any changes in them that aren't saved anywhere else."),
 
-    /** [DeletionScreen.countLines]: after the counts, when either is above 0. */
+    /** [DeletionScreen.countLines]: the last line, where either count is above 0 or cannot be told. */
     DELETION_COUNTS_CLOSE("Deleting the account removes them from this device without sending anything."),
 
     /**
@@ -849,9 +1204,10 @@ enum class CopyKey(
 
     /**
      * [SignOutCheck.unopenableLine]: the sign-out's confirmation where this device holds the account's own copy and its
-     * opening failed, so no backup file can be made of it.
+     * opening failed, so no backup file can be made of it. It also names the vaults kept under Recently removed, which
+     * the sign-out deletes too: no other line counts them there.
      */
-    SIGN_OUT_COPY_UNOPENABLE("andvari can't open this device's copy of your vault, so it can't make a backup file. Signing out deletes that copy, with any changes in it that haven't been sent yet."),
+    SIGN_OUT_COPY_UNOPENABLE("andvari can't open this device's copy of your vault, so it can't make a backup file. Signing out deletes that copy and any vaults kept here under Recently removed, with any changes in them that aren't saved anywhere else."),
 
     /** [SignOutCheck.tryAgainLabel]: the first answer of that confirmation, which tries the opening again. */
     SIGN_OUT_UNOPENABLE_TRY_AGAIN("Try again"),
@@ -861,6 +1217,12 @@ enum class CopyKey(
 
     /** [PlainResult.UNSENT_NOT_CONFIRMED], [ServerResult.UNSENT_NOT_CONFIRMED]. */
     UNSENT_NOT_CONFIRMED("You're still signed in. Some changes may not have been sent, so signing out needs you to confirm that they will be lost."),
+
+    /** [PlainResult.NOT_ALL_REMOVED], [ForgetEarlierResult.NOT_ALL_REMOVED]. */
+    FORGET_NOT_ALL_REMOVED(
+        "andvari couldn't delete everything you asked it to forget, so nothing is forgotten yet. Some data may already be gone from this device, " +
+            "such as changes that hadn't synced. Any changes that are still here sync only if you open that vault again. Try again to delete the rest.",
+    ),
 
     /**
      * [AccountSnapshot.restoredStop], first: this device's copy stopped at a jump of the server's change counter, as after
@@ -909,11 +1271,13 @@ enum class CopyKey(
     RESTORED_KEEP_SAVES_FORGET("This device may hold saves the server no longer has. To keep them, make a backup file before you forget this server; it holds your items and the files you added here, but not files it would have to fetch from the server. Then sign in again to see what the server holds."),
 
     /**
-     * [ForgetServerCheck.restoredLine] over a copy that is not stopped at a jump of the server's counter, where the forgetting
-     * would delete changes not sent (or cannot tell) and the kept account's vault is open there, so a backup file can be
-     * made first with the button drawn under it.
+     * [ForgetServerCheck.restoredLine] over a copy that is not stopped at a jump of the server's counter, while the kept
+     * account's vault is open there and a backup file can keep some of what would go, or this device cannot tell
+     * ([ForgetServerCheck.backupOffered]): the file can be made first with the button drawn under it. The line is true in
+     * both cases, so it never says that the file has the changes that wait. What the forgetting deletes isn't said here: the
+     * count line says which changes go, waiting passkeys stay, and caught logins that this device cannot read can stay too.
      */
-    FORGET_UNSENT_KEEP_BACKUP("To keep most of the changes that haven't synced, export a backup first with the button below. Forgetting this server then deletes everything this device keeps for it."),
+    FORGET_UNSENT_KEEP_BACKUP("To keep your items as they are on this device, export a backup first with the button below. The file may not have every change that hasn't synced."),
 
     /**
      * [ForgetUnknownDeletion.restoredLine]: what to do before an account is forgotten on this device after a deletion whose
@@ -1212,6 +1576,27 @@ enum class CopyKey(
      */
     EDITOR_NOT_KEPT_AT_REST_ONE("Before andvari was last closed, you were editing an item, and the changes you hadn't saved weren't kept. This device no longer knows which item it was."),
 
+    /**
+     * The last backup wasn't saved ([io.silencelen.andvari.core.app.content.UnsavedAtLock.untold]): in the vault's list and on
+     * the backup's page, until it's closed or a later one is saved. A question says [BACKUP_CUT_SHORT_IN_QUESTION].
+     */
+    BACKUP_CUT_SHORT("Your last backup wasn't saved. Make it again."),
+
+    /** As [BACKUP_CUT_SHORT]: the backup was made and handed over, and andvari never learned whether it was saved. */
+    BACKUP_CUT_SHORT_UNKNOWN("andvari can't tell whether your last backup was saved. If there's a file, it may not be complete, so make the backup again."),
+
+    /** One change that only the app's memory held when the app ended: the server may have it or not. */
+    WAITED_IN_MEMORY_ONE("1 change may be lost: andvari closed before the server confirmed it. Check what you last added or changed, and make the change again if it's missing."),
+
+    /** {0} such changes (more than one). */
+    WAITED_IN_MEMORY("{0} changes may be lost: andvari closed before the server confirmed them. Check what you last added or changed, and make any missing changes again."),
+
+    /** One deletion that only the app's memory held when the app ended: the server may have made it or not. */
+    DELETIONS_WAITED_IN_MEMORY_ONE("1 deleted item may still be in the vault: andvari closed before the server confirmed the deletion. Check what you last deleted, and delete it again if it's still there."),
+
+    /** {0} such deletions (more than one). */
+    DELETIONS_WAITED_IN_MEMORY("{0} deleted items may still be in the vault: andvari closed before the server confirmed the deletions. Check what you last deleted, and delete whatever is still there."),
+
     /** {0} such editors (more than one), from the record at rest alone; no item is named. */
     EDITOR_NOT_KEPT_AT_REST("Before andvari was last closed, the changes you hadn't saved in {0} items you were editing weren't kept. This device no longer knows which items they were."),
 
@@ -1228,8 +1613,8 @@ enum class CopyKey(
     LINK_OPENED_EDIT_AT_REST("Before andvari was last closed, links from other apps opened while you were editing {0} items, so the changes you hadn't saved weren't kept. This device no longer knows which items they were."),
 
     /**
-     * The first screen after the person chose Forget this server while an editor held work not saved yet, until Dismiss
-     * ([EntryScreen.FirstRun.editorNotKeptAtForget]). Names nothing; never at rest.
+     * The first screen after the person chose Forget this server while an editor held work not saved yet, and each later one
+     * until its own Dismiss ([EntryScreen.FirstRun.editorNotKeptAtForget]), as its record is kept at rest. Names nothing.
      */
     FORGOT_SERVER_EDITOR_NOT_KEPT("You chose Forget this server while you were editing an item, so the changes you hadn't saved weren't kept."),
 
@@ -1396,6 +1781,18 @@ enum class CopyKey(
     /** [EarlierAccountKnown.confirmLines] with a kept copy that has nothing waiting: {0} the address. */
     REMADE_ACCOUNT_CONFIRM_COPY_ALL_SENT("This device's copy of the old account is deleted. Every change made under it was synced, so nothing is lost."),
 
+    /** As [REMADE_ACCOUNT_CONFIRM_COPY_ALL_SENT] where vaults kept under Recently removed go ([EarlierAccountKnown.heldCopies] not 0): never "nothing is lost". */
+    REMADE_ACCOUNT_CONFIRM_COPY_ALL_SENT_KEPT("This device's copy of the old account is deleted. Every change made under it was synced, except any in vaults kept under Recently removed."),
+
+    /** In [EarlierAccountKnown.confirmLines], right after the line about the copy: one vault kept under Recently removed goes. */
+    REMADE_ACCOUNT_CONFIRM_HELD_ONE("Forgetting the old account deletes the vault it kept on this device under Recently removed, with any changes in it that aren't saved anywhere else."),
+
+    /** As [REMADE_ACCOUNT_CONFIRM_HELD_ONE]: {1} vaults go. */
+    REMADE_ACCOUNT_CONFIRM_HELD("Forgetting the old account deletes the {1} vaults it kept on this device under Recently removed, with any changes in them that aren't saved anywhere else."),
+
+    /** As [REMADE_ACCOUNT_CONFIRM_HELD_ONE]: this device cannot tell whether the old account kept vaults there. */
+    REMADE_ACCOUNT_CONFIRM_HELD_UNKNOWN("andvari can't tell whether the old account kept vaults on this device under Recently removed. Forgetting it deletes any it kept, with any changes in them that aren't saved anywhere else."),
+
     /** [EarlierAccountKnown.confirmLines] without a kept copy, where that account's signed changes to shared vaults were never sent: {0} the address, {1} how many (more than one). */
     REMADE_ACCOUNT_CONFIRM_SHARED_UNSENT("{1} changes to shared vaults made on this device under the old account never synced. Forgetting deletes them, and they're lost."),
 
@@ -1431,6 +1828,9 @@ enum class CopyKey(
 
     /** [ForgetEarlierResult.NOT_CONFIRMED]: {0} the address. */
     REMADE_ACCOUNT_FORGET_NOT_CONFIRMED("Nothing was forgotten: what you were asked to confirm has changed since. Read the confirmation again before you choose Forget it."),
+
+    /** [ForgetEarlierResult.NOT_READ]: {0} the address. */
+    REMADE_ACCOUNT_FORGET_NOT_READ("Nothing was forgotten: andvari couldn't read its own records on this device. Try again in a moment."),
 
     /**
      * [ForgetEarlierResult.ADDRESS_NOW_THE_SERVED_ACCOUNT]: the address came to name here the very account the server serves.
@@ -2433,6 +2833,36 @@ enum class CopyKey(
 
     /** Follows a copy out or in: {0} attached files the server no longer hands over were left out. */
     FILES_NOT_HANDED_OVER_MANY("{0} attached files weren't copied: the server no longer sends them to this device."),
+
+    /**
+     * In what a copy out of a held vault says when it ends or fails, or after a lock cut it short: one attached file left
+     * out of a copy that this press or an earlier one made, because andvari couldn't open it.
+     */
+    FILES_UNOPENABLE_ONE("1 attached file wasn't copied: andvari couldn't open it."),
+
+    /** As [FILES_UNOPENABLE_ONE]: {0} attached files. */
+    FILES_UNOPENABLE_MANY("{0} attached files weren't copied: andvari couldn't open them."),
+
+    /**
+     * In what a copy out of a held vault says when it ends: {0} the one item that the server refused, as [HELD_BACK_NAME]
+     * says it. The server's own reason isn't said: it can be one that this version doesn't know.
+     */
+    HELD_BACK_ONE("Not copied: {0}. This server doesn't accept it as it is."),
+
+    /** As [HELD_BACK_ONE], for two or more: {0} every item but the last, {1} the last, each as [HELD_BACK_NAME] says it. */
+    HELD_BACK_MANY("Not copied: {0} and {1}. This server doesn't accept them as they are."),
+
+    /**
+     * As [HELD_BACK_ONE], where the copy that this device kept of the vault ended with the same press: its date had passed,
+     * and nothing kept it longer.
+     */
+    HELD_BACK_ENDED_ONE("Not copied: {0}. This server doesn't accept it as it is, and it's no longer kept on this device."),
+
+    /** As [HELD_BACK_ENDED_ONE], for two or more, named as in [HELD_BACK_MANY]. */
+    HELD_BACK_ENDED_MANY("Not copied: {0} and {1}. This server doesn't accept them as they are, and they're no longer kept on this device."),
+
+    /** {0} the name of one item in the four lines above. A blank name isn't quoted: plain words stand for it. */
+    HELD_BACK_NAME("“{0}”"),
 
     /** {0} the file, {1} the folder, {2} what it holds ([EXPORT_CSV_HOLDS_ONE], [EXPORT_BACKUP_HOLDS], …): an export saved. */
     EXPORT_SAVED_TO("Saved “{0}” to {1}: {2}"),

@@ -92,8 +92,8 @@ import kotlin.test.assertTrue
  * test server, drawn in a Robolectric activity. The lock screen says that the work was not kept, in its own paragraph
  * under the end's line, in the plain color, above the ask's lock after five wrong answers; the shared code hears once
  * that it stood (counted at [AppApi.editorNotKeptShown]), so nothing says it again. "Forget this server" over a lock
- * screen whose paragraph no screen reported leaves its line on the first screen, said there until Dismiss; beside
- * another notice of that screen it is that notice's second paragraph, under one Dismiss.
+ * screen whose paragraph no screen reported leaves its line on the first screen, said there until its own Dismiss. It
+ * stands first there, and another notice of that screen follows it with a Dismiss of its own.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [ROBOLECTRIC_SDK])
@@ -215,6 +215,9 @@ class EditorNotKeptAtServerEndOnPhoneTest {
 
     private val opened = ArrayList<EngineAppApi>()
 
+    /** The app's own clock, in milliseconds. It stands until a test moves it. */
+    private var nowMs = 0L
+
     private fun walk(body: (Bed) -> Unit) = try {
         body(bed())
     } finally {
@@ -239,7 +242,7 @@ class EditorNotKeptAtServerEndOnPhoneTest {
                 api.editorNotKeptShown()
             }
         }
-        val m = TrustModel(counted, CoroutineScope(Dispatchers.Unconfined), BuildConstants.JOIN_BASE, { 0L }).also {
+        val m = TrustModel(counted, CoroutineScope(Dispatchers.Unconfined), BuildConstants.JOIN_BASE, { nowMs }).also {
             it.start()
             it.onSnapshot(api.snapshot)
         }
@@ -525,6 +528,8 @@ class EditorNotKeptAtServerEndOnPhoneTest {
         val choices = (firstRunChoices(first).map { it.label.shown() } + signInLine).associateWith { app.laidOutTop(it) }
         assertTrue(choices.values.all { dismissAt < it }, "the notice above the choices: Dismiss at $dismissAt, the choices at $choices")
         assertEquals(1, app.count(dismiss), "one Dismiss: ${app.texts()}")
+        // A press that puts a line away for good waits for a second, and half a second longer where the app just opened.
+        nowMs += 1_500
         app.press(dismiss)
         b.m.onSnapshot(b.api.snapshot)
         app.settle()
@@ -535,7 +540,7 @@ class EditorNotKeptAtServerEndOnPhoneTest {
     }
 
     @Test
-    fun besideTheUnconfirmedSignOutNoticeTheLineIsItsSecondParagraphUnderOneDismiss() = walk { b ->
+    fun besideTheUnconfirmedSignOutNoticeTheLineStandsFirstWithADismissOfItsOwn() = walk { b ->
         b.endOverAnEditorHoldingWork()
         b.forget()
         val first = assertIs<EntryScreen.FirstRun>(b.api.snapshot.entry, "the bed: the first screen")
@@ -546,10 +551,11 @@ class EditorNotKeptAtServerEndOnPhoneTest {
         val app = Drawn { FirstRunScreen(b.m, s, beside) }
         assertEquals(1, app.count(notice), "the bed: the notice is drawn: ${app.texts()}")
         app.node(forgetLine)
-        val top = app.byTop()
-        assertEquals(listOf(notice, forgetLine, dismiss), top.subList(top.indexOf(notice), minOf(top.indexOf(notice) + 3, top.size)), "the notice, its second paragraph, then Dismiss: $top")
-        assertTrue(abs(app.gapDp(notice, forgetLine) - 8f) < 1.01f, "8 dp under the notice: ${app.gapDp(notice, forgetLine)}")
-        assertEquals(1, app.count(dismiss), "one Dismiss under both: ${app.texts()}")
+        // In the column's own order: at the largest text the notice can lie out of view, where [Drawn.byTop] misplaces it.
+        val drawn = app.texts()
+        assertEquals(listOf(forgetLine, dismiss, notice, dismiss), drawn.subList(drawn.indexOf(forgetLine), minOf(drawn.indexOf(forgetLine) + 4, drawn.size)), "the line and its Dismiss, then the notice and its own: $drawn")
+        assertTrue(app.laidOutTop(forgetLine) < app.laidOutTop(notice), "the line above the notice: ${app.laidOutTop(forgetLine)}, ${app.laidOutTop(notice)}")
+        assertEquals(2, app.count(dismiss), "one Dismiss under each: ${app.texts()}")
         app.close()
     }
 }

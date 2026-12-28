@@ -66,10 +66,13 @@ internal fun EarlierAccountOffer(model: TrustModel, s: AppSnapshot) {
 
 /**
  * The second step of forgetting after a deletion whose outcome is not known: where the copy is stopped, the check's
- * backup line first, then its confirmation, then what goes unsent.
+ * backup line first, then its confirmation, then what goes unsent, then the vaults kept under Recently removed that go
+ * too, and last what the account's notes still have to tell. Nothing says that every change has synced where such notes
+ * stand, or over a stopped copy, which may hold saves the server no longer has. A computer catches no logins, so none is
+ * counted.
  */
 internal fun forgetUnknownConfirmLines(check: io.silencelen.andvari.core.app.ForgetUnknownDeletion): List<UiText> =
-    listOfNotNull(check.restoredLine?.let { UiText.of(it) }, UiText.of(check.confirmLine), UiText.of(check.unsentLine))
+    (listOfNotNull(check.restoredLine, check.confirmLine, check.unsentLineWith(0), check.heldLine) + check.notedLines).map { UiText.of(it) }
 
 /**
  * The way to the backup screen is offered in the second step where the check carries the stop and the vault is open, so
@@ -81,8 +84,8 @@ internal fun forgetUnknownBackupOffered(model: TrustModel, check: io.silencelen.
 /**
  * After a deletion whose outcome is not known (the deletion's screen, the lock screen, the first screen): the shared
  * code's offer to forget that account on this computer ([TrustModel.forgetUnknownCheck]), drawn as the other forgetting
- * is. The first step is the offer alone; its tap only shows the second step. The second step: the confirmation and the
- * line about changes not sent, Cancel first, then the button that forgets, which alone calls the forgetting, only from
+ * is. The first step is the offer alone; its tap only shows the second step. The second step: the lines of
+ * [forgetUnknownConfirmLines], Cancel first, then the button that forgets, which alone calls the forgetting, only from
  * the person's own click. Neither step's button is the default, focused or bound to a key. The model closes the second
  * step at a lock, at another phase and when the shared code's offer is a new object ([TrustModel.forgetUnknownAsked]).
  */

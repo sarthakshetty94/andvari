@@ -65,7 +65,8 @@ class AttachmentStore(private val s: Services) {
             Row(rs.getString(1), rs.getString(2), rs.getString(3), rs.getLong(4), rs.getString(5), rs.getLong(6))
         }
 
-    suspend fun store(userId: String, attachmentId: String, itemId: String, vaultId: String, body: ByteReadChannel, declaredBytes: Long?): AttachmentMeta {
+    /** [beforeWrite] runs first in the transaction that records the file: the upload route checks its caller again there. */
+    suspend fun store(userId: String, attachmentId: String, itemId: String, vaultId: String, body: ByteReadChannel, declaredBytes: Long?, beforeWrite: (java.sql.Connection) -> Unit = {}): AttachmentMeta {
         // A connection that breaks off ends the body just as a finished upload does, so the bytes that came are counted
         // against the length that the request declared. Where the two differ, or no length was declared, the upload is
         // refused (`attachment_truncated`) and nothing of it is kept.
@@ -124,6 +125,7 @@ class AttachmentStore(private val s: Services) {
             val sha = Bytes.toHexLower(digest.digest())
             if (inFlightAdded > 0) { counter.addAndGet(-inFlightAdded); inFlightAdded = 0 }
             val meta = s.db.tx { c ->
+                beforeWrite(c)
                 val role = Quotas.role(c, userId, vaultId)
                 if (role == null || role == "reader") forbidden(WireErrors.NO_WRITE_GRANT)
                 val existing = rowById(c, attachmentId)

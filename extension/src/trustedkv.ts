@@ -36,12 +36,18 @@ export interface KvArea {
  *  this browser mode): the worker cannot tell then which server the user chose, so it signs in nowhere (serverstate.ts). */
 export class TrustedStoreUnavailable extends Error {
   readonly timedOut: boolean;
-  constructor(detail: string, timedOut = false) {
+  /** This browser has no IndexedDB at all, so nothing can be in the store. */
+  readonly missing: boolean;
+  constructor(detail: string, timedOut = false, missing = false) {
     super(`trusted store unavailable: ${detail}`);
     this.name = "TrustedStoreUnavailable";
     this.timedOut = timedOut;
+    this.missing = missing;
   }
 }
+
+/** Whether a store that failed with [e] may still hold something: any store but one that this browser doesn't have. */
+export const mayHold = (e: unknown): boolean => !(e instanceof TrustedStoreUnavailable && e.missing);
 
 /** A15 review S1: the bound on one store operation (open + transaction). An IndexedDB open that never settles used to
  *  wedge the worker: serverReady waited on it, and every message (a lock included) waited on serverReady. */
@@ -101,7 +107,7 @@ export function openBoundedIdb(
       return;
     }
     if (!factory || typeof factory.open !== "function") {
-      finish(() => rej(new TrustedStoreUnavailable("IndexedDB is not available here")));
+      finish(() => rej(new TrustedStoreUnavailable("IndexedDB is not available here", false, true)));
       return;
     }
     let req: IDBOpenDBRequest;

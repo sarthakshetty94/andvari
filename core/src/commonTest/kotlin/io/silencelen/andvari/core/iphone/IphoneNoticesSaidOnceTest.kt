@@ -169,8 +169,10 @@ class IphoneNoticesSaidOnceTest {
             seen()
         }
 
-        fun note(n: MoveNote) {
-            api.notes = listOf(n)
+        fun note(n: MoveNote) = notes(n)
+
+        fun notes(vararg n: MoveNote) {
+            api.notes = n.toList()
             seen()
         }
 
@@ -312,6 +314,85 @@ class IphoneNoticesSaidOnceTest {
         b.note(MoveNote("old-1", "new-1", listOf(CopyLine.of(CopyKey.MOVE_KEPT_BESIDE_CHANGED, "2", "$MINE-Family 2")), null))
         assertEquals(1, b.lines("$NOTE.").size, "the bed: drawn")
         assertEquals(emptySet(), b.keys(NOTE), "a note of copies kept beside is only drawn")
+        b.crashes.none()
+    }
+
+    // ---- where the notice above it goes, and it moves up ----
+
+    /** The Close of the first notice under [at], by its id. */
+    private fun Bed.closeOf(at: String): String {
+        val closes = screens.rows.rows.map { it.id }.filter { it.startsWith("$at.") && it.endsWith(".close") }
+        assertEquals(2, closes.size, "the bed: two notices, each with its Close")
+        return closes.first()
+    }
+
+    /** The notice that VoiceOver has to meet: the presses in whose place the list names it, and how many lines it has. */
+    private fun Bed.met(): Pair<List<String>, Int>? = screens.rows.meets.singleOrNull()?.let { it.presses to it.rows.size }
+
+    /** The next notice stands in the place of both presses that went, the copy's and the Close. */
+    @Test
+    fun theNextNoticeOfAMoveHasToBeMet() {
+        val b = Bed()
+        val next = stored(2, 1, carried = 1, kept = 1)
+        b.stored(stored(1, 0, carried = 0, kept = 0), next)
+        val closed = b.closeOf(STORED)
+        b.stored(next)
+        assertEquals(listOf(closed.removeSuffix("close") + "copy", closed) to 3, b.met(), "in the place of both presses of the one that went")
+        b.crashes.none()
+    }
+
+    /** As above, for a note that someone can still open a vault. */
+    @Test
+    fun theNextNoteOfAMoveHasToBeMetWhereSomeoneCanStillOpenAVault() {
+        val b = Bed()
+        val next = note(CopyKey.MOVE_HALF_MADE_KEPT_MEMBER_HOLDS)
+        b.notes(note(CopyKey.MOVE_KEPT_BESIDE_CHANGED), next)
+        val closed = b.closeOf(NOTE)
+        b.notes(next)
+        assertEquals(listOf(closed) to 2, b.met())
+        b.crashes.none()
+    }
+
+    /** As above, for what became of a change that waited. */
+    @Test
+    fun theNextNoticeOfAChangeThatWaitedHasToBeMet() {
+        val b = Bed()
+        val next = found("n-2", CopyKey.WAITING_FOUND_DELETED)
+        b.waiting(found("n-1"), next)
+        val closed = b.closeOf(WAITING)
+        b.waiting(next)
+        assertEquals(listOf(closed) to 2, b.met())
+        b.crashes.none()
+    }
+
+    /** As above, for a notice about a vault, here on changes that the server refused. */
+    @Test
+    fun theNextNoticeAboutAVaultHasToBeMet() {
+        val b = Bed()
+        for (kind in listOf(ItemNotice.RESTORED, ItemNotice.WRITE_DENIED)) b.content().raiseNotice("v-1", "$MINE-Family", kind, 2)
+        b.seen()
+        val closed = b.closeOf(IphoneVaultRows.NOTICE)
+        b.content().dismissVaultNotice(closed.removePrefix(VAULT).removeSuffix(".close"))
+        b.seen()
+        assertEquals(listOf(closed) to 1, b.met())
+        b.crashes.none()
+    }
+
+    /** The opposite: a notice that is not announced by itself leaves VoiceOver where it is. */
+    @Test
+    fun aNoticeThatIsOnlyDrawnDoesNotHaveToBeMet() {
+        val b = Bed()
+        val end = found("n-2", CopyKey.WAITING_FOUND_NOT_MADE)
+        b.waiting(found("n-1"), end)
+        b.closeOf(WAITING)
+        b.waiting(end)
+        assertNull(b.met(), "a change that wasn't made, as the person wanted")
+        b.waiting()
+        val beside = note(CopyKey.MOVE_KEPT_BESIDE_CHANGED)
+        b.notes(note(CopyKey.MOVE_HALF_MADE_KEPT_MEMBER_HOLDS), beside)
+        b.closeOf(NOTE)
+        b.notes(beside)
+        assertNull(b.met(), "copies kept beside newer ones")
         b.crashes.none()
     }
 
@@ -567,6 +648,13 @@ class IphoneNoticesSaidOnceTest {
 
         fun found(id: String, end: CopyKey = CopyKey.WAITING_FOUND_MADE_AFTER_ALL) =
             WaitingNotice(id, "v-1", WaitingKind.ADD, PersonName.Contact("$MINE-Ann"), CopyLine.of(end, "$MINE-Family"), null, null, null)
+
+        /** A move's note of one line, with the person it names where someone can still open the vault. */
+        fun note(line: CopyKey): MoveNote {
+            val holds = line == CopyKey.MOVE_HALF_MADE_KEPT_MEMBER_HOLDS
+            val values = if (holds) arrayOf("$MINE-Family 2") else arrayOf("2", "$MINE-Family 2")
+            return MoveNote("old-${line.ordinal}", "new-1", listOf(CopyLine.of(line, *values)), if (holds) PersonName.Contact("$MINE-Ann") else null)
+        }
 
         fun stored(added: Int, changed: Int, carried: Int, kept: Int, copied: CopyLine? = null) = MoveStoredNotice(
             "old-1", "$MINE-Family", "new-1", "$MINE-Family 2", added, changed, true,

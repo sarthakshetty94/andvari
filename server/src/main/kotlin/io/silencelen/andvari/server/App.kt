@@ -60,7 +60,12 @@ internal const val BODY_CAP_DEFAULT = 256L * 1024
 internal const val BODY_CAP_PUSH = 8L * 1024 * 1024
 internal const val BODY_CAP_USAGE = 512L * 1024 + 4 * 1024
 internal const val BODY_CAP_ACCOUNT_STATE = 4L * 1024 * 1024 + 64 * 1024
-internal const val BODY_CAP_ACCOUNT_DELETE = 1024L * 1024
+/**
+ * `POST /account/delete`: 2 MiB, so that every body a native client or the CLI builds fits: its leaves (at most 500
+ * frames of at most 1,500 characters) beside the two lists of vaults its page names, which come from a preview it reads
+ * to 1 MiB. The web reads the preview whole, so its lists can be too long ([AccountDeletion.namedVaults] has the sums).
+ */
+internal const val BODY_CAP_ACCOUNT_DELETE = 2L * 1024 * 1024
 
 /** Inbound WebSocket frame ceiling (spec 03 §6): 4 KiB, refused from the header (close 1009). */
 internal const val WS_MAX_FRAME_BYTES = 4L * 1024

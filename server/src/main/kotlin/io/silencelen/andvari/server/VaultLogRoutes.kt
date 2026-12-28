@@ -444,7 +444,7 @@ fun Route.vaultLogRoutes(s: Services) {
         val itemsAtMost = VaultLogs.itemsAtMostOf(tree)
         if (req.entry.length > VaultLogs.ENTRY_MAX) badRequest(WireErrors.BAD_FRAME)
         val principal = p
-        val (head, grace, memberExit) = s.db.tx { c ->
+        val (head, grace, memberExit) = sessionTx { c ->
             val applied = VaultLogs.append(s, c, this, principal.userId, principal.deviceId, ip, vaultId, req.entry, req.grant, req.wrappedVk, req.metaBlob, false, itemsAtMost)
             val head = applied
                 ?: run {
@@ -518,7 +518,7 @@ fun Route.vaultLogRoutes(s: Services) {
         val req = body<VaultMetaPut>()
         Grammar.requireB64(req.metaBlob, "metaBlob", Caps.META_BLOB)
         val principal = p
-        val rev = s.db.tx { c ->
+        val rev = sessionTx { c ->
             val v = VaultLogs.vault(c, vaultId)
             // While the vault is deleted its owner's grant is revoked (reason `vault_delete`); that owner is still
             // the owner here, so it is told `vault_deleted`, not `not_vault_owner` (§11.3).
@@ -549,7 +549,7 @@ fun Route.vaultLogRoutes(s: Services) {
         val req = body<SelfWrapPut>()
         Grammar.requireB64(req.wrappedVk, "wrappedVk", Caps.KEY_ENVELOPE)
         val principal = p
-        val rev = s.db.tx { c ->
+        val rev = sessionTx tx@{ c ->
             val g = c.queryOne("SELECT role,wrappedVk,rev FROM grants WHERE vaultId=? AND userId=? AND revokedAt IS NULL", vaultId, principal.userId) {
                 Triple(it.getString(1), it.getString(2), it.getLong(3))
             } ?: forbidden(WireErrors.NO_GRANT)

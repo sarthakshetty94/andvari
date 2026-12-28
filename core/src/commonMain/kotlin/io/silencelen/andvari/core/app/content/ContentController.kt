@@ -194,12 +194,12 @@ internal class ContentController(
 
     /** Moves and copies that did not finish, by item, target and kind: Try again replays the same ids. */
     private val moves = ContentMoves(
-        if (keeping != null && records != null) ContentMoves.SealedStore(keeping.moves, records) { droppedEarlier(it) } else ContentMoves.MemoryStore(),
+        if (keeping != null && records != null) ContentMoves.SealedStore(keeping.moves, records) { recordsLost(it) } else ContentMoves.MemoryStore(),
     )
 
     /** Saves with new files, kept until they are done. */
     private val kept: ContentKeptSaves =
-        if (keeping != null && records != null) ContentKeptSaves(keeping.keptSaves, keeping.files, records) { droppedEarlier(it) } else ContentKeptSaves.inMemory()
+        if (keeping != null && records != null) ContentKeptSaves(keeping.keptSaves, keeping.files, records) { recordsLost(it) } else ContentKeptSaves.inMemory()
 
     /** The records of the offer's first sends, sealed where this host keeps records ([ContentKeeping.offerSends]). */
     private val offerSends: ContentOfferSends =
@@ -253,16 +253,9 @@ internal class ContentController(
     private val fillWriter: FillSnapshotWriter? =
         keeping?.takeIf { it.fill !== io.silencelen.andvari.core.app.FillSnapshotStore.None }?.let { FillSnapshotWriter(it.fill, it.account, crypto) }
 
-    /** Records an earlier version kept that this one could not carry over, removed: said once, counted. */
-    private var droppedEarlierCount = 0
-
-    private fun droppedEarlier(count: Int) {
-        if (count <= 0) return
-        val before = droppedEarlierCount
-        droppedEarlierCount += count
-        // Lost for good. The new count holds the things the earlier count named, so that earlier line is not carried too.
-        if (before > 0) carriedLines.remove(ContentCopy.earlierRecords(before))
-        say(ContentCopy.earlierRecords(droppedEarlierCount), ContentNoticeKind.RECORDS, lost = true)
+    /** A record of this account's on this device couldn't be read, and it's given up: said once while the notice stands. */
+    private fun recordsLost(count: Int) {
+        if (count > 0) say(ContentCopy.RECORDS_LOST, ContentNoticeKind.RECORDS, lost = true)
     }
 
     /** The kept saves were looked at after this unlock's first sync. */
@@ -277,9 +270,14 @@ internal class ContentController(
     /** Told when a waiting row is sealed again under its own change id ([carrySealedAgain]). */
     private val sealedAgainHook: (String, String) -> Unit = { from, to -> carrySealedAgain(from, to) }
 
+    /** Told when a late answer for an earlier backup changed what the note tells: the line goes, or changes its words, at once. */
+    private val untoldHook: () -> Unit = { publish() }
+
     init {
         source.beforeDrain = drainHook
         source.sealedAgainWatch = sealedAgainHook
+        unsaved.vaultOpens()
+        unsaved.untoldChanged = untoldHook
     }
 
     /** The extensions' save queue and the list of automatic saves; null on a host that gave no storage. */
@@ -291,7 +289,7 @@ internal class ContentController(
             personalWritable = { source.personalVaultId?.let { writable(it) } == true },
             vaultName = { vaultName(it) },
             alive = { !closed },
-            dropped = { droppedEarlier(it) },
+            dropped = { recordsLost(it) },
         )
     } else {
         null
@@ -304,6 +302,12 @@ internal class ContentController(
     /** The passkeys the iPhone's AutoFill extension made; null on a host with no such store or no storage. */
     private val passkeys: ContentPasskeys? =
         if (keeping != null && records != null && keeping.passkeys !== io.silencelen.andvari.core.app.SaveQueueStore.None) ContentPasskeys(keeping.passkeys, records) else null
+
+    /**
+     * The extensions' queue as [ContentStores] made it, which says whether the account's published key is held back now,
+     * while its deletion is asked of its server ([ContentStores.keyHeld]); null where the queue is not one it made.
+     */
+    private val heldKeyQueue: ContentStores.HeldKeyQueue? = keeping?.queue as? ContentStores.HeldKeyQueue
 
     /**
      * Where the personal vault stands for the passkey [waiting]: held by one of its logins as the server took it,
@@ -355,6 +359,14 @@ internal class ContentController(
      * its state.
      */
     private val takenUnseen = ArrayList<Pair<Long, UnsavedAtLock.Taken>>()
+
+    /**
+     * The files left out of copies from kept vaults that the LOCK notice of the token said, by vault ([sayLockNotice]):
+     * told ([ContentSource.heldFilesTold]) only when the app reports that notice shown ([noticeShown]). Until then they
+     * stay kept with their held copies, so a notice given back unseen ([giveBackUnseen]), or one a later saying replaced,
+     * says them again. Declared before the first state, as [takenUnseen].
+     */
+    private var heldFilesSaid: Pair<Long, Map<String, io.silencelen.andvari.core.client.items.HeldRescue>>? = null
 
     /**
      * A notice said once of a conflict copy ([CARRIED_KINDS]) that the person has not put away ([dismissVaultNotice]) is
@@ -489,7 +501,7 @@ internal class ContentController(
     /** Import and export, with their screens' sessions. */
     private val ports = ContentPorts(
         source, crypto, host, { vaultsForNewItems() }, { vaultName(it) }, { kept, lost -> unsaved.import(kept, lost) },
-        owned = { ownedHere(it) }, checked = { said(it) }, keptForBackup = { keptForBackup() },
+        owned = { ownedHere(it) }, checked = { said(it) }, keptForBackup = { keptForBackup() }, notes = unsaved,
     )
 
     /** Vault health, its screen and the session's breach verdicts. */
@@ -597,6 +609,7 @@ internal class ContentController(
         moves.forget()
         if (source.beforeDrain === drainHook) source.beforeDrain = null
         if (source.sealedAgainWatch === sealedAgainHook) source.sealedAgainWatch = null
+        if (unsaved.untoldChanged === untoldHook) unsaved.untoldChanged = null
         keptFileSentAt.clear()
         ports.close()
         healthPart.close()
@@ -619,12 +632,19 @@ internal class ContentController(
      * vault notice: one counts as seen only by its own Close ([dismissVaultNotice]). A report of the standing notice's
      * token also clears the carried lines ([carriedLines]): a later saying does not carry them again. The lock's notice
      * waited for them ([build]): when lines are cleared and [unsaved] holds anything or an offer's waiting line is due,
-     * the content publishes, so it goes up at once.
+     * the content publishes, so it goes up at once. The token of the line that says why a backup wasn't saved
+     * ([io.silencelen.andvari.core.app.ExportView.errorToken]) is reported here too.
      */
     override fun noticeShown(token: Long) {
         if (closed) return
+        ports.failureShown(token)
         takenUnseen.filter { it.first == token }.forEach { unsaved.shown(it.second) }
         takenUnseen.removeAll { it.first == token }
+        // The files that notice said of kept vaults are told now, and only now.
+        heldFilesSaid?.takeIf { it.first == token }?.let { (_, said) ->
+            heldFilesSaid = null
+            for ((vaultId, told) in said) source.heldFilesTold(vaultId, told)
+        }
         if (notice != null && token == noticeToken && carriedLines.isNotEmpty()) {
             carriedLines.clear()
             keepUnshown()
@@ -640,6 +660,8 @@ internal class ContentController(
     internal fun giveBackUnseen() {
         takenUnseen.forEach { unsaved.giveBack(it.second) }
         takenUnseen.clear()
+        // The files a LOCK notice said that no report covered were never taken: their held copies keep them for the next.
+        heldFilesSaid = null
         // The copy notices said once that the list still holds, not put away, wait for the next opening; once per content.
         if (!noticesCarried) {
             noticesCarried = true
@@ -699,14 +721,29 @@ internal class ContentController(
             if (joins && notice != null && noticeKind == ContentNoticeKind.LOCK) takenUnseen.filter { it.first == noticeToken }.map { it.second } else emptyList()
         val parts = standing + listOfNotNull(taken)
         val waiting = offerWaitingDue.values.toList()
-        val text = (parts.map { it.text } + waiting.map { it.line }).filter { it.isNotEmpty() }.joinToString(" ")
+        // A copy into the personal vault a lock cut short, in what this notice says (a joined one's too): the files left out
+        // of copies from kept vaults that no notice has said yet are said with it, read and not cleared
+        // ([ContentSource.heldFilesUntold]). They are told only once this notice is reported shown ([heldFilesSaid]); while
+        // this content is closed nothing is read.
+        val heldFiles = if (!closed && parts.any { p -> p.cuts.any { it.kind == LockCutKind.PERSONAL_COPY } }) source.heldFilesUntold() else emptyMap()
+        val text = (parts.map { it.text } + heldFilesLine(heldFiles) + waiting.map { it.line }).filter { it.isNotEmpty() }.joinToString(" ")
         val old = noticeToken
         say(text, ContentNoticeKind.LOCK, parts.flatMap { it.cuts } + waiting, ends = parts.flatMap { it.endsSaid })
+        heldFilesSaid = if (heldFiles.isEmpty()) null else noticeToken to heldFiles
         // The carried parts are now said under the new token: only its report marks them, and a close gives them back.
         if (standing.isNotEmpty()) for (i in takenUnseen.indices) if (takenUnseen[i].first == old) takenUnseen[i] = noticeToken to takenUnseen[i].second
         if (taken != null) takenUnseen += noticeToken to taken
         offerWaitingSaid += offerWaitingDue.keys
         offerWaitingDue.clear()
+    }
+
+    /** What the account's note tells until the person closes it ([UnsavedAtLock.untold]), first in the list, each with its own Close. */
+    private fun untoldNotices(): List<VaultNoticeView> {
+        val u = unsaved.untold()
+        return listOfNotNull(
+            u.backupLine?.let { VaultNoticeView(u.backupId, it.english, warning = true) },
+            u.inMemoryLines.takeIf { it.isNotEmpty() }?.let { lines -> VaultNoticeView(u.inMemoryId, lines.joinToString(" ") { it.english }, warning = true) },
+        )
     }
 
     private fun build(): ContentState {
@@ -729,7 +766,7 @@ internal class ContentController(
         // The notes word index is made at the unlock and kept up with each change; a search reads notes only through it.
         noteWords.refresh(all)
         val inNotes = if (q.isEmpty()) emptySet() else noteWords.hits(q)
-        val vaultNotices = source.notices().mapNotNull { n -> ContentCopy.notice(n).let { (text, warning) -> if (text.isEmpty()) null else VaultNoticeView(n.id, text, warning) } }
+        val vaultNotices = untoldNotices() + source.notices().mapNotNull { n -> ContentCopy.notice(n).let { (text, warning) -> if (text.isEmpty()) null else VaultNoticeView(n.id, text, warning) } }
         return ContentState(
             revision = ++revision,
             items = all.filter { matches(it, q) || it.itemId in inNotes }.map { summaryOf(it, it.itemId in pending, byVault[it.vaultId], stopped) },
@@ -980,11 +1017,13 @@ internal class ContentController(
 
     /**
      * The answer of a write whose screen has left: a refusal or a "not done" with a sentence is kept as the notice, and
-     * said as lost ([say]): nothing tries that write again, and no screen but the next one tells it.
+     * said as lost ([say]): nothing tries that write again, and no screen but the next one tells it. The line that says to
+     * wait for another copy ([ContentCopy.COPY_RUNNING]) is not kept: its press copied nothing, and the copy that runs says
+     * its own end. So no later screen says to wait for a copy that has ended.
      */
     private fun leftBehind(r: ActionResult) {
         when (r) {
-            is ActionResult.Failed -> say(r.message, ContentNoticeKind.REFUSED, lost = true)
+            is ActionResult.Failed -> if (r.message != ContentCopy.COPY_RUNNING) say(r.message, ContentNoticeKind.REFUSED, lost = true)
             is ActionResult.NotDone -> r.message?.let { say(it, ContentNoticeKind.REFUSED, lost = true) }
             else -> Unit
         }
@@ -2612,13 +2651,13 @@ internal class ContentController(
     /**
      * Forget this server closes this content next (the engine calls this before the close, while the content is alive):
      * true where an open editor held work not saved yet, with the gates of [editorAtLock]. Nothing is noted here: the
-     * forgetting clears the account's holder, and the first screen says it from the engine's memory.
+     * close that follows notes the editor as a lock does. The forgetting clears that note with the account's holder, and the
+     * first screen says it from the engine's memory. Where the forgetting stops before that, the account's next opening
+     * says it.
      */
     internal fun editorAtForget(): Boolean {
         val d = draft ?: return false
-        if (closed || !d.unsaved || d.saving) return false
-        d.unsaved = false
-        return true
+        return !closed && d.unsaved && !d.saving
     }
 
     /**
@@ -3235,13 +3274,22 @@ internal class ContentController(
         if (closed || source.halted) return ContentSaves.QueueRead.NOT_DONE
         // The list of caught logins is outside a policy that forbids keeping data: it is read, and
         // its key published, as without one; nothing but the person's answer, a sign-out or the account's removal empties it.
-        val r = s.sync(host.origin(), allowed = true, apply = true)
+        // While the account's key is held back for its deletion, nothing in the queue is saved by itself. So a login caught
+        // after the yes still waits when the deletion ends, and the deletion can say it and remove it. Where the account
+        // stays, the next read saves it as before. The read answers the same either way. The hold is asked about after the
+        // queue was read, under the saves' lock: a read that waited for that lock while the yes was counted saves nothing
+        // that came after the count.
+        val r = s.sync(host.origin(), allowed = true, mayApply = { heldKeyQueue?.keyHeld() != true })
         // The uses the AutoFill extension queued, on the road a fill picked on the device takes: never after now, one use
         // within the window, nothing for an item outside the working set.
         if (!closed && !source.halted) uses?.read(host.origin(), wallMs(), { !closed }) { itemId, at -> recordFillPickedAt(itemId, at) }
-        // The passkeys the AutoFill extension made go into the personal vault, only once this unlock's copy has been read.
-        if (!closed && !source.halted && opened) {
-            passkeys?.read(host.origin(), { !closed && !source.halted }, { passkeyHeld(it) }) { record, site -> savePasskey(record, site, mustReachServer = false) }
+        // The passkeys the AutoFill extension made go into the personal vault, only once this unlock's copy has been read,
+        // and not while the account's key is held back for its deletion: they wait as the caught logins do. The hold is
+        // asked about again once their list was read, so none that came after the yes's count is taken.
+        if (!closed && !source.halted && opened && heldKeyQueue?.keyHeld() != true) {
+            passkeys?.read(host.origin(), { !closed && !source.halted }, { passkeyHeld(it) }, mayTake = { heldKeyQueue?.keyHeld() != true }) { record, site ->
+                savePasskey(record, site, mustReachServer = false)
+            }
         }
         if (!closed) {
             when (r) {
@@ -3323,7 +3371,12 @@ internal class ContentController(
 
     override fun dismissVaultNotice(id: String) {
         if (closed) return
-        source.dismissNotice(id)
+        val u = unsaved.untold()
+        when (id) {
+            u.backupId -> unsaved.backupClosed()
+            u.inMemoryId -> unsaved.onlyInMemoryClosed()
+            else -> source.dismissNotice(id)
+        }
         publish()
     }
 
@@ -3469,6 +3522,30 @@ internal class ContentController(
             failed(why, ContentCopy.During.OTHER)
         }
 
+    /**
+     * A copy out of a kept vault that did not end ([personalCopyFailed]): its failure, then the files left out of copies
+     * this press or an earlier one recorded from [vaultId] that no notice has said yet, taken
+     * ([ContentSource.takeHeldFilesUntold]: read and cleared, so each is said once). While this content is closed they
+     * stay kept with the held copy, for a later notice. A press refused because another run holds the kept copy
+     * ([heldByAnotherRun]) takes none: they stay kept, for that run or a later notice to say.
+     */
+    private fun heldCopyFailed(vaultId: String, why: ItemFailure): ActionResult {
+        val failure = personalCopyFailed(why)
+        if (closed || failure !is ActionResult.Failed || heldByAnotherRun(why)) return failure
+        val files = heldFilesLine(mapOf(vaultId to source.takeHeldFilesUntold(vaultId)))
+        return if (files.isEmpty()) failure else ActionResult.Failed(failure.message + " " + files)
+    }
+
+    /** Whether [why] is the engine's refusal of a press while another run holds the kept copy ([ItemRefusal.HELD_RUN_UNDER_WAY]). */
+    private fun heldByAnotherRun(why: ItemFailure): Boolean = (why as? ItemFailure.NotAllowed)?.reason == ItemRefusal.HELD_RUN_UNDER_WAY
+
+    /**
+     * The files left out of copies from kept vaults, by vault ([files]), said as one line: their sum, since the line
+     * names no vault, so it stays true when it holds more than one kept vault's files; "" when there are none.
+     */
+    private fun heldFilesLine(files: Map<String, io.silencelen.andvari.core.client.items.HeldRescue>): String =
+        ContentCopy.heldFilesLeftOut(files.values.sumOf { it.filesLeftOut }, files.values.sumOf { it.filesUnopenable })
+
     /** What was kept about moves cannot be read now: locked (the content is closing, nothing to say) or unreadable. */
     private fun notRead(why: ContentMoves.Prepared): ActionResult =
         if (why == ContentMoves.Prepared.Locked) ActionResult.NotDone(null) else ActionResult.Failed(ContentCopy.MOVES_UNREADABLE)
@@ -3488,25 +3565,40 @@ internal class ContentController(
         // took its copy with it: nothing is copied and nothing is said, and the vault is in the list again.
         val held = if (heldBefore != null) source.heldVaults().firstOrNull { it.vaultId == vaultId } else null
         if (heldBefore != null && held == null) return@action ActionResult.NotDone(null)
-        copying = CopyProgressView(vaultId, 0, held?.itemCount ?: source.items().count { it.vaultId == vaultId })
+        // Where the engine refuses this press because another run holds the kept copy ([heldByAnotherRun]), the press puts
+        // back, as it ends, what it found here. So the progress of that run, where it runs here, goes on showing, and the
+        // check above still stops another copy.
+        val running = copying
+        val mine = CopyProgressView(vaultId, 0, held?.itemCount ?: source.items().count { it.vaultId == vaultId })
+        copying = mine
         publish()
+        // This copy's own progress, as it last moved: a lock that cuts this copy says how far this copy got, even where
+        // another copy that runs beside it has since written over what shows here, or ended and cleared it.
+        var latest = mine
         val progress: (Int, Int) -> Unit = { done, total ->
-            copying = CopyProgressView(vaultId, done, total)
+            latest = CopyProgressView(vaultId, done, total)
+            copying = latest
             publish()
         }
         // A lock that cuts the copy short is said at the next unlock, with how many were copied at least, of how many.
         val from = held?.name ?: vaultName(vaultId) ?: ""
         val into = vaultName(personal) ?: ""
-        val cut = { copying?.let { unsaved.cut(LockCutKind.PERSONAL_COPY, from, into, it.done, it.total) } ?: Unit }
+        val cut = { unsaved.cut(LockCutKind.PERSONAL_COPY, from, into, latest.done, latest.total) }
+        var refused = false
         try {
             if (held != null) {
                 when (val r = cutting(cut) { source.rescueHeldToPersonal(vaultId, progress) }) {
                     is ItemResult.Ok -> {
-                        // Lost by parts: carried until shown exactly when it names files left out.
-                        say(ContentCopy.copiedOutOfHeld(r.value.copied, r.value.filesLeftOut), ContentNoticeKind.DONE, lost = r.value.filesLeftOut > 0)
+                        // Lost by parts: carried until shown exactly when it names files left out or items held back. Items
+                        // held back where the kept copy ended in this run went with it, and the line says so.
+                        val rescued = r.value
+                        say(ContentCopy.copiedOutOfHeld(rescued.copied, rescued.filesLeftOut, rescued.filesUnopenable, rescued.heldBack, rescued.ended), ContentNoticeKind.DONE, lost = rescued.filesLeftOut + rescued.filesUnopenable > 0 || rescued.heldBack.isNotEmpty())
                         ActionResult.Ok
                     }
-                    is ItemResult.Failed -> personalCopyFailed(r.why)
+                    is ItemResult.Failed -> {
+                        refused = heldByAnotherRun(r.why)
+                        heldCopyFailed(vaultId, r.why)
+                    }
                 }
             } else {
                 when (val r = cutting(cut) { source.rescueToPersonal(vaultId, progress) }) {
@@ -3518,7 +3610,8 @@ internal class ContentController(
                 }
             }
         } finally {
-            copying = null
+            // What it found goes back only over its own view: a view another press or run wrote here since stays.
+            copying = if (!refused) null else if (copying === mine) running else copying
         }
     }
 
@@ -3546,16 +3639,20 @@ internal class ContentController(
                 said(check)
                 if (check.verdict == SpaceVerdict.NOT_ENOUGH) return@action ActionResult.Failed(ContentCopy.outOfSpace(check))
             }
-            copying = CopyProgressView(fromVaultId, 0, picks.size)
+            // This copy's own progress, as it last moved: a lock that cuts this copy says how far this copy got, even where
+            // another copy that runs beside it has since written over what shows here, or ended and cleared it.
+            var latest = CopyProgressView(fromVaultId, 0, picks.size)
+            copying = latest
             publish()
             val progress: (Int, Int) -> Unit = { done, total ->
-                copying = CopyProgressView(fromVaultId, done, total)
+                latest = CopyProgressView(fromVaultId, done, total)
+                copying = latest
                 publish()
             }
             val from = source.heldVaults().firstOrNull { it.vaultId == fromVaultId }?.name ?: vaultName(fromVaultId) ?: ""
             // Blank where the name cannot be read: the lines say "a vault" there, unquoted.
             val into = vaultName(targetVaultId) ?: ""
-            val cut = { copying?.let { unsaved.cut(LockCutKind.VAULT_COPY, from, into, it.done, it.total) } ?: Unit }
+            val cut = { unsaved.cut(LockCutKind.VAULT_COPY, from, into, latest.done, latest.total) }
             try {
                 when (val b = cutting(cut) { source.bringHeldInto(fromVaultId, targetVaultId, picks, { made += it }, progress, { deleted += it }) }) {
                     is ItemResult.Ok -> {
@@ -3829,6 +3926,8 @@ internal class ContentController(
             return
         }
         try {
+            // The ask can be a later opening's, over a page that still stands. Nobody closed that page: a backup of it is told.
+            ports.exportGoes()
             closeExport()
         } catch (_: Throwable) {
             // A lock ends the ask before anything else, and no fault here may stop it. The export is closed already; only
@@ -3861,7 +3960,7 @@ internal class ContentController(
     override fun closeExport() {
         exportYesAt = null
         exportOpenings++
-        ports.exporting = null
+        ports.leaveExport()
         publish()
     }
 
@@ -3908,6 +4007,17 @@ internal class ContentController(
         publish()
     }
 
+    // Both count on a closed content too, for the account's note: the open one, if there is one, hears of it ([untoldHook]).
+    override fun backupSaved(backup: io.silencelen.andvari.core.client.MadeBackup, fileName: String, folder: String) {
+        ports.backupSaved(backup, fileName, folder)
+        publish()
+    }
+
+    override fun backupNotSaved(backup: io.silencelen.andvari.core.client.MadeBackup, written: Boolean) {
+        ports.backupNotSaved(backup, written)
+        publish()
+    }
+
     // ---- sync ----
 
     /** The first sync of this unlock shows this device's copy before it talks to the server. */
@@ -3931,14 +4041,25 @@ internal class ContentController(
         r
     }
 
-    override fun movesWaiting(): Int? = if (closed) null else moves.waiting()
+    override fun movesWaiting(): Int? = moveEntries()?.size
 
-    override fun keptSavesWaiting(): Int? {
+    /** The moves [movesWaiting] counts ([ContentMoves.entries]); null where it is null. */
+    internal fun moveEntries(): Map<String, String>? = if (closed) null else moves.entries()
+
+    override fun keptSavesWaiting(): Int? = keptSaveEntries()?.size
+
+    /**
+     * The saves [keptSavesWaiting] counts, each by its id with the ids and revisions it goes under; null where it is null.
+     * Every Save of an editor has a change id of its own ([KeptSave.changeId]), so these name the very text that was saved,
+     * and hold nothing of it.
+     */
+    internal fun keptSaveEntries(): Map<String, String>? {
         if (closed) return null
         val all = (kept.load() as? KeptRead.Read)?.value ?: return null
         // A save whose change waits in the durable queue is counted there, once ([notQueued]).
         val pending = source.pendingSyncItemIds()
-        return all.count { notQueued(it, pending) }
+        return all.filter { notQueued(it, pending) }
+            .associate { it.id to "${it.changeId}|${it.vaultId}|${it.newItemId}|${it.baseRev}|${it.openedRev}|${it.newFiles}|${it.removedFiles}" }
     }
 
     /**
@@ -3948,11 +4069,18 @@ internal class ContentController(
      * nothing off (the settle sends none of them meanwhile, and each record stays). Null when the records cannot be read
      * now (closed by a lock, or a record that does not open): this device cannot tell.
      */
-    internal fun offerSendsWaiting(): Int? {
+    internal fun offerSendsWaiting(): Int? = offerSendEntries()?.size
+
+    /**
+     * The offer's saves [offerSendsWaiting] counts, each by its change id with all that its record keeps of the put as it went,
+     * sealed; null where it is null.
+     */
+    internal fun offerSendEntries(): Map<String, String>? {
         if (closed) return null
         val all = offerSends.records() ?: return null
         val ended = offerMarks.marked()?.keys.orEmpty() + OfferEndedInProcess.of(offerAccount())
-        return all.count { it.state == ContentOfferSends.SENT && it.changeId !in ended }
+        return all.filter { it.state == ContentOfferSends.SENT && it.changeId !in ended }
+            .associate { it.changeId to "${it.vaultId}|${it.itemId}|${it.baseRev}|${it.formatVersion}|${it.attachmentIds}|${it.deviceId}|${it.blob}" }
     }
 
     /**

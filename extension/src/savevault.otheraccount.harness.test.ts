@@ -141,6 +141,6 @@ test("alice's Save on her offer for her shared vault waits, she signs out and bo
   release();
   const refused = await pressing;
   await settle(80);
-  assert.equal(refused?.code, "shared_vault", `rig: alice's press is refused by the shared vault: ${JSON.stringify(refused)}`);
+  assert.deepEqual([refused?.code, refused?.pending], ["locked_not_kept", undefined], `alice's press hears that her login wasn't kept, and is asked nothing: ${JSON.stringify(refused)}`);
   await nothingForBobNorAlice(made, n, fromBob, oldOffer, refused);
 });

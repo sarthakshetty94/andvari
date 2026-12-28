@@ -50,11 +50,22 @@ internal class ContentPasskeys(private val store: SaveQueueStore, private val re
 
     /**
      * Read the store as this account at [origin]. [alive] says whether the content is still open; [held] says where the
-     * personal vault stands for a passkey (the same credential id with the same private key); [save] writes one passkey
-     * with the page it was made on. A throw of [held] or [save] ends the read with every entry still waiting. Never
-     * throws but for a cancellation.
+     * personal vault stands for a passkey (the same credential id with the same private key); [mayTake] says whether
+     * this read may take anything now; [save] writes one passkey with the page it was made on. A throw of [held] or
+     * [save] ends the read with every entry still waiting. Never throws but for a cancellation.
+     *
+     * [mayTake] is asked once, after the listing was read, so where it says yes every entry listed was there before the
+     * caller's reason to hold back began (the hold of the account's key for its deletion, which comes before the
+     * deletion's count). Where it says no or throws, nothing is opened, saved or removed, and every entry waits for a
+     * later read.
      */
-    suspend fun read(origin: String, alive: () -> Boolean, held: (PasskeyRecord) -> Held, save: suspend (PasskeyRecord, String?) -> ActionResult) {
+    suspend fun read(
+        origin: String,
+        alive: () -> Boolean,
+        held: (PasskeyRecord) -> Held,
+        mayTake: () -> Boolean,
+        save: suspend (PasskeyRecord, String?) -> ActionResult,
+    ) {
         if (!alive()) return
         val here = runCatching { OriginCanon.canonicalOrigin(origin) }.getOrNull() ?: return
         val entries = try {
@@ -64,6 +75,8 @@ internal class ContentPasskeys(private val store: SaveQueueStore, private val re
         } catch (e: Exception) {
             return
         }
+        // Asked only now, after the listing ([read]).
+        if (!runCatching { mayTake() }.getOrDefault(false)) return
         val ours = ArrayList<Pair<String, WaitingPasskey>>()
         for ((id, bytes) in entries) {
             when (val o = open(here, bytes)) {

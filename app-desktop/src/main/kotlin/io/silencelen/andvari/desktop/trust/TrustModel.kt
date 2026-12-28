@@ -901,6 +901,12 @@ class TrustModel(
 
     // ---- locking ----
 
+    /** The time now, by the clock that the person cannot set ([monotonicMs]). */
+    internal fun clockMs(): Long = monotonicMs()
+
+    /** Whether the person touched this window or typed in it less than [ms] ago ([touched]). */
+    internal fun usedWithin(ms: Long): Boolean = lastActivity.elapsedMs() < ms
+
     /** The last activity, on both clocks. */
     private val lastActivity = TwoClockMark(monotonicMs, wallMs)
 
@@ -1036,7 +1042,7 @@ class TrustModel(
     /**
      * The account was deleted (DONE): the first screen says so until dismissed, from core's own notice
      * ([EntryScreen.FirstRun.accountDeleted]), which took the place of the desktop's own flag; dismissed
-     * with the screen's other notice ([io.silencelen.andvari.core.app.EntryApi.dismissNotice]). Core has wiped this
+     * by its own press ([io.silencelen.andvari.core.app.EntryApi.dismissAccountDeletedNotice]). Core has wiped this
      * computer's state for it (the kept session, its copy, the identity record) and the switch "keep me signed in" went
      * off with the session ([keepFollows]), which deletes the kept file, its key-store item and the cache files.
      */

@@ -18,6 +18,7 @@ import { capturesLostLine, heldSavesLostLine, COUNT_UNKNOWN, FORGET_SECOND_STEP_
 import { copyLeftOutLine, copyNoticeLines, copyStorageFullLine, copyWaitsLine } from "./saveoffer";
 import { wrongVaultLine } from "./itemhome";
 import { type ItemReplayShown, itemReplayShown } from "./itemreplay";
+import { shownName } from "./itemtext";
 import { clearLiveMsg, messageBlocks, renderBlocks, setLiveMsg, setLiveMsgBlocks } from "./livemsg";
 import { send, type CardItem, type CopyLeftOutNotice, type FillFailCode, type MatchItem, type Req, type Res, type ServerBlockWire, type UnlockNotice } from "./messages";
 import type { OtherSiteQuestion } from "./othersite";
@@ -609,15 +610,15 @@ async function dismissCopyNotice(copyId: string): Promise<void> {
   focusAfterDismiss(box, at);
 }
 
-/** What the line of the lost Saves says now, by its number and mark; "" where none is drawn. */
+/** The marks that the line of the lost Saves tells now; "" where none is drawn. */
 let heldSavesDrawn = "";
 /** The Saves pressed while locked and then lost, in the open vault's popup: the line, then its Dismiss. It stands at every
  *  opening until it is dismissed, since a popup closes at the first click outside and the line sends the person to a site.
  *  The same line is not written twice: a screen reader reads out every write. */
 function renderHeldSavesLost(lost: Res<"status">["heldSavesLost"]): void {
   const box = el("held-saves-lost");
-  const text = heldSavesLostLine(lost?.count ?? 0);
-  const says = lost === undefined || text === null ? "" : `${lost.count} ${lost.tell}`;
+  const text = heldSavesLostLine(lost?.length ?? 0);
+  const says = lost === undefined || text === null ? "" : lost.join(" ");
   if (says === heldSavesDrawn && box.hidden === (text === null)) return;
   heldSavesDrawn = says;
   box.hidden = text === null;
@@ -631,15 +632,16 @@ function renderHeldSavesLost(lost: Res<"status">["heldSavesLost"]): void {
   box.append(press);
 }
 
-/** Its Dismiss: that many less are told from now on. A login lost since the line was drawn is told at the next opening. */
-async function dismissHeldSavesLost(lost: { count: number; tell: string }): Promise<void> {
-  const r = await ask({ type: "dismissHeldSavesLost", count: lost.count, tell: lost.tell });
+/** Its Dismiss: those Saves are told no more. A login lost since the line was drawn is told at the next opening. */
+async function dismissHeldSavesLost(lost: readonly string[]): Promise<void> {
+  const r = await ask({ type: "dismissHeldSavesLost", marks: lost });
   if (r?.ok !== true) return; // the line stays, and can be dismissed again
   renderHeldSavesLost(undefined);
   focusSearch();
 }
 
-/** §4.4: the card notice beside a working server. Names are plain text, always beside their origin. */
+/** §4.4: the card notice beside a working server. Names are plain text on one safe line ({@link shownName}), always beside
+ *  their origin. */
 function renderCardNotice(n: Res<"status">["cardNotice"]): void {
   const box = el("card-notice");
   const text = el("card-notice-text");
@@ -669,7 +671,7 @@ function renderCardNotice(n: Res<"status">["cardNotice"]): void {
   else if (n.kind === "invalid") text.textContent = CARD_REFUSED_KEPT;
   else if (n.kind === "changed") text.textContent = SERVER_CHANGED_UPDATE;
   else if (n.kind === "move") {
-    text.textContent = fillApproved(T.SERVER_MOVED_NOTICE, n.name, n.from, n.to);
+    text.textContent = fillApproved(T.SERVER_MOVED_NOTICE, shownName(n.name), n.from, n.to);
     follow.hidden = false;
     follow.textContent = fillApproved(T.MOVE_TO, n.to);
     follow.dataset["to"] = n.to;
@@ -678,7 +680,7 @@ function renderCardNotice(n: Res<"status">["cardNotice"]): void {
     // The kind change gate (§12.3): the title, §12.3's sentence, Continue and Not now.
     title.hidden = false;
     title.textContent = GATE_TITLE_KIND_CHANGE;
-    text.textContent = fillApproved(T.KIND_CHANGE_NOTICE, n.name, n.origin, n.to);
+    text.textContent = fillApproved(T.KIND_CHANGE_NOTICE, shownName(n.name), n.origin, n.to);
     follow.hidden = false;
     follow.textContent = T.CONTINUE;
     delete follow.dataset["to"];
@@ -3627,9 +3629,6 @@ if (BUILD_TARGET === "safari") {
   // popup, ends it at once.
 }
 
-/** Safari on iOS: the server comes from the andvari app (copy.ts APP_SERVER_NONE / APP_SERVER_UNKNOWN). */
-const APP_SERVER_NONE = T.APP_SERVER_NONE;
-
 /** Safari: what the app said about its server at this open (the worker's ask, else the popup's own). */
 let appAnswered: "set" | "none" | "unavailable" | null = null;
 
@@ -3658,14 +3657,40 @@ async function adoptAppServer(): Promise<boolean> {
   return appAnswered === "none";
 }
 
+/** The mark of the line that [renderServerLeftovers] drew; null where none stands. */
+let leftoversDrawn: string | null = null;
+/** Safari: something may still be in this browser of a server the app had before: the line, then its Dismiss. It stands
+ *  at every opening until it is dismissed, or until all of that is gone, also while the app has the same server again.
+ *  The same line is not written twice: a screen reader reads out every write. */
+function renderServerLeftovers(tell: string | null): void {
+  if (tell === leftoversDrawn) return;
+  leftoversDrawn = tell;
+  const box = el("server-leftovers");
+  box.hidden = tell === null;
+  box.textContent = tell === null ? "" : T.SERVER_LEFTOVERS;
+  if (tell === null) return;
+  const press = document.createElement("button");
+  press.type = "button";
+  press.className = "link item-replay-dismiss";
+  press.textContent = T.ITEM_REPLAY_DISMISS;
+  press.addEventListener("click", () => {
+    // Without the worker's answer the line stays, and can be dismissed again.
+    void ask({ type: "dismissServerLeftovers", tell }).then((r) => (r?.ok === true ? renderServerLeftovers(null) : undefined));
+  });
+  box.append(press);
+}
+
 drawWordmarks(document); // the drawn name in the header and the lock screen (brand.ts)
 void adoptAppServer().then((appHasNone) => {
+  // Asked after the app's answer, which may just have ended the use of a server.
+  if (BUILD_TARGET === "safari") void ask({ type: "serverLeftovers" }).then((r) => renderServerLeftovers(r?.tell ?? null));
   void renderServerOrigin();
   // Probe biometric capability BEFORE the first status render so the bio enroll shortcuts appear on the
   // first paint (not only after an interaction re-renders). The probe is fast and never throws out.
   void probeBioCapable().finally(() => void refresh().finally(() => {
-    if (appHasNone && el("confirm-server").hidden) showMsg("info", APP_SERVER_NONE); // the card says it when it is up
-    else void appUnlockOnOpen();
+    // Where the app has no server, the card says so. Where no card stands then, the server is still in use, because it
+    // couldn't be forgotten: the line about what may be left stands instead, until it's dismissed.
+    if (!appHasNone) void appUnlockOnOpen();
   }));
   void renderUpdate();
   if (BUILD_TARGET === "safari") {

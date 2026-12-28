@@ -394,10 +394,11 @@ internal fun deletionReady(screen: DeletionScreen, typedEmail: String, password:
  * What a deletion answered, in place. DONE says nothing here (the first screen says it: the shared code's
  * [io.silencelen.andvari.core.app.EntryScreen.FirstRun.accountDeleted]);
  * OUTCOME_UNKNOWN says nothing here either, because the screen's own state says it cannot tell
- * ([DeletionScreen.outcomeUnknown]). Never "deleted" for anything but DONE.
+ * ([DeletionScreen.outcomeUnknown]); and UNDER_WAY, the answer to a second press while the first one is still out, says
+ * nothing because the page shows the first one under way. Never "deleted" for anything but DONE.
  */
 internal fun deletionWords(r: DeletionResult, retryAfterSeconds: Int): UiText? = when (r) {
-    DeletionResult.DONE, DeletionResult.OUTCOME_UNKNOWN -> null
+    DeletionResult.DONE, DeletionResult.OUTCOME_UNKNOWN, DeletionResult.UNDER_WAY -> null
     DeletionResult.EMAIL_MISMATCH -> UiText.ph(Placeholder.DELETION_EMAIL_MISMATCH)
     DeletionResult.WRONG_PASSWORD -> UiText.ph(Placeholder.DELETION_WRONG_PASSWORD)
     DeletionResult.CODE_NEEDED -> UiText.ph(Placeholder.DELETION_CODE_NEEDED)
@@ -457,8 +458,10 @@ internal fun DeleteAccountSection(model: TrustModel, s: AppSnapshot, account: Ac
             for (name in plan.deletedVaults) Say(deletionGoesLine(name))
             for (name in plan.leftVaults) Say(deletionLeftLine(name))
             Say(UiText.ph(Placeholder.DELETION_CANNOT_UNDO), color = MaterialTheme.colorScheme.error)
-            // What deleting removes from this phone and never sends, as the shared code counts it now.
-            for (line in screen.countLines) Say(UiText.of(line), color = MaterialTheme.colorScheme.error)
+            // What deleting removes from this phone and never sends, as the shared code counts it now: changes not
+            // sent, vaults kept under Recently removed, the logins autofill caught for this account, and last what
+            // the notes that go with it still have to tell.
+            for (line in screen.countLinesAndCaught) Say(UiText.of(line), color = MaterialTheme.colorScheme.error)
             for (b in plan.blockers) {
                 Say(deletionBlockerLine(b), color = MaterialTheme.colorScheme.error)
                 Quiet(deletionBlockerDo(b))
@@ -717,6 +720,8 @@ internal fun PasskeysDroppedNotice() {
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
+    // What its two presses belong to: a new one each time the notice comes up.
+    val cameUp = remember(due) { Any() }
     if (!due) return
     fun answered() {
         io.silencelen.andvari.app.passkey.ProviderWatch.dismiss(context.applicationContext)
@@ -726,8 +731,10 @@ internal fun PasskeysDroppedNotice() {
     androidx.compose.foundation.layout.Column(Modifier.windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets(16, 8, 16, 8))) {
         Say(UiText.ph(Placeholder.PASSKEYS_DROPPED_TITLE), style = MaterialTheme.typography.titleSmall)
         Say(UiText.ph(Placeholder.PASSKEYS_DROPPED_LINE))
-        Quieter(UiText.ph(Placeholder.PASSKEYS_OPEN)) { if (openPasskeySetting(context)) answered() else failed = true }
-        Quieter(UiText.ph(Placeholder.NOT_NOW)) { answered() }
+        ToldOnce(cameUp) {
+            Quieter(UiText.ph(Placeholder.PASSKEYS_OPEN)) { if (openPasskeySetting(context)) answered() else failed = true }
+            Quieter(UiText.ph(Placeholder.NOT_NOW)) { answered() }
+        }
         // It comes after a press: said once when it appears, politely, and not again on a redraw.
         if (failed) Say(UiText.ph(Placeholder.PASSKEYS_NO_SETTING), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }

@@ -2923,7 +2923,9 @@ class SyncEngine(
     /**
      * Expunge holding-area entries past their deadline (purgeAt / +30d, design §6), but only those with nothing of the
      * person's parked in them: a copy that holds changes not saved elsewhere stays, past the date and through any jump of
-     * the clock, until they are replayed or saved elsewhere or the person removes it (as the item engine's own expiry).
+     * the clock, until they are replayed or saved elsewhere or the person removes it. The item engine has a rule of its own,
+     * which also keeps a copy for what a rescue of it left to copy or to say. On Android this engine runs on the
+     * account's `vault-<userId>.db`, the vault cache of its namespace storage.
      */
     private fun pruneHolding() {
         val now = nowMs()

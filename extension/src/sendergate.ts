@@ -102,6 +102,8 @@ export const SENDER_CLASS = {
   // Safari: the app's server is adopted only on our own popup's word (and the worker's own start).
   appServer: "extension",
   appServerAnswer: "extension",
+  serverLeftovers: "extension",
+  dismissServerLeftovers: "extension",
   serverDiag: "extension",
   appUnlock: "extension",
   // The ask before a secret is shown or copied (askagain.ts): only our own pages may read it, answer it, cancel it,
@@ -178,6 +180,8 @@ const REFUSALS: { [K in ExtensionOnly]: Res<K> } = {
   serverInfo: { url: "", trustedStore: false, block: null },
   appServer: { app: "unavailable" },
   appServerAnswer: { app: "unavailable" },
+  serverLeftovers: { tell: null },
+  dismissServerLeftovers: { ok: false },
   serverDiag: null,
   appUnlock: { ok: false, state: "unavailable" },
   // A page reads no ask, gets no value, opens nothing and changes nothing.

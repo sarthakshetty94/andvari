@@ -142,9 +142,75 @@ class ContentStores(
      */
     private val fillSnapshots: FillSnapshotStore = FillSnapshotStore.None,
     private val uses: SaveQueueStore = SaveQueueStore.None,
-    /** The passkeys the iPhone's AutoFill extension made, for [ContentKeeping.passkeys]; never emptied here. */
+    /**
+     * The passkeys the iPhone's AutoFill extension made, for [ContentKeeping.passkeys]: taken by the content's reader;
+     * removed otherwise only by the account's deletion ([removePasskeys]).
+     */
     private val passkeys: SaveQueueStore = SaveQueueStore.None,
 ) {
+    /**
+     * The published key held back while an account's deletion is asked of its server, or while another end the person
+     * confirmed is under way ([holdKey]): the account ([userId] null: any account's at that address), and the key's bytes
+     * where they were that account's (null: nothing to publish again).
+     */
+    internal class KeyHold internal constructor(val origin: String, val userId: String?, internal val bytes: ByteArray?) {
+        /** Whether the key held back is that of [userId] at [origin]. */
+        internal fun keyOf(origin: String, userId: String): Boolean =
+            bytes?.let { io.silencelen.andvari.core.app.SaveQueue.decodePublication(it) }?.let {
+                it.userId == userId &&
+                    io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(it.origin) == io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(origin)
+            } == true
+    }
+
+    private val keyLock = SynchronizedObject()
+
+    /**
+     * The holds in force, in this process only (a stop ends them, and the next unlock publishes the key as before): each
+     * is let go by its own [releaseKey], so an end beside a deletion on its way never lets go of the deletion's hold.
+     */
+    private val keyHolds = mutableListOf<KeyHold>()
+
+    /**
+     * Whether the key of [userId] at [origin] may not be published now, beside a hold: the engine names the accounts whose
+     * deletion has an outcome not known yet, which it keeps durably, so that nothing is sealed to an account that may be
+     * gone, also after a restart. Where that mark could not be written, or a throw or a cancel left the outcome not known,
+     * it names them in this run of the app only. None by default.
+     */
+    internal var keyBarred: (origin: String, userId: String) -> Boolean = { _, _ -> false }
+
+    /**
+     * The extensions' queue as every [ContentKeeping] made here reaches it: a key published through it is not written while
+     * a hold stands, nor for an account [keyBarred] names (the content publishes it at a later read of the queue); the
+     * key's removal always goes through, and everything else is the queue's own. The engine's own writes (the ends' drops
+     * and removals, [holdKey], [releaseKey]) go to [queue] itself.
+     */
+    private val contentQueue: SaveQueueStore = if (queue === SaveQueueStore.None) queue else KeyHeldQueue(queue)
+
+    /**
+     * The question the content puts to the queue of every [ContentKeeping] made here: whether a hold stands now ([keyHeld]).
+     * While one does, the content saves nothing waiting in the extensions' queues by itself.
+     */
+    internal interface HeldKeyQueue {
+        fun keyHeld(): Boolean
+    }
+
+    private inner class KeyHeldQueue(private val raw: SaveQueueStore) : SaveQueueStore by raw, StrictSaveQueueStore, HeldKeyQueue {
+        override fun entriesOrThrow(): Map<String, ByteArray> = raw.entriesStrict()
+
+        override fun publish(bytes: ByteArray?): Unit = synchronized(keyLock) {
+            if (bytes == null || mayPublish(bytes)) raw.publish(bytes)
+        }
+
+        override fun keyHeld(): Boolean = this@ContentStores.keyHeld()
+    }
+
+    /** No hold stands, and [bytes] name no account [keyBarred] names (one it cannot answer for is taken as named). */
+    private fun mayPublish(bytes: ByteArray): Boolean {
+        if (keyHolds.isNotEmpty()) return false
+        val key = io.silencelen.andvari.core.app.SaveQueue.decodePublication(bytes) ?: return true
+        return !runCatching { keyBarred(key.origin, key.userId) }.getOrDefault(true)
+    }
+
     /**
      * An account's records in this process's memory. [beside]: made by an opening in memory while [disk] may hold the
      * account's records at rest, which it never read; such a holder is not those records, so the policy's run counts and
@@ -216,7 +282,113 @@ class ContentStores(
 
     /** [holdsUnsaved] by the record's name. */
     internal fun holdsUnsavedNamed(prefix: String): Boolean = synchronized(restoreLock) {
-        (unsaved[prefix] ?: UnsavedAtLock(unsavedRecord(prefix))).holdsAny()
+        (unsaved[prefix] ?: UnsavedAtLock(unsavedRecord(prefix))).let { it.holdsAny() || it.holdsUntold() }
+    }
+
+    /**
+     * What the note under the record's name [prefix] still has to tell, by kind only ([UnsavedAtLock.untoldKinds]).
+     *
+     * If this process holds the note in memory, that holder tells the kinds, and the note's own record at rest ([UNSAVED])
+     * is read only to see whether it can be read ([unknownAtRest]). If not, the record tells them ([untoldAtRest]). Either
+     * way, a record that is there but can't be read, or whose bytes don't read as a note, counts as
+     * [UnsavedAtLock.UntoldKind.UNKNOWN]: nobody can tell what it holds, and what deletes the note deletes that record too.
+     *
+     * [UnsavedAtLock.UntoldKind.MESSAGES] is among the kinds too if the record of loss lines that the person may not have
+     * seen ([UNSHOWN_LINES]) is at rest there. That record is read but never decoded here, and a read that fails counts as
+     * one there.
+     */
+    internal fun untoldNamed(prefix: String): Set<UnsavedAtLock.UntoldKind> = synchronized(restoreLock) {
+        // If this process holds the note, the holder tells the kinds. The record at rest then adds only whether it can be read.
+        val kinds = unsaved[prefix]?.let { held -> held.untoldKinds() + unknownAtRest(prefix) } ?: untoldAtRest(prefix)
+        if (unshownLinesAtRest(prefix)) kinds + UnsavedAtLock.UntoldKind.MESSAGES else kinds
+    }
+
+    /**
+     * What the note under the record's name [prefix] still has to tell and a sign-out of its account deletes, by kind only
+     * ([UnsavedAtLock.untoldAtSignOut]).
+     *
+     * The note's own record at rest ([UNSAVED]) is read once, by the strict reader. If this process holds the note in memory,
+     * that holder tells the kinds; if not, a holder made over the bytes of that one read does, as in [untoldAtRest]. Either
+     * way, a record that is there but can't be read, or whose bytes don't read as a note, counts as
+     * [UnsavedAtLock.UntoldKind.UNKNOWN]: nobody can tell what it holds, and it may not stay through the sign-out.
+     *
+     * [UnsavedAtLock.UntoldKind.MESSAGES] is among the kinds too if the record of loss lines that the person may not have
+     * seen ([UNSHOWN_LINES]) is at rest there: the sign-out deletes that record, whether it can be read or not.
+     */
+    internal fun untoldAtSignOutNamed(prefix: String): Set<UnsavedAtLock.UntoldKind> = synchronized(restoreLock) {
+        // If this process holds the note, the holder tells the kinds. The record at rest then adds only whether it can be read.
+        val kinds = unsaved[prefix]?.let { held -> held.untoldAtSignOut() + unknownAtRest(prefix) } ?: signOutUntoldAtRest(prefix)
+        if (unshownLinesAtRest(prefix)) kinds + UnsavedAtLock.UntoldKind.MESSAGES else kinds
+    }
+
+    /**
+     * For [untoldNamed] and [untoldAtSignOutNamed], if this process holds the note: what its own record at rest ([UNSAVED])
+     * under [prefix] adds to the kinds that the holder tells. The record is read once, by the strict reader.
+     * [UnsavedAtLock.UntoldKind.UNKNOWN] if it is there but can't be read, or if its bytes don't read as a note. Empty if
+     * there is no record, or if it reads as a note.
+     */
+    private fun unknownAtRest(prefix: String): Set<UnsavedAtLock.UntoldKind> {
+        val read = runCatching { disk?.record("$prefix$UNSAVED")?.readKept() }.getOrDefault(KeptRead.Unreadable)
+        val bytes = when (read) {
+            null -> return emptySet()
+            is KeptRead.Read -> read.value ?: return emptySet()
+            else -> return setOf(UnsavedAtLock.UntoldKind.UNKNOWN)
+        }
+        return if (UnsavedAtLock.decode(bytes) == null) setOf(UnsavedAtLock.UntoldKind.UNKNOWN) else emptySet()
+    }
+
+    /**
+     * For [untoldAtSignOutNamed]: what a sign-out deletes of the note, as a holder made over its own record ([UNSAVED])
+     * under [prefix] tells it. The record is read once, by the strict reader. [UnsavedAtLock.UntoldKind.UNKNOWN] if it is
+     * there but can't be read, or if its bytes don't read as a note. Empty if there is no record.
+     */
+    private fun signOutUntoldAtRest(prefix: String): Set<UnsavedAtLock.UntoldKind> {
+        val read = runCatching { disk?.record("$prefix$UNSAVED")?.readKept() }.getOrDefault(KeptRead.Unreadable)
+        val bytes = when (read) {
+            null -> return emptySet()
+            is KeptRead.Read -> read.value ?: return emptySet()
+            else -> return setOf(UnsavedAtLock.UntoldKind.UNKNOWN)
+        }
+        if (UnsavedAtLock.decode(bytes) == null) return setOf(UnsavedAtLock.UntoldKind.UNKNOWN)
+        return UnsavedAtLock(InMemoryFillSnapshots().also { it.write(bytes) }).untoldAtSignOut()
+    }
+
+    /**
+     * Whether the record of loss lines that the person may not have seen ([UNSHOWN_LINES]) is at rest under [prefix]. It is
+     * read but never decoded here, and by the strict reader ([readKept]): a host's plain read answers null also for a file
+     * that is there but can't be read. So only a read that finds no record counts as none there. Any other answer counts as
+     * one there, and so does a read that fails.
+     */
+    private fun unshownLinesAtRest(prefix: String): Boolean = runCatching {
+        when (val read = disk?.record("$prefix$UNSHOWN_LINES")?.readKept()) {
+            null -> false
+            is KeptRead.Read -> read.value != null
+            else -> true
+        }
+    }.getOrDefault(true)
+
+    /**
+     * What the note's own record ([UNSAVED]) under [prefix] still has to tell, by kind only, for [untoldNamed]: read once
+     * by the strict reader ([readKept]), as the record of loss lines is, and told by a holder made over the bytes of that
+     * one read, so that no second read can answer otherwise. A host's plain read answers null for a file that is there
+     * but cannot be read, and a holder's own read counts a record it cannot read as holding nothing: here a record that
+     * is there and cannot be read, or whose bytes do not read as a note ([UnsavedAtLock.decode]), is
+     * [UnsavedAtLock.UntoldKind.UNKNOWN], never nothing. No record, or no [disk], holds nothing.
+     */
+    private fun untoldAtRest(prefix: String): Set<UnsavedAtLock.UntoldKind> {
+        val read = runCatching { disk?.record("$prefix$UNSAVED")?.readKept() }.getOrDefault(KeptRead.Unreadable)
+        val bytes = when (read) {
+            null -> return emptySet()
+            is KeptRead.Read -> read.value ?: return emptySet()
+            else -> return setOf(UnsavedAtLock.UntoldKind.UNKNOWN)
+        }
+        if (UnsavedAtLock.decode(bytes) == null) return setOf(UnsavedAtLock.UntoldKind.UNKNOWN)
+        return UnsavedAtLock(InMemoryFillSnapshots().also { it.write(bytes) }).untoldKinds()
+    }
+
+    /** How many [changes] and [deletions] of [userId] at [origin] only this process's memory holds now ([UnsavedAtLock.onlyInMemory]). */
+    internal fun onlyInMemory(origin: String, userId: String, changes: Int, deletions: Int): Unit = synchronized(restoreLock) {
+        unsavedOf(ItemCacheNames.keptPrefix(crypto, origin, userId)).onlyInMemory(changes, deletions)
     }
 
     /**
@@ -327,7 +499,7 @@ class ContentStores(
         if (offlineCacheAllowed && disk != null && held == null) {
             return ContentKeeping(
                 account, movesOf(disk, prefix, account), savesOf(disk, prefix, account), disk.blobs("$prefix$FILES"),
-                disk.record("$prefix$APPLIED"), queue, fillSnapshots, lost, uses, passkeys, disk.record("$prefix$UNSHOWN_LINES"),
+                disk.record("$prefix$APPLIED"), contentQueue, fillSnapshots, lost, uses, passkeys, disk.record("$prefix$UNSHOWN_LINES"),
                 unshownAtRest = platformAtRest,
             ).also {
                 it.offerSends = disk.record("$prefix$OFFER_SENDS")
@@ -338,7 +510,7 @@ class ContentStores(
         // it is, unread by this opening, until the policy's own run counts and removes it ([drop]) or a policy that allows
         // a copy brings it back into use. This opening keeps its records in memory.
         val h = held ?: Held(beside = disk != null).also { memory[prefix] = it }
-        return ContentKeeping(account, h.moves, h.keptSaves, h.files, h.applied, queue, fillSnapshots, lost, uses, passkeys)
+        return ContentKeeping(account, h.moves, h.keptSaves, h.files, h.applied, contentQueue, fillSnapshots, lost, uses, passkeys)
             .also {
                 it.offerSends = h.offerSends
                 it.offerMarks = h.offerMarks
@@ -600,11 +772,11 @@ class ContentStores(
         if (disk != null && (held == null || held.beside)) {
             return ContentKeeping(
                 account, movesOf(disk, prefix, account), savesOf(disk, prefix, account), disk.blobs("$prefix$FILES"),
-                disk.record("$prefix$APPLIED"), queue, fillSnapshots, lost, uses,
+                disk.record("$prefix$APPLIED"), contentQueue, fillSnapshots, lost, uses,
             )
         }
         val h = held ?: Held().also { memory[prefix] = it }
-        return ContentKeeping(account, h.moves, h.keptSaves, h.files, h.applied, queue, fillSnapshots, lost, uses)
+        return ContentKeeping(account, h.moves, h.keptSaves, h.files, h.applied, contentQueue, fillSnapshots, lost, uses)
     }
 
     /**
@@ -614,8 +786,12 @@ class ContentStores(
      * For a sign-out and for such a policy, what a lock overtook ([UnsavedAtLock], with its record [UNSAVED]) stays too,
      * and for such a policy a holder an opening in memory made beside the records at rest ([Held.beside]) stays as well.
      * [caught] null leaves the extensions' queue as it is, its key too (the person stays signed in).
+     * [named]: the caught logins the person's yes covered, by their ids: of the logins [caught] says go, only those go, and
+     * one that came in after the question stays, sealed. Null: every one of them goes (the question could not tell which
+     * were there and said so, or no question counted them).
      */
-    fun drop(origin: String, userId: String, why: CopyDeletion, caught: CaughtLoginsGo? = CaughtLoginsGo.THE_ACCOUNTS): Unit = drop(origin, userId, why, caught, memoryToo = true)
+    fun drop(origin: String, userId: String, why: CopyDeletion, caught: CaughtLoginsGo? = CaughtLoginsGo.THE_ACCOUNTS, named: Set<String>? = null): Unit =
+        drop(origin, userId, why, caught, memoryToo = true, named = named)
 
     /**
      * The wipe of a copy counted earlier, for a policy that forbids an offline copy: what [disk] holds of [userId] at
@@ -625,16 +801,23 @@ class ContentStores(
      */
     fun dropAtRest(origin: String, userId: String): Unit = drop(origin, userId, CopyDeletion.POLICY_FORBIDS_OFFLINE_COPY, null, memoryToo = false)
 
-    /** As [drop], but the record of loss lines, its mark and the lock note stay, at rest and in memory: for the stopped line's yes at the switch-off, whose words name the copy and its records, not the lines. */
-    fun dropKeepingLines(origin: String, userId: String, why: CopyDeletion, caught: CaughtLoginsGo?): Unit = drop(origin, userId, why, caught, memoryToo = true, linesStay = true)
+    /**
+     * As [drop], but the record of loss lines, its mark and the lock note stay, at rest and in memory: for the stopped line's
+     * yes at the switch-off, whose words name the copy and its records, not the lines, and for the first step of a forgetting,
+     * after which the account may still stay here. [named]: of the caught logins that go, only these, as [drop] says.
+     */
+    fun dropKeepingLines(origin: String, userId: String, why: CopyDeletion, caught: CaughtLoginsGo?, named: Set<String>? = null): Unit =
+        drop(origin, userId, why, caught, memoryToo = true, linesStay = true, named = named)
 
-    private fun drop(origin: String, userId: String, why: CopyDeletion, caught: CaughtLoginsGo?, memoryToo: Boolean, linesStay: Boolean = false): Unit =
+    private fun drop(origin: String, userId: String, why: CopyDeletion, caught: CaughtLoginsGo?, memoryToo: Boolean, linesStay: Boolean = false, named: Set<String>? = null): Unit =
         // The kept saves lock first, then the restore lock: a keep that read the kept saves before this delete writes
         // before it, never after it. Taken inside the key guard where the caller holds that; this never takes the guard.
-        synchronized(keptSavesLock) { dropKeptLocked(origin, userId, why, caught, memoryToo, linesStay) }
+        synchronized(keptSavesLock) { dropKeptLocked(origin, userId, why, caught, memoryToo, linesStay, named) }
 
     @Suppress("UNUSED_PARAMETER")
-    private fun dropKeptLocked(origin: String, userId: String, why: CopyDeletion, caught: CaughtLoginsGo?, memoryToo: Boolean, linesStay: Boolean = false): Unit = synchronized(restoreLock) {
+    private fun dropKeptLocked(
+        origin: String, userId: String, why: CopyDeletion, caught: CaughtLoginsGo?, memoryToo: Boolean, linesStay: Boolean, named: Set<String>?,
+    ): Unit = synchronized(restoreLock) {
         val prefix = ItemCacheNames.keptPrefix(crypto, origin, userId)
         // A policy's removal makes the content again: the list of automatic saves the person was shown (an opening may
         // have saved a caught login by itself just before) is taken across it, in this process's memory only, as every
@@ -667,6 +850,9 @@ class ContentStores(
         if (memoryToo && !keepsUnsaved && !linesStay) unsaved.remove(prefix)?.clear()
         // An editor a lock closed is not kept through the person's own sign-out : its entries go, here and at rest.
         if (memoryToo && why == CopyDeletion.SIGNED_OUT) (unsaved[prefix] ?: UnsavedAtLock(unsavedRecord(prefix))).dropEditors()
+        // What stands until the person closes it goes too: every question whose yes ends an account as a sign-out says it. The
+        // question of "Keep me signed in" ([linesStay]) doesn't, and nobody signs out there, so it stays.
+        if (memoryToo && why == CopyDeletion.SIGNED_OUT && !linesStay) (unsaved[prefix] ?: UnsavedAtLock(unsavedRecord(prefix))).dropUntold()
         // A holder made beside the records at rest was not part of the policy's count ([keepingForWipe]): it stays.
         val besideStays = why == CopyDeletion.POLICY_FORBIDS_OFFLINE_COPY && memory[prefix]?.beside == true
         if (memoryToo && !besideStays) memory.remove(prefix)?.let { h ->
@@ -685,8 +871,8 @@ class ContentStores(
             when (caught) {
                 CaughtLoginsGo.ALL -> runCatching { queue.clear() }
                 CaughtLoginsGo.NONE -> runCatching { queue.publish(null) }
-                CaughtLoginsGo.THE_ACCOUNTS -> dropCaught(origin) { it == userId }
-                CaughtLoginsGo.THE_SERVERS -> dropCaught(origin) { true }
+                CaughtLoginsGo.THE_ACCOUNTS -> dropCaught(origin, named) { it == userId }
+                CaughtLoginsGo.THE_SERVERS -> dropCaught(origin, named) { true }
             }
             // The uses the AutoFill extension queued go as the captures do; they have no key of their own.
             when (caught) {
@@ -736,6 +922,8 @@ class ContentStores(
                 // The mark of an open editor at [new] is joined the same way.
                 val mark = atRest?.unshownMark() ?: 0
                 val editor = atRest?.editorMarks()
+                // What it tells until it is closed is joined first, so that the write over it holds that already.
+                atRest?.let { moving.joinUntold(it, later = false, write = false) }
                 moving.refile(unsavedRecord(new))
                 moving.addUnshown(mark)
                 editor?.let { moving.joinEditor(it) }
@@ -746,7 +934,11 @@ class ContentStores(
                 val mark = moving.takeUnshownMark()
                 if (mark > 0) there.markUnshown(there.takeUnshownMark() + mark)
                 there.joinEditor(moving.editorMarks())
+                there.joinUntold(moving, later = true)
                 there.joinPending(moving)
+                // One read from the record at [new] is held from now on: what comes later for something that moved goes to
+                // the holder that the vault opened there uses.
+                unsaved[new] = there
                 moving.clear()
             }
         }
@@ -859,12 +1051,144 @@ class ContentStores(
     fun inMemory(origin: String, userId: String): Boolean = ItemCacheNames.keptPrefix(crypto, origin, userId) in memory
 
     /**
-     * The entries of the extensions' queue filed for an account at [origin] whose id [going] takes go; every other entry
-     * stays as it is, sealed (another account's, one of another server, and one that is not an entry at all, which the
-     * next read of the account it names judges). The published key goes only where it is a going account's own, or cannot
-     * be read. A queue that cannot be read now removes nothing (unknown is never empty).
+     * How many entries of the extensions' queue are filed for [userId] at [origin] and at [formerOrigins] (every account's
+     * there where [userId] is null), as [dropCaught] takes them at an end there: the count a question before that end
+     * says. Null where the queue cannot be read now: this device cannot tell.
      */
-    private fun dropCaught(origin: String, going: (String) -> Boolean) {
+    internal fun caughtWaiting(origin: String, userId: String?, formerOrigins: Collection<String> = emptyList()): Int? =
+        io.silencelen.andvari.core.app.CaughtLoginsCount.waiting(queue, origin, userId, everyAccount = userId == null, formerOrigins = formerOrigins)
+
+    /**
+     * The entries [caughtWaiting] counts, each by its id with what the queue holds under it: what a question before an end
+     * there keeps beside its number ([io.silencelen.andvari.core.app.CountedEntries]), from one reading. Every account's
+     * there where [everyAccount]. Null where the queue cannot be read now, or where it holds entries and no account is named.
+     */
+    internal fun caughtEntries(
+        origin: String?, userId: String?, formerOrigins: Collection<String> = emptyList(), everyAccount: Boolean = false,
+    ): Map<String, String>? = io.silencelen.andvari.core.app.CaughtLoginsCount.entriesWaiting(queue, origin, userId, everyAccount, formerOrigins)
+
+    /**
+     * How many passkeys the AutoFill extension made wait in their own store for [userId] at [origin] and at [formerOrigins]
+     * (every account's there where [everyAccount]), counted by each entry's outside only
+     * ([io.silencelen.andvari.core.app.QueuedPasskeysCount]): the count a question before an end there says. Null where the
+     * store's listing cannot be read now, or where it holds entries and no account is named: this device cannot tell. It
+     * writes nothing and logs nothing.
+     */
+    internal fun passkeysWaiting(
+        origin: String?, userId: String?, formerOrigins: Collection<String> = emptyList(), everyAccount: Boolean = false,
+    ): Int? = io.silencelen.andvari.core.app.QueuedPasskeysCount.waiting(passkeys, origin, userId, everyAccount, formerOrigins)
+
+    /** The entries [passkeysWaiting] counts, each by its id with what the store holds under it, sealed; as [caughtEntries]. */
+    internal fun passkeyEntries(
+        origin: String?, userId: String?, formerOrigins: Collection<String> = emptyList(), everyAccount: Boolean = false,
+    ): Map<String, String>? = io.silencelen.andvari.core.app.QueuedPasskeysCount.entriesWaiting(passkeys, origin, userId, everyAccount, formerOrigins)
+
+    /**
+     * The ids of the entries [caughtWaiting] counts for [userId] at [origin] and at [formerOrigins]: what an account's
+     * deletion keeps as counted, and reads again at its end. Null where the queue cannot be read now, or where an id is not
+     * one the deletion's mark can keep ([io.silencelen.andvari.core.app.SaveQueue.validId]): this device cannot tell.
+     */
+    internal fun caughtIds(origin: String?, userId: String?, formerOrigins: Collection<String> = emptyList()): Set<String>? =
+        io.silencelen.andvari.core.app.CaughtLoginsCount.keptIdsWaiting(queue, origin, userId, formerOrigins = formerOrigins)
+
+    /**
+     * The published key goes where it is [userId]'s at [origin] or at [formerOrigins], or cannot be read, as [dropCaught]
+     * takes it: no login is sealed to that account after this.
+     */
+    internal fun unpublishCaught(origin: String, userId: String, formerOrigins: Collection<String> = emptyList()) {
+        val published = runCatching { queue.publication() }.getOrNull() ?: return
+        val key = io.silencelen.andvari.core.app.SaveQueue.decodePublication(published)
+        val at = (formerOrigins + origin).map { io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(it) }.toSet()
+        if (key == null || (io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(key.origin) in at && key.userId == userId)) runCatching { queue.publish(null) }
+    }
+
+    /**
+     * The logins the phone caught for every account at [origin] go, also those of one this device no longer holds, and of
+     * them only the ones [named] where the person's yes named them; the uses queued there go with them. This is what
+     * "Forget this server" takes there, as [drop] takes it for an account held.
+     */
+    internal fun dropCaughtAt(origin: String, named: Set<String>?) {
+        dropCaught(origin, named) { true }
+        dropUses(origin) { true }
+    }
+
+    /** The entries [ids] of the extensions' queue go; one the store refuses stays, as in [dropCaught]. */
+    internal fun removeCaught(ids: Collection<String>) {
+        for (id in ids) runCatching { queue.remove(id) }
+    }
+
+    /**
+     * The ids of the passkeys the AutoFill extension made that wait for [userId] at [origin] and at [formerOrigins], read
+     * by their outsides with the reader [passkeysWaiting] counts by
+     * ([io.silencelen.andvari.core.app.QueuedPasskeysCount.idsWaiting]): what an account's deletion counts at its yes and
+     * reads again at its end. Another account's, another server's and an entry whose outside does not read are not among
+     * them. Empty where none wait; null where the store's listing cannot be read now, or where it holds entries and no
+     * account is named: this device cannot tell. Nothing is opened; it writes nothing and logs nothing.
+     */
+    internal fun passkeyIds(origin: String?, userId: String?, formerOrigins: Collection<String> = emptyList()): Set<String>? =
+        io.silencelen.andvari.core.app.QueuedPasskeysCount.idsWaiting(passkeys, origin, userId, formerOrigins = formerOrigins)
+
+    /**
+     * The waiting passkeys [ids] go, each by its id, at an account's deletion; nothing is opened. One the store refuses to
+     * remove stays, as in [removeCaught], and the deletion's next read finds it.
+     */
+    internal fun removePasskeys(ids: Collection<String>) {
+        for (id in ids) runCatching { passkeys.remove(id) }
+    }
+
+    /**
+     * The published key is held back while [userId]'s deletion at [origin] is asked of its server, and through every other
+     * end the person confirmed, from before that end's first mark at rest: where it is that account's (any account's at that
+     * address where [userId] is null; at [origin] or at [formerOrigins]) or cannot be read, it goes now, as
+     * [unpublishCaught] takes it, and the hold keeps its bytes where they were that account's; until [releaseKey], no key is
+     * published through the content. A login or a passkey the extensions make meanwhile is refused before its site.
+     */
+    internal fun holdKey(origin: String, userId: String?, formerOrigins: Collection<String> = emptyList()): KeyHold = synchronized(keyLock) {
+        val published = runCatching { queue.publication() }.getOrNull()
+        val key = published?.let { io.silencelen.andvari.core.app.SaveQueue.decodePublication(it) }
+        val at = (formerOrigins + origin).map { io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(it) }.toSet()
+        val its = key != null && io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(key.origin) in at && (userId == null || key.userId == userId)
+        val hold = KeyHold(origin, userId, if (its) published else null)
+        keyHolds += hold
+        if (published != null && (key == null || its)) runCatching { queue.publish(null) }
+        hold
+    }
+
+    /**
+     * [hold] ends, and no other with it. Its bytes are published again only where [publishAgain] (the account kept here is
+     * still that one at that server), no other hold stands, no key is published now, and the account is not one [keyBarred]
+     * names; otherwise the content's next read of the queue publishes as it always does.
+     */
+    internal fun releaseKey(hold: KeyHold, publishAgain: Boolean): Unit = synchronized(keyLock) {
+        keyHolds.removeAll { it === hold }
+        val bytes = hold.bytes
+        if (bytes != null && publishAgain && runCatching { queue.publication() }.getOrNull() == null && mayPublish(bytes)) {
+            runCatching { queue.publish(bytes) }
+        }
+    }
+
+    /**
+     * Whether a hold stands now, from [holdKey] to [releaseKey]. While it does, the content saves nothing waiting in the
+     * extensions' queues by itself (a caught login, a passkey the AutoFill extension made). So one that came after the yes
+     * still waits when the deletion ends, and the deletion can say it and remove it. Where the hold ends and the account
+     * stays, the content's next read of the queue saves them as before.
+     */
+    internal fun keyHeld(): Boolean = synchronized(keyLock) { keyHolds.isNotEmpty() }
+
+    /** Whether this host keeps the extensions' queue of caught logins (a computer keeps none). */
+    internal val keepsCaught: Boolean get() = queue !== SaveQueueStore.None
+
+    /** Whether this host keeps a store of the passkeys the AutoFill extension made (only the iPhone keeps one). */
+    internal val keepsPasskeys: Boolean get() = passkeys !== SaveQueueStore.None
+
+    /**
+     * The entries of the extensions' queue filed for an account at [origin] whose id [going] takes go, and of those only the
+     * ones [named] where the person's yes named them ([drop]); every other entry stays as it is, sealed (another account's,
+     * one of another server, one that came in after the question, and one that is not an entry at all, which the next read of
+     * the account it names judges). The published key goes only where it is a going account's own, or cannot be read. A queue
+     * that cannot be read now removes nothing (unknown is never empty).
+     */
+    private fun dropCaught(origin: String, named: Set<String>?, going: (String) -> Boolean) {
         val here = io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(origin)
         val entries = try {
             queue.entriesStrict()
@@ -873,7 +1197,7 @@ class ContentStores(
         }
         for ((id, bytes) in entries.orEmpty()) {
             val e = QueueEntries.decode(bytes) ?: continue
-            if (e.origin == here && going(e.userId)) runCatching { queue.remove(id) }
+            if (e.origin == here && going(e.userId) && (named == null || id in named)) runCatching { queue.remove(id) }
         }
         val published = runCatching { queue.publication() }.getOrNull() ?: return
         val key = io.silencelen.andvari.core.app.SaveQueue.decodePublication(published)

@@ -131,8 +131,21 @@ class EntryScreensTest {
         assertTrue(gate.contains(".focusRequester(question).focusable()"), "the question's title, where a page gives the requester")
         assertEquals(0, Regex("requestFocus").findAll(gate).count(), "the gate only receives a requester and never takes the focus itself")
         val questionLocal = entry.lines().single { it.startsWith("internal val LocalKindChangeQuestion = ") }
+        // The words that a press waits for: a notice that nothing else says, for its Close, and the lines of a question, for its
+        // yes. A key on that press, before one of them had the focus, takes the focus there. The lock screen's notice also takes
+        // it once by itself, for the same reason as the lines above. Nowhere else.
+        val words = File(dir + "LinesToMeet.kt").readText().substringAfter("internal class Line {").substringBefore("\n}\n")
+        assertEquals(1, Regex("requestFocus").findAll(words).count(), "such a line takes the focus in one place")
+        assertEquals(2, Regex("""takesTheFocus\(\)""").findAll(words).count(), "that place, and one that calls it")
+        val byKey = File(dir + "SteadyPress.kt").readText().substringAfter("    fun press(").substringBefore("\n    }\n")
+        assertTrue("val line = if (click == null) firstNotMet() else null" in byKey && "return line.meet()" in byKey, "as a key is pressed")
+        assertEquals(1, main.sumOf { Regex("""\.meet\(\)""").findAll(it).count() }, "for a press that waits, and nowhere else")
+        val notice = File(dir + "OnlyTelling.kt").readText()
+        assertTrue("else if (!line.met && typing != null && !typing() && (wasBehind || model.usedWithin(STILL_THERE_MS))) line.takesTheFocus()" in notice, "and by itself, once, while someone is there")
+        assertEquals(1, main.sumOf { Regex("""\.takesTheFocus\(\)""").findAll(it).count() }, "a notice alone, and no question")
+        assertEquals(1, main.sumOf { Regex("""\bOnlyTelling\(model, .*typing = """).findAll(it).count() }, "where its page asks for it, as only the lock screen does")
         val all = File(dir).listFiles()!!.joinToString("\n") { it.readText() }.replace(warningLine, "").replace(heardOnce, "").replace(askDialog, "")
-            .replace(heardForAnswer, "").replace(retryField, "").replace(pages, "").replace(gate, "").replace(questionLocal, "")
+            .replace(heardForAnswer, "").replace(retryField, "").replace(pages, "").replace(gate, "").replace(questionLocal, "").replace(words, "")
             .lines().filterNot { it.startsWith("import ") }.joinToString("\n")
         assertFalse(all.contains("FocusRequester") || all.contains("requestFocus"), "nothing is focused by itself")
     }

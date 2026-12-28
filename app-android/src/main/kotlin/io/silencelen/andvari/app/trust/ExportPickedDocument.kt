@@ -3,7 +3,12 @@ package io.silencelen.andvari.app.trust
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import java.io.FileDescriptor
 import java.io.FileNotFoundException
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -62,6 +67,20 @@ internal class ResolverPickedDocument(private val context: Context, private val 
         false
     } catch (e: Exception) {
         null
+    }
+}
+
+/**
+ * Puts what was written into a picked document on the disk, while [out] is still open. Throws if the disk doesn't take it:
+ * the write has failed then. A document that another app keeps needn't be on this phone's disk, and a sync of it can end in
+ * EINVAL. That is no failure: storing it is up to that app. Blocking: call it off the main thread.
+ */
+internal fun putOnDisk(out: OutputStream, sync: (FileDescriptor) -> Unit = Os::fsync) {
+    if (out !is FileOutputStream) return
+    try {
+        sync(out.fd)
+    } catch (e: ErrnoException) {
+        if (e.errno != OsConstants.EINVAL) throw e
     }
 }
 

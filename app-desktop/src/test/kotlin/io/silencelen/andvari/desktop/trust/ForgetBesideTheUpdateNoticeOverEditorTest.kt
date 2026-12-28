@@ -5,6 +5,7 @@ import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.CopyKey
 import io.silencelen.andvari.core.app.EntryScreen
 import io.silencelen.andvari.core.app.LoginInput
+import io.silencelen.andvari.core.app.PlainResult
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlinx.coroutines.runBlocking
@@ -23,9 +24,9 @@ import kotlin.test.assertTrue
  * - asks: the question is asked after the forget's own confirmation, and nothing is forgotten yet;
  * - keeps: Keep editing keeps the session and the typing, and nothing is forgotten later, also once the editor ends;
  * - leaves: Leave forgets, and the first screen that follows does not tell the editor's loss again: the person chose it;
- * - controls: a forget the person was not asked about (the shared code's own, below the app's question), with typing,
- *   tells it, drawn on the first screen, so the leaves test's reading can see it; with nothing typed the forget runs at
- *   once, with no question.
+ * - controls: the shared code's own forget, below the app's questions, with typing: it forgets nothing until its own check
+ *   is confirmed, and then the first screen tells the loss, drawn, so the leaves test's reading can see it; with nothing
+ *   typed the forget runs at once, with no question.
  * In a narrow window (the notice above the editor) and a wide one (in the list beside it).
  *
  * Over the shared code's REAL engine and test server ([EditorDropRig]); the editor is opened and typed into on the drawn
@@ -132,6 +133,9 @@ class ForgetBesideTheUpdateNoticeOverEditorTest {
         assertTrue(notice.top < title.top, "staged: the notice's own Forget this server above the question's title: ${lines.map { "${it.top}:${it.text}" }}")
         assertTrue(lines.any { it.text == forgetText && it.top > title.top && it.top < confirm.top }, "staged: the question's text between its title and its confirmation: ${lines.map { "${it.top}:${it.text}" }}")
         assertTrue(lines.any { it.text == cancel && it.top == confirm.top }, "staged: the question's confirmation on the row of its own Cancel: ${lines.map { "${it.top}:${it.text}" }}")
+        // The focus goes through the question's lines, and the question stands there for two seconds.
+        w.goesThroughTheWords()
+        r.now[0] += 2_000L
         w.press(forget, last = true)
     }
 
@@ -173,6 +177,8 @@ class ForgetBesideTheUpdateNoticeOverEditorTest {
     private fun leaves(width: Int) = staged(width, typing = true) { s ->
         s.forgetConfirmed()
         s.askedToLeave()
+        // The editor's question has stood there for two seconds.
+        s.r.now[0] += 2_000L
         s.w.press(leave, last = true)
         s.w.settle("Leave: the leave question and the forget's question gone") { t -> leaveTitle !in t && forget !in t }
         val first = s.forgotten("Leave")
@@ -199,10 +205,16 @@ class ForgetBesideTheUpdateNoticeOverEditorTest {
     @Test
     fun leaveForgetsAndTheFirstScreenDoesNotTellTheEditorsLossAgainInAWideWindow() = leaves(WIDE)
 
-    /** Control: the shared code's own forget, below the app's question, over typing: the loss is told and drawn. */
+    /** Control: the shared code's own forget, below the app's questions, over typing: only its confirmed check forgets, and the loss is told and drawn. */
     @Test
-    fun aForgetNobodyWasAskedAboutOverTypingIsToldOnTheFirstScreen() = staged(NARROW, typing = true) { s ->
-        s.r.api.instance.forgetServer(assertNotNull(s.r.api.snapshot.instance))
+    fun theSharedCodesOwnForgetOverTypingNeedsAYesAndIsToldOnTheFirstScreen() = staged(NARROW, typing = true) { s ->
+        val instance = assertNotNull(s.r.api.snapshot.instance)
+        assertEquals(PlainResult.UNSENT_NOT_CONFIRMED, s.r.api.instance.forgetServer(instance), "the shared code's own forget, not confirmed")
+        s.notForgotten("not confirmed")
+        assertTrue(typed in s.w.shown().texts(), "not confirmed: the typing still drawn: ${s.w.shown().texts()}")
+        val check = assertNotNull(s.r.api.instance.forgetServerCheck(instance), "the shared code's own check")
+        assertTrue(check.needsConfirmation, "that check asks for a yes")
+        assertEquals(PlainResult.DONE, s.r.api.instance.forgetServerConfirmed(check), "the shared code's own forget, confirmed")
         val first = s.forgotten("the shared code's own forget")
         assertEquals(note, first.editorNotKeptAtForget, "the shared code's own forget: the editor's loss noted for the first screen")
         s.w.settle("the first screen draws that the editor's changes weren't kept") { t -> t.any { note in it } }

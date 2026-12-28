@@ -758,7 +758,7 @@ export async function enterVault(
   if (params.how === null || params.how === "password") askPasswordUnlocked(browserAskPlace(), opened.userId);
   const id = accountId(opened);
   // The shared-vault layer borrows the session's keys before the Account takes ownership of them.
-  const parts = { userId: opened.userId, uvk: opened.uvk, identity: opened.identity, signing: opened.signing, kem: opened.kem };
+  const parts = { userId: opened.userId, uvk: opened.uvk, identity: opened.identity, signing: opened.signing, kem: opened.kem, address: email };
   const account = Account.fromOpened(opened, params.wrap);
   // Every transport this session uses goes through its fence, which a lock or a sign-out closes
   // (VaultStore.close), so nothing the session started can go out later, under this account's token or another's.

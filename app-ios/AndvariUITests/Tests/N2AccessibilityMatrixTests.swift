@@ -9,15 +9,21 @@ import XCTest
 /// question, which says that a vault kept under Recently removed goes too. A fifth test, at the default size in light,
 /// pictures and audits the other screens the demo reaches with no sign-out: the screens of the made-up first run's
 /// sign-in as far as its form, Settings' first section, the page of shared vaults, the members page of the demo's shared
-/// vault and a member's menu, Password health, and the page of a made-up recovery kit with its check. Every picture is
-/// followed by the audit of the screen it shows (`auditAccessibility`), which writes its findings beside the pictures:
-/// what it finds never fails a test, and an app that is not in front for it does.
+/// vault and a member's menu, Password health, and the page of a made-up recovery kit with its check. A sixth pictures
+/// the notice after an account's deletion, on the first screen and on another account's lock screen. A seventh and an
+/// eighth picture the questions before a server or an account is forgotten, where a vault kept under Recently removed
+/// goes too. A ninth pictures the lock screen's notice that a sign-out wasn't confirmed, alone and above the one after an
+/// account's deletion. Every picture is followed by the audit of the screen it shows (`auditAccessibility`), which writes
+/// its findings beside the pictures: what it finds never fails a test, and an app that is not in front for it does. Of a
+/// notice pictured in more than one part, only the first part and the last are audited.
 ///
-/// Nothing is saved, and the only thing typed is the demo login's name, into the vault list's search, to open it: the
-/// lock screen is left by a new start of the app, the editor by its question's yes with nothing changed, the sign-in's
-/// form by a new start with its fields empty, a member's menu by a new start with no press made in it, the account's
-/// deletion by its Close, and the sign-out question by the test's end with its second yes not pressed; nobody signs in
-/// or out, no account is deleted, the login's one-time code is never shown, and the kit's check is pictured empty.
+/// The first five save nothing, and the only thing they type is the demo login's name, into the vault list's search, to
+/// open it: the lock screen is left by a new start of the app, the editor by its question's yes with nothing changed,
+/// the sign-in's form by a new start with its fields empty, a member's menu by a new start with no press made in it, the
+/// account's deletion by its Close, and the sign-out question by the test's end with its second yes not pressed; nobody
+/// signs in or out, no account is deleted, the login's one-time code is never shown, and the kit's check is pictured
+/// empty. The eighth adds one made-up login while the demo's server answers nothing, and types a made-up account into
+/// the sign-in. No yes of the questions about forgetting is pressed.
 ///
 /// The class is drawn over the demo vault, which only the debug Kotlin framework hands out, so the file of parts gives
 /// it part 0: the workflow's job of pictures runs it, on a large phone.
@@ -40,9 +46,24 @@ final class N2AccessibilityMatrixTests: UITestCase {
 
     /// The launch argument of a Debug build that draws over the demo vault, signed in and open.
     private static let demoVaultArgument = "-AndvariDemoVault"
-    /// The launch argument that, beside the demo vault's, has its sign-out count one vault kept under Recently removed,
-    /// and its account's deletion that vault and two changes not sent. Nothing else of the demo changes.
+    /// The launch argument that, beside the demo vault's, has its sign-out and the forgetting of its server count one vault
+    /// kept under Recently removed, and its account's deletion that vault and two changes not sent. Nothing else of the
+    /// demo changes.
     private static let demoKeptVaultArgument = "-AndvariDemoKeptVault"
+    /// The launch argument that, beside the demo vault's or the made-up first run's, has the app show the notice after
+    /// another account's deletion, with all that the question before it could not say: a login caught late, and passkeys
+    /// that may still be here.
+    private static let demoAccountDeletedArgument = "-AndvariDemoAccountDeleted"
+    /// The launch argument that, beside the demo vault's, has its lock screen say that the server didn't confirm a sign-out
+    /// on this phone.
+    private static let demoSignOutNotConfirmedArgument = "-AndvariDemoSignOutNotConfirmed"
+    /// The launch argument of a Debug build that draws over a made-up app with an account to forget or to remove, one
+    /// vault of it kept under Recently removed. The account's name comes after it.
+    private static let demoForgetAccountArgument = "-AndvariDemoForgetAccount"
+    /// The launch argument that, beside the demo vault's, has its pretend server answer nothing.
+    private static let demoOfflineArgument = "-AndvariDemoOffline"
+    /// Settings' press that asks before the server is forgotten.
+    private static let forgetServerId = "vault.settings.server.forget.forget"
     /// The launch argument of a Debug build that draws over a made-up first run, signed out, its first screen on show.
     private static let demoFirstRunArgument = "-AndvariDemoFirstRun"
     /// The server choice's public instance, which the made-up first run offers.
@@ -91,6 +112,9 @@ final class N2AccessibilityMatrixTests: UITestCase {
     /// The five screens at the largest accessibility text size in light, then the account's deletion and the sign-out
     /// question of Settings.
     func test03_LargestTextLight() {
+        // At this text size a page can be many screens long, and what the test presses or pictures is often far down it.
+        // On a slow simulator that can take most of the ten minutes XCTest allows by default.
+        executionTimeAllowance = 900
         guard pictureFiveScreens(Self.lightLargest, withLeaveQuestion: false) else { return }
         pictureDeletion(Self.lightLargest)
         pictureSignOutQuestion(Self.lightLargest)
@@ -120,6 +144,60 @@ final class N2AccessibilityMatrixTests: UITestCase {
             openNewHealth()
         }
         pictureKitPages(look)
+    }
+
+    /// The notice after an account's deletion, with all it can say: on the first screen in light, at the default text
+    /// size and at the largest; and on another account's lock screen in dark, where its Close takes it away.
+    func test06_NoticeAfterADeletion() {
+        pictureDeletedOnFirstScreen(Self.lightDefault)
+        pictureDeletedOnFirstScreen(Self.lightLargest)
+        pictureDeletedOnLockScreen(Self.darkDefault)
+    }
+
+    /// Settings' "Forget this server", where only a vault kept under Recently removed goes too: at the default text size
+    /// in light and in dark, and at the largest in light.
+    func test07_ForgetServerWithAKeptVault() {
+        // It starts the app three times, and each time goes to Settings' foot, back up to one press and through a long
+        // question. Going by the times of similar tests, that can take most of the ten minutes XCTest allows by default.
+        executionTimeAllowance = 900
+        for look in [Self.lightDefault, Self.darkDefault, Self.lightLargest] where launchOverDemoVault(look) {
+            pictureForgetServer("ax-forget-server-", look)
+        }
+    }
+
+    /// The other questions in which such a vault goes too, at the default text size in light: "Forget this server" with a
+    /// login not sent beside it; then for an account whose deletion got no answer, for one held here because it became its
+    /// server's admin account, and for one that was made again.
+    func test08_OtherForgetQuestionsWithAKeptVault() {
+        let light = Self.lightDefault
+        if launchOverDemoVault(light, adding: [Self.demoOfflineArgument]),
+           addNewLogin(named: "Library", user: "alex.reader", password: String(UUID().uuidString.prefix(8))) {
+            pictureForgetServer("ax-forget-server-unsent-", light)
+        }
+        if launchOverAccountToForget("no-answer", light, until: newVaultSettingsPress) {
+            openNewSettingsPage()
+            flingSettingsToItsFoot()
+            pictureForgetQuestion("ax-forget-no-answer-", askedBy: element("vault.settings.deletion.forget.offer"), in: light)
+        }
+        let remove = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "firstRun.heldOperator.remove.")).firstMatch
+        if launchOverAccountToForget("admin", light, until: remove) {
+            pictureForgetQuestion("ax-remove-admin-", askedBy: remove, in: light)
+        }
+        if launchOverAccountToForget("earlier", light, until: newSignInEmailField) {
+            enter("ada@example.com", into: newSignInEmailField, what: "the sign-in's email field")
+            enter("correct horse battery staple\n", into: newSignInPasswordField, what: "the sign-in's password field")
+            pictureForgetQuestion("ax-forget-earlier-", askedBy: element("frame.earlier.first.forget"), in: light)
+        }
+    }
+
+    /// The lock screen's notice that the server didn't confirm a sign-out on this phone: alone, at the default text size in
+    /// light and in dark; then above the one after an account's deletion, in light, at the default text size and at the
+    /// largest.
+    func test09_NoticeOfASignOutOnTheLockScreen() {
+        _ = pictureSignOutNotice("ax-lock-sign-out-", Self.lightDefault)
+        _ = pictureSignOutNotice("ax-lock-sign-out-", Self.darkDefault)
+        pictureBothNotices(Self.lightDefault)
+        pictureBothNotices(Self.lightLargest)
     }
 
     // MARK: - The screens
@@ -182,6 +260,7 @@ final class N2AccessibilityMatrixTests: UITestCase {
             matrixExpect(line, "the line that nothing of it is sent", after: "the press that opens the account's deletion", in: look)
             _ = reachNewRow(line)
         }
+        flingSettings(near: element(Self.deletionCloseId))
         pressNew(element(Self.deletionCloseId), "the deletion's Close")
         matrixExpect(newDeletionOpen, "the press that opens the account's deletion", after: "the deletion's Close", in: look)
     }
@@ -203,14 +282,19 @@ final class N2AccessibilityMatrixTests: UITestCase {
         }
     }
 
-    /// Settings, open at its top, brought to where its Sign out is at most two screens away. At the largest text size
-    /// Sign out stands many screens down, and reaching it by a press's own slow drags takes long. These drags are
-    /// quick, sixteen at most, and run at the screen's edge, beside the rows, where no press takes them.
+    /// Settings, open at its top, brought to where its Sign out is at most two screens away.
     private func flingSettingsToItsFoot() {
+        flingSettings(near: newSettingsSignOut)
+    }
+
+    /// Drags Settings on until `row`, which stands further down, is at most two screens away. At the largest text size
+    /// a row can stand many screens down, and reaching it by a press's own slow drags takes long. These drags are
+    /// quick, sixteen at most, and run at the screen's edge, beside the rows, where no press takes them.
+    private func flingSettings(near row: XCUIElement) {
         let low = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.8))
         let high = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.25))
         for _ in 0..<16 {
-            guard let at = matrixFrame(of: newSettingsSignOut), at.minY > app.frame.height * 2 else { return }
+            guard let at = matrixFrame(of: row), at.minY > app.frame.height * 2 else { return }
             low.press(forDuration: 0.05, thenDragTo: high, withVelocity: .fast, thenHoldForDuration: 0)
         }
     }
@@ -326,14 +410,144 @@ final class N2AccessibilityMatrixTests: UITestCase {
         }
     }
 
+    /// In [look]: a new start over the made-up first run whose first screen shows the notice after an account's deletion.
+    /// The notice is pictured and audited. Where its Close stands below the screen, the page is dragged on by half a
+    /// screen and pictured again until the Close is in view, so the pictures together show every word. An audit can take
+    /// the page back to its top, so none is made between two drags: the last part is audited once the Close is in view.
+    private func pictureDeletedOnFirstScreen(_ look: Look) {
+        app.terminate()
+        app.launchArguments = [UITestCase.newScreensArgument, Self.demoFirstRunArgument, Self.demoAccountDeletedArgument] + Self.english + look.arguments
+        app.launch()
+        let notice = element("firstRun.accountDeleted")
+        let close = element("firstRun.accountDeleted.dismiss")
+        if !waitUntil(60, { notice.exists }) {
+            dumpTree(app, as: "ax-matrix-no-deletion-notice")
+            XCTFail("the first screen shows no notice about a deletion within 60 s of a launch with \(Self.demoAccountDeletedArgument) in the look \(look.name); on show: \(newScreenOnShow())")
+            return
+        }
+        pictureAndAudit("ax-first-deleted-" + look.name, settling: notice)
+        // At the screen's edge, beside the rows, where no press takes the drag; held at its end, so the page stops there.
+        let low = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.8))
+        let high = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.3))
+        var part = 1
+        var place = matrixFrame(of: close)?.minY ?? CGFloat.infinity
+        while !safelyHittable(close) {
+            part += 1
+            let name = "ax-first-deleted-\(look.name)-\(part)"
+            step(name) {
+                low.press(forDuration: 0.05, thenDragTo: high, withVelocity: .default, thenHoldForDuration: 0.3)
+                matrixSettle(close)
+            }
+            print("AX matrix: " + name)
+            // Each drag has to leave the Close higher than the one before it did. Where one doesn't, the page no longer
+            // moves on, and the drags end.
+            guard let now = matrixFrame(of: close)?.minY, now < place - 1 else { break }
+            place = now
+        }
+        XCTAssertTrue(safelyHittable(close), "the notice's Close does not come into view in the look \(look.name)")
+        if part > 1 {
+            auditAccessibility("ax-first-deleted-\(look.name)-\(part)")
+        }
+    }
+
+    /// In [look]: a new start over the demo vault after another account's deletion, then its Lock press. The lock screen
+    /// with the notice is pictured and audited, and the notice's Close takes it away.
+    private func pictureDeletedOnLockScreen(_ look: Look) {
+        guard launchOverDemoVault(look, adding: [Self.demoAccountDeletedArgument]) else { return }
+        let notice = element("lock.accountDeleted")
+        pictureAndAudit("ax-lock-deleted-" + look.name, settling: notice) {
+            lockNewFromList()
+            matrixExpect(notice, "the notice about the deleted account", after: "the vault list's Lock press", in: look)
+        }
+        pressNew(element("lock.accountDeleted.dismiss"), "the Close of the notice about the deleted account")
+        XCTAssertTrue(waitUntil(15) { !notice.exists }, "the notice about the deleted account still stands after its Close")
+    }
+
+    /// In [look]: a new start over the demo vault after a sign-out that the server didn't confirm, with [extra] beside it,
+    /// then its Lock press. The lock screen as it opens is pictured as [name] and audited. Returns where the notice begins
+    /// on the screen as it opens, read before the audit, which can move the page; nil, with the test failed, where the
+    /// notice does not come.
+    private func pictureSignOutNotice(_ name: String, _ look: Look, adding extra: [String] = []) -> CGFloat? {
+        guard launchOverDemoVault(look, adding: [Self.demoSignOutNotConfirmedArgument] + extra) else { return nil }
+        let notice = element("lock.signOutNotConfirmed")
+        var top: CGFloat?
+        pictureAndAudit(name + look.name) {
+            lockNewFromList()
+            matrixExpect(notice, "the notice about a sign-out", after: "the vault list's Lock press", in: look)
+            matrixSettle(notice)
+            top = matrixFrame(of: notice)?.minY
+        }
+        XCTAssertNotNil(top, "the notice about a sign-out went away before its place was read in the look \(look.name)")
+        XCTAssertGreaterThan(top ?? 0, 0, "the notice about a sign-out doesn't begin on the screen as the lock screen opens in the look \(look.name)")
+        return top
+    }
+
+    /// In [look]: the lock screen with that notice and the one after an account's deletion under it, as it opens; the upper
+    /// one's Close, where it takes a drag to bring it into view; and the lock screen once that Close is pressed, when the
+    /// lower one stands in its place and is in view from its first line.
+    private func pictureBothNotices(_ look: Look) {
+        guard let began = pictureSignOutNotice("ax-lock-both-", look, adding: [Self.demoAccountDeletedArgument]) else { return }
+        let upper = element("lock.signOutNotConfirmed")
+        let lower = element("lock.accountDeleted")
+        let close = element("lock.signOutNotConfirmed.dismiss")
+        if !safelyHittable(close) {
+            pictureAndAudit("ax-lock-both-close-" + look.name, settling: upper) {
+                _ = reachNewRow(close)
+            }
+        }
+        pictureAndAudit("ax-lock-both-closed-" + look.name, settling: lower) {
+            pressNew(close, "the Close of the notice about a sign-out")
+            XCTAssertTrue(waitUntil(15) { !upper.exists }, "the notice about a sign-out still stands after its Close in the look \(look.name)")
+            matrixSettle(lower)
+            let top = matrixFrame(of: lower)?.minY ?? -CGFloat.infinity
+            // The upper notice began eight points below the status bar, the space the page keeps above its first row. The
+            // lower one begins there now, or up to those eight points higher where the page went up to it. The last point
+            // is for the rounding of frames.
+            XCTAssertGreaterThanOrEqual(top, began - 8 - 1, "the notice about the deleted account isn't in view from its first line in the look \(look.name)")
+        }
+    }
+
+    /// A new start in [look] over a made-up app with the account named [which] to forget or to remove, until [mark] is on
+    /// show. False, with the test failed, where it does not come.
+    private func launchOverAccountToForget(_ which: String, _ look: Look, until mark: XCUIElement) -> Bool {
+        app.terminate()
+        app.launchArguments = [UITestCase.newScreensArgument, Self.demoForgetAccountArgument, which] + Self.english + look.arguments
+        app.launch()
+        if waitUntil(60, { mark.exists }) { return true }
+        dumpTree(app, as: "ax-matrix-no-account-to-forget-" + which)
+        XCTFail("the made-up app with an account to forget did not come within 60 s of a launch with \(Self.demoForgetAccountArgument) \(which) in the look \(look.name); on show: \(newScreenOnShow())")
+        return false
+    }
+
+    /// In [look], from the vault list: Settings' "Forget this server" pressed, and its question pictured as [name].
+    private func pictureForgetServer(_ name: String, _ look: Look) {
+        openNewSettingsPage()
+        flingSettingsToItsFoot()
+        pictureForgetQuestion(name, askedBy: element(Self.forgetServerId), in: look)
+    }
+
+    /// The question asked by [press] before a server or an account is forgotten, pictured as [name] and audited in [look]
+    /// with its line on the kept vault in view. Its yes is not pressed.
+    private func pictureForgetQuestion(_ name: String, askedBy press: XCUIElement, in look: Look) {
+        let line = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "deletes the vault")).firstMatch
+        pictureAndAudit(name + look.name, settling: line) {
+            pressNew(press, "the press that asks the question \(name)")
+            matrixExpect(line, "the line that the kept vault goes too", after: "the press that asks the question \(name)", in: look)
+            // An admin account's question is the system's alert, which no drag moves.
+            if !app.alerts.firstMatch.exists, !safelyHittable(line) {
+                _ = reachNewRow(line)
+            }
+        }
+    }
+
     // MARK: - Starts, pictures and audits
 
-    /// A new start of the app over the demo vault in [look], in English, and the proof that it is the demo: the vault
-    /// list stands and lists the demo's card. Where the card is not built yet the list is dragged to it, then back to its
-    /// top. False, with the test failed, where the demo is not on show.
-    private func launchOverDemoVault(_ look: Look) -> Bool {
+    /// A new start of the app over the demo vault in [look], in English, with [extra] beside the demo's own arguments, and
+    /// the proof that it is the demo: the vault list stands and lists the demo's card. Where the card is not built yet
+    /// the list is dragged to it, then back to its top. False, with the test failed, where the demo is not on show.
+    private func launchOverDemoVault(_ look: Look, adding extra: [String] = []) -> Bool {
         app.terminate()
-        app.launchArguments = [UITestCase.newScreensArgument, Self.demoVaultArgument, Self.demoKeptVaultArgument] + Self.english + look.arguments
+        app.launchArguments = [UITestCase.newScreensArgument, Self.demoVaultArgument, Self.demoKeptVaultArgument] + extra + Self.english + look.arguments
         app.launch()
         if !waitUntil(60, { self.currentNewScreen() == .vaultList }) {
             dumpTree(app, as: "ax-matrix-no-demo-vault")

@@ -1,7 +1,5 @@
 package io.silencelen.andvari.desktop.trust
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,9 +50,10 @@ internal fun isKeptCopyDamaged(r: IntentResult?): Boolean =
         r === ReplacePasswordResult.KEPT_COPY_DAMAGED_COMMITTED || r === LinkPasswordResult.KEPT_COPY_DAMAGED
 
 /**
- * Every answer that is the session keeper's own refusal, or a recovery committed whose session this computer then
- * refused. Such an answer is said where the person is when it comes (the shared code may have moved them: back to where
- * a kit is handed in, or on to the new kit), never only on the screen it was asked on.
+ * Every answer that is the session keeper's own refusal, a recovery committed whose session this computer then refused,
+ * or a forgetting that this computer could not finish. Such an answer is said where the person is when it comes (the
+ * shared code may have moved them: back to where a kit is handed in, on to the new kit, or to the lock screen), never
+ * only on the screen it was asked on.
  */
 internal fun isKeeperAnswer(r: IntentResult?): Boolean =
     isAnotherAccountKept(r) || isKeptCopyDamaged(r) || r in KEEPER_ANSWERS
@@ -74,6 +73,9 @@ private val KEEPER_ANSWERS: Set<IntentResult> = setOf(
     ReplacePasswordResult.COMMITTED_NOT_OPENED,
     // A registration the server took, whose session a fault of the account's identity refused here: with its kit.
     CreateAccountResult.ACCOUNT_MADE_IDENTITY_FAULT,
+    // "Forget this server", or the forgetting after a deletion with no answer, takes something that this computer could not
+    // remove: the server and the account stay on this computer, and a vault open there is locked.
+    io.silencelen.andvari.core.app.PlainResult.NOT_ALL_REMOVED,
 )
 
 /**
@@ -250,28 +252,27 @@ internal fun SignOutQuestion(model: TrustModel, kept: MasterPasswordPrompt?, s: 
     LaunchedEffect(s) { ask.reread() }
     if (ask.unopenable) return UnopenableCopyQuestion(ask, model, kept, s)
     if (ask.second) return SecondConfirmation(ask, s, close)
-    val unsent = ask.line != null || ask.heldLine != null || ask.said != null
+    val unsent = ask.line != null || ask.heldLine != null || ask.notedLines.isNotEmpty() || ask.said != null
     val restoring = unfinishedRestore(model)
     // A copy stopped at a jump of the server's change counter: the question asks about a backup file first.
     val restored = ask.restoredLine != null
-    AlertDialog(
+    QuestionDialog(
+        words = ask.losses to restoring,
         onDismissRequest = close,
         title = { Say(Placeholder.SIGN_OUT_CONFIRM) },
         text = if (kept == null && !unsent && !restoring && !restored) null else {
             {
-                Column {
-                    RestoredStopAsk(model, ask, s, close)
-                    if (kept != null) {
-                        kept.email?.let { Say(UiText.Plain(it)) }
-                        InstanceName(kept.instance, MaterialTheme.typography.bodyMedium)
-                        Say(Placeholder.KEPT_ACCOUNT_SIGN_OUT_DELETES)
-                    }
-                    UnsentLines(ask)
-                    UnfinishedRestoreLine(model)
+                RestoredStopAsk(model, ask, s, close)
+                if (kept != null) {
+                    kept.email?.let { Say(UiText.Plain(it)) }
+                    InstanceName(kept.instance, MaterialTheme.typography.bodyMedium)
+                    Say(Placeholder.KEPT_ACCOUNT_SIGN_OUT_DELETES)
                 }
+                UnsentLines(ask)
+                UnfinishedRestoreLine(model)
             }
         },
         // The way out first, then "try sending them first" where it is offered, then Sign out.
-        confirmButton = { ConfirmationButtons(UiText.ph(Placeholder.STAY_SIGNED_IN), close, ask, s, UiText.ph(Placeholder.SIGN_OUT)) { ask.proceed() } },
+        confirmButton = { Held(ask.says to restoring) { ConfirmationButtons(UiText.ph(Placeholder.STAY_SIGNED_IN), close, ask, s, UiText.ph(Placeholder.SIGN_OUT)) { ask.proceed() } } },
     )
 }

@@ -3,6 +3,7 @@ package io.silencelen.andvari.hostile
 import io.silencelen.andvari.cli.e2e.Steps
 import io.silencelen.andvari.cli.e2e.accept
 import io.silencelen.andvari.cli.e2e.connect
+import io.silencelen.andvari.cli.e2e.delete
 import io.silencelen.andvari.cli.e2e.ok
 import io.silencelen.andvari.cli.e2e.synced
 import io.silencelen.andvari.core.client.deletion.DeletionOutcome

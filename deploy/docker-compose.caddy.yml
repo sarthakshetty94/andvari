@@ -18,9 +18,30 @@
 # caddy reattaches to the fresh namespace.
 # Ports 80 and 443 are the host's own: on a host that runs two andvari stacks,
 # at most one of them can use this overlay; the other needs its own front.
+#
+# Caddy's settings are the `caddyfile` entry under `configs:` at the end of this file, so the
+# overlay stays one file. That needs Docker Compose 2.23.1 or later (`docker compose version`);
+# an older one refuses the file. The settings do what
+# `caddy reverse-proxy --from ${ANDVARI_DOMAIN} --to 127.0.0.1:8080` does (certificates for the
+# one name, port 80 sent on to https, the same proxy, no admin endpoint, no saved copy of the
+# settings). They also turn HTTP/3 off, and they set time limits of their own
+# (docs/self-hosting.md, "Time limits at the front"):
+#   read_header 30s  over HTTP/1.1, the header of a request has to arrive within 30 seconds of
+#                    when Caddy starts to read it. The TLS handshake of a new connection has 30
+#                    seconds of its own. A header is a few KiB: about a second even on a very
+#                    slow line.
+#   read_body 1h     the whole request, its body included, has to arrive within an hour. A file
+#                    of 25 MiB, the largest that the server takes by default, needs about that
+#                    long at 60 kbit/s.
+#   idle 2m          a connection that waits for its next request is closed after 2 minutes.
+# On port 80, read_body is 30 seconds instead: that port only sends people on to https, so a
+# request there needs no body. Live updates (the WebSocket at /api/v1/events) are cut by none of
+# these limits once the connection is upgraded.
 
 services:
   andvari:
+    # 443 is published over TCP only. HTTP/3 would need 443/udp, and the settings under `configs:`
+    # turn it off (`protocols h1 h2`).
     ports:
       - "80:80"
       - "443:443"
@@ -32,14 +53,24 @@ services:
     # three of its bases. The digest is the multi-arch index for the tag (amd64 + arm64 resolve
     # through it). Dependabot's docker-compose ecosystem (.github/dependabot.yml) bumps it; when
     # bumping by hand, take the digest from `docker buildx imagetools inspect caddy:<tag>`.
+    # Before a newer Caddy goes in here, check its time limits again: what it makes of the
+    # settings under `configs:`, and that a connection for live updates stays open.
     image: caddy:2.11.4@sha256:13ba145cba2f3e28fa801994876e4c086d1b95d5aa2a520a734765ffb6b12017
     restart: unless-stopped
     network_mode: "service:andvari"
     depends_on:
       - andvari
-    # ANDVARI_DOMAIN comes from .env beside the compose files: set it to the host of
-    # ANDVARI_CANONICAL_ORIGIN.
-    command: caddy reverse-proxy --from ${ANDVARI_DOMAIN:?set ANDVARI_DOMAIN in .env beside the compose files} --to 127.0.0.1:8080
+    # The site's name and a number for the settings. When either changes, `docker compose up -d`
+    # makes the caddy container anew. Raise andvari.caddyfile with every change of the settings
+    # under `configs:`.
+    labels:
+      andvari.domain: "${ANDVARI_DOMAIN:?set ANDVARI_DOMAIN in .env beside the compose files}"
+      andvari.caddyfile: "1"
+    # The settings under `configs:`, as a file in the container.
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/andvari.caddyfile
+    command: caddy run --config /etc/caddy/andvari.caddyfile --adapter caddyfile
     volumes:
       - caddy-data:/data
       - caddy-config:/config
@@ -47,3 +78,47 @@ services:
 volumes:
   caddy-data:
   caddy-config:
+
+configs:
+  caddyfile:
+    # ANDVARI_DOMAIN comes from .env beside the compose files: set it to the host of
+    # ANDVARI_CANONICAL_ORIGIN.
+    # Compose puts it in where the site's name stands below, and in the label above. At every
+    # start Caddy logs that the text is "not formatted": its own tool would indent with tabs,
+    # and this file holds none.
+    content: |
+      {
+          admin off
+          persist_config off
+          servers {
+              # HTTP/1.1 and HTTP/2, but not HTTP/3.
+              protocols h1 h2
+              timeouts {
+                  read_header 30s
+                  read_body 1h
+                  idle 2m
+              }
+          }
+          # Port 80 has limits of its own, so the block above holds for the HTTPS port alone. A
+          # request to port 80 needs no body, so its read_body is short.
+          servers :80 {
+              # HTTP/1.1 only: this port needs nothing more, and the read_header time of a new
+              # connection then starts as soon as it opens.
+              protocols h1
+              timeouts {
+                  read_header 30s
+                  read_body 30s
+                  idle 2m
+              }
+          }
+      }
+
+      ${ANDVARI_DOMAIN:?set ANDVARI_DOMAIN in .env beside the compose files} {
+          reverse_proxy 127.0.0.1:8080
+      }
+
+      # Port 80 sends people on to https, as Caddy also does by itself. It has a block of its own
+      # here because the limits under `servers :80` hold only for a site in these settings.
+      http://${ANDVARI_DOMAIN:?set ANDVARI_DOMAIN in .env beside the compose files} {
+          redir https://{host}{uri} 308
+      }

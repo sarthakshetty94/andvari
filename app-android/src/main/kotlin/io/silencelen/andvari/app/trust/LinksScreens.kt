@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -267,7 +266,7 @@ private fun OpenedInviteBody(model: TrustModel, s: AppSnapshot, opened: OpenedIn
             // button here: the backup is reached from Settings, after Cancel.
             for (line in restoredLines(ask.check)) Say(line, color = MaterialTheme.colorScheme.error)
             val context = androidx.compose.ui.platform.LocalContext.current
-            for (line in caughtLoginsLines(ask.check, phoneHoldsCaughtLogins(context), phoneCaughtLoginsWaiting(context, ask.check))) Say(line)
+            for (line in caughtLoginsLines(ask.check, phoneCaughtLoginsWaiting(context, ask.check))) Say(line)
             UnsentLines(ask, s)
             Second(UiText.of(opened.switchLabel), enabled = !s.busy && !ask.sending) { ask.confirm() }
             SecondSignOutConfirm(ask, UiText.of(CopyKey.CANCEL)) { ask.back() }

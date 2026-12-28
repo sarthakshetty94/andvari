@@ -26,7 +26,9 @@ import {
   SHARE_DECLINE_WAITING,
   SHARE_NOT_RECORDED,
   fill,
+  fillNamed,
 } from "./copy";
+import { nameInQuotes } from "./itemtext";
 import { Announcer } from "./Msg";
 
 /**
@@ -50,7 +52,9 @@ export function shareAnswerText(a: Adoption): string | null {
  * What a shared vault and its contacts ask of the person on this browser (design §3.6, §6.9, §8.5), above the
  * vault list: the one-tap contact list (once, on a browser that did not create the account), a contact made on
  * another device, and the acceptance prompt of a share. Every name shown is plain text from the log store or the
- * contact book: a label only for a contact current here, a vault name only after §3.6 (a) to (c) passed.
+ * contact book: a label only for a contact current here, a vault name only after §3.6 (a) to (c) passed. Whoever shares it
+ * chose that name: what the lists of itemtext.ts know as a quotation mark is left out of it, so that the sentence's own pair
+ * doesn't seem to end inside the name.
  *
  * [onChanged] runs a sync after an answer: a contact made current may turn a "connect first" share into an ask.
  */
@@ -92,7 +96,7 @@ export function SharedPrompts({ shared, onChanged }: { shared: SharedLogSession 
     return o?.kind === "connect_first" ? [o.serverName ? fill(SHARE_CONNECT_FIRST, o.serverName) : SHARE_CONNECT_FIRST_UNNAMED] : [];
   });
   const connectFirst = connectFirstLines.length > 0;
-  const askText = (a: SharedAsk) => SHARE_ASK.replace("{name}", a.ownerLabel).replace("{vault}", a.vaultName);
+  const askText = (a: SharedAsk) => fillNamed(SHARE_ASK, { name: a.ownerLabel, vault: nameInQuotes(a.vaultName) });
   // The live region stays mounted (Msg.tsx): a prompt that appears after a sync is announced.
   const announce = asks[0] ? askText(asks[0]) : listed.length > 0 ? ONE_TAP_TITLE : connectFirst && !oneTapDue ? connectFirstLines[0]! : "";
   if (listed.length === 0 && prompts.length === 0 && asks.length === 0 && !connectFirst && err === "") return <Announcer text="" />;
@@ -126,7 +130,7 @@ export function SharedPrompts({ shared, onChanged }: { shared: SharedLogSession 
         <div key={a.vaultId} className="msg info" style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <span style={{ flex: 1 }}>
             {askText(a)}
-            {a.waiting > 0 && <> {a.waiting === 1 ? fill(SHARE_ASK_WAITING_ONE, a.vaultName) : fill(SHARE_ASK_WAITING, String(a.waiting), a.vaultName)}</>}
+            {a.waiting > 0 && <> {a.waiting === 1 ? fill(SHARE_ASK_WAITING_ONE, nameInQuotes(a.vaultName)) : fill(SHARE_ASK_WAITING, String(a.waiting), nameInQuotes(a.vaultName))}</>}
             {a.uncompared === true && (
               <span data-uncompared="true" style={{ display: "block", marginTop: 4 }}>
                 {SHARE_ASK_UNCOMPARED}
@@ -170,7 +174,7 @@ function OneTapList({ entries, onConfirm, onLater }: { entries: { userId: string
 function ContactPromptRow({ prompt, onYes }: { prompt: ContactPrompt; onYes: () => void }) {
   return (
     <div className="msg info" style={{ display: "flex", alignItems: "center", gap: 12 }}>
-      <span style={{ flex: 1 }}>{CONTACT_PROMPT.replace("{name}", prompt.labelText)}</span>
+      <span style={{ flex: 1 }}>{fillNamed(CONTACT_PROMPT, { name: prompt.labelText })}</span>
       <button type="button" className="ghost" onClick={onYes}>{CONTACT_PROMPT_YES}</button>
     </div>
   );

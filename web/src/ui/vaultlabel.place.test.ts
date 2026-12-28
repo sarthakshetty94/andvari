@@ -66,14 +66,15 @@ describe("(c) a look-alike of a vault the device lists but the picker does not o
   const own: VaultInfo = { vaultId: A, type: "shared", name: "Family", role: "reader" } as VaultInfo;
   const lookalike: VaultInfo = { vaultId: B, type: "shared", name: "Family\u200b", role: "writer" } as VaultInfo;
 
-  /** The new-item editor's vault picker, offered [choices], over a store that lists [listed]: each option's text. */
+  /** The new-item editor's vault picker, offered [choices], over a store that lists [listed]: each option's text, then the line over its group. */
   function pickerOptions(choices: VaultInfo[], listed: VaultInfo[]): string[] {
     const store = { vaults: () => listed } as unknown as VaultStore;
     const html = renderToStaticMarkup(createElement(Editor, {
       initial: { type: "login", name: "" }, policy: null, vaultChoices: choices, ownsTarget: () => true,
       onSave: async () => {}, onCancel: () => {}, store,
     }));
-    return [...html.matchAll(/<option value="[^"]*"[^>]*>([^<]*)<\/option>/g)].map((m) => m[1]!.replace(/&amp;/g, "&").replace(/&#x27;/g, "'"));
+    const groups = [...html.matchAll(/<optgroup label="([^"]*)">(.*?)<\/optgroup>/g)].map(([, line, inside]) => ({ line, texts: [...inside!.matchAll(/<option value="[^"]*"[^>]*>([^<]*)<\/option>/g)].map((m) => m[1]) }));
+    return groups.flatMap(({ line, texts }) => texts.map((text) => `${text} · ${line}`.replace(/&amp;/g, "&").replace(/&#x27;/g, "'")));
   }
 
   it("the look-alike option says its place among the two vaults of that name, the unoffered one counted", () => {

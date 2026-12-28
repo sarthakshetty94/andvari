@@ -90,27 +90,40 @@ class Sessions(private val config: Config, private val policy: PolicyStore, priv
     fun authenticate(c: Connection, accessToken: String): Principal? {
         val nowMs = clock.now()
         val hash = ServerCrypto.hashToken(accessToken)
-        return c.queryOne(
-            """SELECT s.sessionId, s.userId, s.deviceId, s.clientPlatform, s.passwordAt, u.role, u.totpSecret
-               FROM sessions s JOIN users u ON u.userId=s.userId JOIN devices d ON d.deviceId=s.deviceId
-               WHERE s.accessHash=? AND s.revokedAt IS NULL AND s.accessExpiresAt>? AND d.revokedAt IS NULL AND u.status='active'""",
-            hash, nowMs,
-        ) { rs ->
-            Principal(
-                userId = rs.getString("userId"),
-                deviceId = rs.getString("deviceId"),
-                sessionId = rs.getString("sessionId"),
-                role = rs.getString("role"),
-                restricted = config.totpRequired && rs.getString("totpSecret") == null,
-                webSession = rs.getString("clientPlatform") == WirePlatform.WEB,
-                passwordAt = rs.longOrNull("passwordAt"),
-            )
-        }?.also { refreshGrace.accessUsed(hash) }
+        return liveRow(c, "s.accessHash=? AND s.accessExpiresAt>?", hash, nowMs)?.also { refreshGrace.accessUsed(hash) }
     }
 
     /** True while [sessionId] is unrevoked (the account-deletion and re-auth compare-and-swaps). */
     fun sessionLive(c: Connection, sessionId: String): Boolean =
         c.queryOne("SELECT 1 FROM sessions WHERE sessionId=? AND revokedAt IS NULL", sessionId) { true } ?: false
+
+    /**
+     * The caller of the session [sessionId] as it stands now; null if the session has ended. These are [authenticate]'s
+     * checks without the access token's expiry, which may pass while a body is on its way.
+     */
+    fun stillValid(c: Connection, sessionId: String): Principal? = liveRow(c, "s.sessionId=?", sessionId)
+
+    /**
+     * The one read behind [authenticate] and [stillValid]: the caller of the session that [match] finds. Null if it
+     * finds none, if the session or its device is revoked, or if the account is not `active`. [match] is one of the two
+     * conditions written in those functions, never text from a request.
+     */
+    private fun liveRow(c: Connection, match: String, vararg args: Any?): Principal? = c.queryOne(
+        """SELECT s.sessionId, s.userId, s.deviceId, s.clientPlatform, s.passwordAt, u.role, u.totpSecret
+           FROM sessions s JOIN users u ON u.userId=s.userId JOIN devices d ON d.deviceId=s.deviceId
+           WHERE $match AND s.revokedAt IS NULL AND d.revokedAt IS NULL AND u.status='active'""",
+        *args,
+    ) { rs ->
+        Principal(
+            userId = rs.getString("userId"),
+            deviceId = rs.getString("deviceId"),
+            sessionId = rs.getString("sessionId"),
+            role = rs.getString("role"),
+            restricted = config.totpRequired && rs.getString("totpSecret") == null,
+            webSession = rs.getString("clientPlatform") == WirePlatform.WEB,
+            passwordAt = rs.longOrNull("passwordAt"),
+        )
+    }
 
     /** True while [deviceId] has an unrevoked session of an active account (the WS re-check, §6). */
     fun deviceHasLiveSession(c: Connection, deviceId: String): Boolean =

@@ -190,6 +190,33 @@ class FakeVaultContent private constructor(
         controller.publish()
     }
 
+    /**
+     * The last backup went with nobody told how it ended: it wasn't saved, or, where it was [handedOver], nobody can tell. Said
+     * at once and at every opening until it is closed ([ContentState.vaultNotices]), as on the real content. The stand-in's
+     * sign-out asks about it too; its other questions say only what the script gives them.
+     */
+    fun raiseBackupNotSaved(handedOver: Boolean = false) {
+        val notes = keeping?.unsaved ?: held
+        val run = notes.backupBegins()
+        if (handedOver) notes.backupHandedOver(run)
+        notes.backupGivenUp(run)
+        controller.publish()
+    }
+
+    /** An earlier run of the app ended with [changes] and [deletions] that only its memory held: said as [raiseBackupNotSaved] is. */
+    fun raiseOnlyInMemory(changes: Int, deletions: Int) {
+        val record = io.silencelen.andvari.core.app.InMemoryFillSnapshots()
+        UnsavedAtLock(record).onlyInMemory(changes, deletions)
+        (keeping?.unsaved ?: held).joinUntold(UnsavedAtLock(record), later = true)
+        controller.publish()
+    }
+
+    /** What the sign-out's question says of the two ([io.silencelen.andvari.core.app.SignOutCheck.notedLines]). */
+    internal fun untilClosed(): Set<UnsavedAtLock.UntoldKind> = (keeping?.unsaved ?: held).untilClosed()
+
+    /** The person signed out, after that question said it: it goes with the account, as on the real one. */
+    internal fun signedOut() = (keeping?.unsaved ?: held).dropUntold()
+
     /** How many waiting lines [raiseLockCut] raised here: each raise is its own, as each lost answer is. */
     private var waitingRaised = 0
 

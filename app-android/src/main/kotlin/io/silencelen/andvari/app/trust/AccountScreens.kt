@@ -15,7 +15,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,12 +48,31 @@ import io.silencelen.andvari.core.app.VaultUnlockResult
  * The lock screen of a stored session (IF-3 author note 5): it names the account and the server's full origin in two
  * quiet lines ([lockNaming], section 4.4), takes the master password, and nothing else is sent. Under a fork the unlock still
  * opens what this device holds, read-only (§4.4 "a fork stops traffic, not reading"); a damaged pin record blocks it,
- * and the ways on are signing out and forgetting the server.
+ * and the ways on are signing out and forgetting the server. Above all of it stands what only a notice here or on the first
+ * screen says: that a server didn't confirm a sign-out on this phone ([LockedScreen.signOutNotConfirmed]), and under that,
+ * that another account was deleted on this phone ([LockedScreen.accountDeleted]).
  */
 @Composable
 internal fun LockScreen(model: TrustModel, s: AppSnapshot, locked: LockedScreen) {
     var password by remember { mutableStateOf("") }
     AuthColumn(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        // A notice that nothing else says stands above everything of this account's own, the mark included, for as long as the
+        // shared code hands it, each with its own press. First, that a server didn't confirm a sign-out.
+        if (locked.signOutNotConfirmed) {
+            OnlyTelling(listOf(UiText.ph(Placeholder.NOTICE_SIGN_OUT_NOT_CONFIRMED)), enabled = !s.busy, paragraph = Modifier.fillMaxWidth()) {
+                model.act { dismissSignOutNotConfirmedAtLock(locked) }
+            }
+            Gap(24)
+        }
+        // Then, that another account was deleted on this phone.
+        locked.accountDeleted?.let { notice ->
+            val lines = accountDeletedLines(notice)
+            AccountDeletedNews(lines.first(), lines.drop(1), enabled = !s.busy, paragraph = Modifier.fillMaxWidth()) {
+                model.act { dismissAccountDeleted(locked) }
+            }
+            // As far from the mark as the first screen's notice stands from it.
+            Gap(24)
+        }
         // At the largest font sizes the mark alone: the wordmark's two lines would push the password field below the
         // first screen of a small phone (as the drawn screen showed).
         if (largeFont()) SigilMark(BrandSigil, 32.dp) else Sigil()
@@ -361,7 +379,7 @@ private fun AccountLines(model: TrustModel, s: AppSnapshot, account: AccountSnap
 @Composable
 internal fun MoveNoteView(model: TrustModel, s: AppSnapshot, note: io.silencelen.andvari.core.app.MoveNote) {
     for (line in moveNoteLines(note)) Say(line)
-    Quieter(UiText.ph(Placeholder.DISMISS), enabled = !s.busy) { model.dismissMoveNote(note) }
+    ToldOnce(note) { Quieter(UiText.ph(Placeholder.DISMISS), enabled = !s.busy) { model.dismissMoveNote(note) } }
 }
 
 /** The note's lines that say the member the move removes still holds a half-made vault: the kept one, and the frozen one. */
@@ -396,7 +414,7 @@ internal fun MoveStoredOutsideNotice(model: TrustModel, s: AppSnapshot, n: io.si
         if (n.canCopy && n.copiedLine == null) {
             Quieter(UiText.ph(Placeholder.MOVE_STORED_COPY), enabled = !s.busy) { model.run({ vaults.bringLateIntoMove(n) }) }
         }
-        Quieter(UiText.ph(Placeholder.DISMISS), enabled = !s.busy) { model.act { vaults.dismissMoveStored(n) } }
+        ToldOnce(n) { Quieter(UiText.ph(Placeholder.DISMISS), enabled = !s.busy) { model.act { vaults.dismissMoveStored(n) } } }
     }
 }
 

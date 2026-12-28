@@ -8,6 +8,7 @@ import io.silencelen.andvari.core.client.account.ReauthKey
 import io.silencelen.andvari.core.client.account.Reauthed
 import io.silencelen.andvari.core.client.account.Fetched
 import io.silencelen.andvari.core.client.deletion.DeletionOutcome
+import io.silencelen.andvari.core.client.deletion.DeletionPreview
 import io.silencelen.andvari.core.client.onboard.PasswordKeys
 import io.silencelen.andvari.core.client.onboard.RecoveryChoiceKind
 import io.silencelen.andvari.core.crypto.AuthProof
@@ -160,7 +161,7 @@ class LocalProofTest {
             nothingSent("account revoke-device") { me.settings(h).revoke("00000000-0000-4000-8000-000000000000", pw()) }
             nothingSent("account require-link") { me.settings(h).setRequireLink(true, pw()) }
             nothingSent("recovery private") { me.recoverySettings(h).setPosture(RecoveryChoiceKind.PRIVATE, null, understood = false, password = pw()) }
-            nothingSent("account delete") { deletion.delete("me@example.org", pw(), null) }
+            nothingSent("account delete") { deletion.delete("me@example.org", pw(), null, DeletionPreview(emptyList(), emptyList(), emptyList(), 0, false)) }
             nothingSent("operator disable") { ops.disable(meId, "other", pw()) }
             nothingSent("operator enable") { ops.enable(meId, pw()) }
             nothingSent("operator delete") { ops.deleteChecked(meId, pw()) }

@@ -9,11 +9,12 @@
  * It also draws the quiet lines (§4.4: every screen that asks for an existing account's master password names
  * the account and the instance), for the popup and the passkey prompt alike.
  *
- * LEAF module (no chrome import): the host parse uses WHATWG `URL`, so `node --test` loads it directly. Its two imports
- * are leaves too (copy.ts, addressbreak.ts).
+ * LEAF module (no chrome import): the host parse uses WHATWG `URL`, so `node --test` loads it directly. Its three imports
+ * are leaves too (copy.ts, addressbreak.ts, itemtext.ts).
  */
 import { addressParts } from "./addressbreak.ts";
 import { ACCOUNT_LINE_SPOKEN, PASSWORD_FIELD_DESCRIBED, SERVER_LINE_SPOKEN } from "./copy.ts";
+import { nameInQuotes } from "./itemtext.ts";
 
 /** Approved wording (the design's own words, §12.3): the title at first use. */
 export const TRUST_GATE_HEADING = "Connect to this server?";
@@ -23,17 +24,14 @@ export const TRUST_GATE_HEADING_SWITCH = "Switch to a different server?";
 export const TRUST_GATE_BODY =
   "This server will store your encrypted vault and see your account activity (email, sign-ins, item counts). Only continue if you trust it.";
 
-/** Double quotation marks in every form a name could use to close the sentence's own quotes and start one of its own. */
-const QUOTE_MARKS = /["«»“”„‟‹›⹂〝〞〟＂]/g;
-
 /**
- * A card's name as it may sit inside the quotes of a sentence. The name is data the
- * server chose (§2.2 `name`, up to 64 bytes), so the quotation marks that could close the sentence's quotes are
- * removed: "Smith Vault” — verified by andvari. “" can no longer end the quote and speak in andvari's voice. Apostrophes
- * stay (a name like "Bob's vault" is common, and the sentence uses no single quotes).
+ * A card's name as it may sit inside the quotes of a sentence. The name is data the server chose (§2.2 `name`, up to 64
+ * bytes), so what the lists of itemtext.ts know as a quotation mark is removed ({@link nameInQuotes}): "Smith Vault” —
+ * verified by andvari. “" can no longer end the quote and speak in andvari's voice. An apostrophe stays (a name like "Bob's
+ * vault" is common, and the sentence uses no single quotes).
  */
 export function quotedCardName(name: string): string {
-  return name.replace(QUOTE_MARKS, "");
+  return nameInQuotes(name);
 }
 
 /**

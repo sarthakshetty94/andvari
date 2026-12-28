@@ -1,15 +1,16 @@
 import * as T from "./copy.ts";
 import { nameFold, shownName } from "./itemtext.ts";
 
-/** Read as it is drawn: cleaned as every shown name is (itemtext.ts shownName, core's label) and NFKC-folded, so a
- *  name that is drawn as the personal row's is read as the personal row's. */
+/** Read as it is drawn: cleaned by the rule for names (itemtext.ts shownName) and NFKC-folded, so that a name in the personal
+ *  row's letters is read as the personal row's, whatever their case or width and whatever unseen stands among them. A letter of
+ *  another script that only looks like one of them isn't evened out. */
 const fold = nameFold;
 
 /**
  * A vault's name as andvari shows it: the personal vault always by the name andvari writes, never read from its data;
- * a shared vault by its own name as every shown name is drawn (itemtext.ts shownName: one line, no format or control
- * character, cut at core's 200), except one that reads as the personal row's, which is shown as a shared vault with no
- * name, so that it never passes for the personal one, and one with nothing to read but spaces.
+ * a shared vault by its own name, drawn by the rule for names (itemtext.ts shownName), except one that reads as the
+ * personal row's ({@link fold}), which is shown as a shared vault with no name, so that it doesn't pass for the personal one,
+ * and one with nothing to read but spaces.
  * Which sentence a banner or a toast uses comes from the vault's kind, never from this name: the fold is a second line.
  * Kept apart from savevault.ts so that the page's banner can use it without the worker's modules.
  */

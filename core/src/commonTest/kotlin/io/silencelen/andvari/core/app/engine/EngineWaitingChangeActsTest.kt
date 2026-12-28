@@ -257,7 +257,7 @@ class EngineWaitingChangeActsTest {
 
     /** A new account at the server, signed in on this device. */
     private suspend fun open(a: EngineAppApi, email: String = "alice@example.com") {
-        (a.snapshot.entry as? EntryScreen.FirstRun)?.let { if (it.accountDeleted != null) a.entry.dismissNotice(it) }
+        (a.snapshot.entry as? EntryScreen.FirstRun)?.let { if (it.accountDeleted != null) a.entry.dismissAccountDeletedNotice(it) }
         a.entry.openOwnServer(a.at())
         assertEquals(ServerResult.DONE, a.entry.submitServerAddress(a.at(), "h.example"))
         (a.snapshot.entry as? EntryScreen.TrustGate)?.let { assertEquals(ServerResult.DONE, a.entry.confirmTrustGate(it)) }

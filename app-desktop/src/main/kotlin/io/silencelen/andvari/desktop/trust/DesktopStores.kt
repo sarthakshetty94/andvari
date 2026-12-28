@@ -11,12 +11,14 @@ import io.silencelen.andvari.core.client.DeviceStateFile
 import io.silencelen.andvari.core.client.InMemoryVaultCache
 import io.silencelen.andvari.core.client.JsonDeviceState
 import io.silencelen.andvari.core.client.VaultCache
+import io.silencelen.andvari.core.client.renameOnDisk
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -335,7 +337,8 @@ class OwnerOnlyFile(private val f: File) : DeviceStateFile {
  * Writes [bytes] to [target] by an atomic replace: an owner-only temporary file of its own in the same directory
  * (`Files.createTempFile`: a name no other writer shares), then a rename over [target]. Before,
  * one fixed `.tmp` name let two writers delete and move each other's file. A temporary file that was not moved is
- * deleted.
+ * deleted. The bytes are on the disk before the rename, and the disk is asked to take the rename before this returns
+ * ([renameOnDisk]).
  */
 internal fun replaceOwnerOnly(target: File, bytes: ByteArray) {
     val parent = target.absoluteFile.parentFile
@@ -343,8 +346,12 @@ internal fun replaceOwnerOnly(target: File, bytes: ByteArray) {
     val attrs = if (posix(parent)) arrayOf(PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))) else emptyArray()
     val tmp = Files.createTempFile(parent.toPath(), target.name + ".", TEMP_SUFFIX, *attrs)
     try {
-        Files.write(tmp, bytes)
+        FileOutputStream(tmp.toFile()).use {
+            it.write(bytes)
+            it.fd.sync()
+        }
         Files.move(tmp, target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        renameOnDisk(target)
     } finally {
         Files.deleteIfExists(tmp)
     }
@@ -438,6 +445,8 @@ internal fun moveCopyWithoutReplacing(from: String, to: String): Boolean {
             return false
         }
     }
+    // The disk is asked to take the new name before the records say that the copy is there.
+    renameOnDisk(main.second)
     return true
 }
 
@@ -467,6 +476,22 @@ class OptInCacheFiles(
      */
     override fun renameExpected(from: String, to: String): Boolean =
         SafeDelete.isRealFile(File(dir, from)) && (listOf("") + BESIDE_DATABASE).none { there(File(dir, to + it)) }
+
+    /**
+     * Told by the names in the folder alone, whatever the switch says: true where the copy's database, its "-wal" or its
+     * "-journal" is there, a link at one of those names included; false where this computer says that none of the three
+     * is; null where it cannot tell. Nothing is opened or made. With the switch off the open vault is in memory only, so
+     * without this answer the questions before a sign-out and a forgetting could never count the vaults kept under
+     * Recently removed.
+     */
+    override fun copyMayBeAtRest(fileName: String): Boolean? {
+        val parts = listOf("", "-wal", "-journal").map { File(dir, fileName + it) }
+        return when {
+            parts.any(::there) -> true
+            parts.all { Files.notExists(it.toPath(), LinkOption.NOFOLLOW_LINKS) } -> false
+            else -> null
+        }
+    }
 
     override fun open(fileName: String, userId: String): VaultCache {
         // An account's held store (the held copies a server's rule kept, sealed, apart from the copy it removed) is not the

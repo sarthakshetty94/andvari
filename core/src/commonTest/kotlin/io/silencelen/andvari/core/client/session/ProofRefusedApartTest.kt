@@ -7,6 +7,7 @@ import io.silencelen.andvari.core.client.account.WireAccountSettings
 import io.silencelen.andvari.core.client.account.WireRecoverySettings
 import io.silencelen.andvari.core.client.account.WireTwoStep
 import io.silencelen.andvari.core.client.deletion.DeletionOutcome
+import io.silencelen.andvari.core.client.deletion.DeletionPreview
 import io.silencelen.andvari.core.client.deletion.WireAccountDeletion
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
@@ -116,6 +117,10 @@ class ProofRefusedApartTest {
         assertEquals(ReKeyOutcome.DONE, keeper.reKeyAfterOpening(strong.toCharArray()) { policies.fetch(it, clocks.wall)?.kdfParams })
         liar.change = QuietReKeyTest.Change.PASS
     }
+
+    /** The yes to a page that named no vault, as this server's plan names none. */
+    private suspend fun WireAccountDeletion.delete(typedEmail: String, password: CharArray, totp: String?): DeletionOutcome =
+        delete(typedEmail, password, totp, DeletionPreview(emptyList(), emptyList(), emptyList(), 0, false))
 
     @Test fun everyPlaceThatSendsAProofAnswersTheServersRefusalApartFromAWrongPasswordTypedHere() = runBlocking<Unit> {
         val e = registered()

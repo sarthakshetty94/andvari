@@ -2,7 +2,7 @@ import { choosable, type ListedVault, type SaveVaultRow, vaultRowLines } from ".
 
 /**
  * The vault rows of the toolbar popup's switch and of the options page's default (savevault.ts): one radio per row, the
- * personal row first, every shared row with its "Shared vault ·" line, which also tells apart rows whose names read the
+ * personal row first, every shared row with its "Shared vault ·" line, which also tells apart rows whose names look the
  * same ({@link vaultRowLines}); a greyed row is listed with its reason and cannot be chosen. Text only (textContent),
  * never markup.
  */

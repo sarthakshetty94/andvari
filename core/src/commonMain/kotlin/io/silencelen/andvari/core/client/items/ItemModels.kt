@@ -95,6 +95,12 @@ enum class ItemRefusal {
 
     /** Spec 08 §10: the same for a copy, and for a copy out of a vault's held copy ([ItemEngine.bringHeldInto]). */
     PASSKEY_STAYS_COPY,
+
+    /**
+     * A copy of a kept vault's items into the personal vault ([ItemEngine.rescueHeldToPersonal]), pressed while another
+     * copy of that kept vault runs: one runs at a time. Nothing was read, sent or changed.
+     */
+    HELD_RUN_UNDER_WAY,
 }
 
 /** Why the app interface closed a vault for writing on this device ([ItemEngine.markClosedForWriting]). */
@@ -496,8 +502,16 @@ data class ItemNotice(
 class LockedBeforeKept(val kept: Int = 0) :
     io.silencelen.andvari.core.crypto.KeysGoneException("the vault locked before this change was kept: nothing more of it was sealed")
 
-/** What copying a held vault's items into the personal vault came to: items copied, and files the server no longer handed over. */
-class HeldRescue(val copied: Int, val filesLeftOut: Int)
+/**
+ * What copying a held vault's items into the personal vault came to: [copied] items copied; [filesLeftOut] files the
+ * server no longer handed over (a download refused with its code `no_grant`); [filesUnopenable] files left out because
+ * they could not be opened (a broken file key, or a body that failed its own checks on every fetch); [heldBack] the names
+ * of the items not copied at all, because the server refused them; [ended], the held copy ended at the end of this same
+ * run, its date passed and nothing keeping it longer, so the items held back are no longer kept here either.
+ * The file counts are of the copies this run made and of copies an earlier run made that no notice has said yet. An item
+ * held back counts as not saved, and the next run tries it again while the held copy stands.
+ */
+class HeldRescue(val copied: Int, val filesLeftOut: Int, val filesUnopenable: Int = 0, val heldBack: List<String> = emptyList(), val ended: Boolean = false)
 
 /**
  * One item of a vault this device holds to bring into another vault ([ItemEngine.bringHeldInto]): [itemId] as it is

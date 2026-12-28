@@ -13,6 +13,8 @@ jna = "5.14.0"
 bouncycastle = "1.87"
 ktor = "3.0.3"
 sqlite-jdbc = "3.53.2.1"
+# The server's own version of that driver. The desktop app and andvari-cli use the one above.
+server-sqlite-jdbc = "3.55.0.0"
 logback = "1.6.1"
 angus-mail = "2.0.5"
 micrometer = "1.17.0"
@@ -68,6 +70,7 @@ ktor-client-content-negotiation = { group = "io.ktor", name = "ktor-client-conte
 ktor-client-mock = { group = "io.ktor", name = "ktor-client-mock", version.ref = "ktor" }
 ktor-client-websockets = { group = "io.ktor", name = "ktor-client-websockets", version.ref = "ktor" }
 sqlite-jdbc = { group = "org.xerial", name = "sqlite-jdbc", version.ref = "sqlite-jdbc" }
+server-sqlite-jdbc = { group = "org.xerial", name = "sqlite-jdbc", version.ref = "server-sqlite-jdbc" }
 logback-classic = { group = "ch.qos.logback", name = "logback-classic", version.ref = "logback" }
 angus-mail = { group = "org.eclipse.angus", name = "angus-mail", version.ref = "angus-mail" }
 micrometer-prometheus = { group = "io.micrometer", name = "micrometer-registry-prometheus", version.ref = "micrometer" }

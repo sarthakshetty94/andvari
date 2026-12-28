@@ -1,8 +1,8 @@
 // Two vaults that read as one name are told apart by when each was made, whatever unseen or look-alike characters one
 // of them carries.
 //
-// PROVES: the label every vault list and the new-item vault picker show (sameNameLabel, the seam) treats two names as
-//   the SAME name when they are equal once cleaned (core ItemText.label: ItemText.kt:18-56) and NFKC-folded: "Family"
+// PROVES: the label every vault list shows (sameNameLabel, the seam; a vault picker's options are checked in
+//   vault-picker-owner.drawn.test.ts) treats two names as the SAME name when they are equal once cleaned (core ItemText.label: ItemText.kt:18-56) and NFKC-folded: "Family"
 //   against "Family" + U+200B, fullwidth "Family" (U+FF26...), "Family" + a no-break space, "Family" + a right-to-left
 //   mark, and "Family" inside a direction isolate. Both then get the made-date form (SAME_NAME_MADE), with the shown
 //   (cleaned) name in it, and no label carries a format or control character. A name no other vault shares is shown

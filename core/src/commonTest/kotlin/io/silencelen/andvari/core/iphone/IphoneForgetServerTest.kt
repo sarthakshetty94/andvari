@@ -250,7 +250,7 @@ class IphoneForgetServerTest {
         lines.forEachIndexed { i, line ->
             val row = b.row<IphoneRow.Line>(lineIds[i], l)
             assertEquals(IphoneText.of(line).shown(), row.text.shown(), "line ${i + 1}")
-            assertEquals(IphoneLineLook.ERROR, row.look, "line ${i + 1}: the error look")
+            assertEquals(IphoneLineLook.PLAIN, row.look, "line ${i + 1}: the plain look")
         }
         b.press(ForgetBed.YES)
         assertEquals(0, b.asked(), "before the second: nothing asked")

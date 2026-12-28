@@ -1,9 +1,7 @@
 package io.silencelen.andvari.desktop.trust
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -89,10 +87,15 @@ internal fun FirstRunScreen(model: TrustModel, s: AppSnapshot, screen: EntryScre
     AuthColumn(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Sigil()
         Gap(24)
-        // The account was deleted from this computer: core's own notice, said once, here, until dismissed.
+        // Work in an item's editor that wasn't kept: the shared code's line, as handed. Only this line says so, so it stands
+        // first, with a Dismiss of its own, and no other Dismiss takes it away.
+        screen.editorNotKeptAtForget?.let { line ->
+            OnlyTelling(model, UiText.Plain(line)) { model.act { entry.dismissEditorNotKept(screen) } }
+            Gap()
+        }
+        // An account was deleted on this computer: the shared code's own notice, said here until its own Dismiss.
         screen.accountDeleted?.let { deleted ->
-            Say(UiText.of(deleted.line))
-            Quieter(UiText.ph(Placeholder.DISMISS)) { model.act { entry.dismissNotice(screen) } }
+            OnlyTelling(model, UiText.of(deleted.line)) { model.act { entry.dismissAccountDeletedNotice(screen) } }
             Gap()
         }
         // A deletion whose outcome is unknown, after the server signed this computer out: core's notice,
@@ -107,9 +110,6 @@ internal fun FirstRunScreen(model: TrustModel, s: AppSnapshot, screen: EntryScre
         // This computer could not confirm its session with its server in time: that end, said once, never the server's.
         if (screen.sessionNotConfirmed) {
             Say(UiText.of(CopyKey.SESSION_NOT_CONFIRMED))
-            // With no notice of its own on this screen, Forget this server's line of an editor's lost changes is this
-            // notice's second paragraph, under its one Dismiss.
-            if (screen.notice == null) screen.editorNotKeptAtForget?.let { ForgetLossParagraph(it) }
             Quieter(UiText.ph(Placeholder.DISMISS)) { model.act { entry.dismissNotice(screen) } }
             Gap()
         }
@@ -127,17 +127,13 @@ internal fun FirstRunScreen(model: TrustModel, s: AppSnapshot, screen: EntryScre
             Gap()
         }
         screen.notice?.let { notice ->
-            Say(firstRunNotice(notice))
-            // Forget this server's line of an editor's lost changes: this notice's second paragraph, under its one Dismiss.
-            screen.editorNotKeptAtForget?.let { ForgetLossParagraph(it) }
-            Quieter(UiText.ph(Placeholder.DISMISS)) { model.act { entry.dismissNotice(screen) } }
-            Gap()
-        }
-        // Forget this server came while an item's editor held changes not saved: the shared code's line, as handed.
-        // With neither notice above standing it is the notice itself, in the notice's place, until dismissed.
-        if (screen.notice == null && !screen.sessionNotConfirmed) screen.editorNotKeptAtForget?.let { line ->
-            Say(UiText.Plain(line))
-            Quieter(UiText.ph(Placeholder.DISMISS)) { model.act { entry.dismissNotice(screen) } }
+            if (notice == FirstRunNotice.SIGN_OUT_NOT_CONFIRMED) {
+                // Only this notice, here or on the lock screen, says that a server didn't confirm a sign-out.
+                OnlyTelling(model, firstRunNotice(notice)) { model.act { entry.dismissSignOutNotConfirmed(screen) } }
+            } else {
+                Say(firstRunNotice(notice))
+                Quieter(UiText.ph(Placeholder.DISMISS)) { model.act { entry.dismissNotice(screen) } }
+            }
             Gap()
         }
         for (choice in firstRunChoices(screen)) {
@@ -151,16 +147,6 @@ internal fun FirstRunScreen(model: TrustModel, s: AppSnapshot, screen: EntryScre
         }
         SaidHere(model, s)
     }
-}
-
-/**
- * [EntryScreen.FirstRun.editorNotKeptAtForget] as the second paragraph of the first screen's notice it joins: 8 dp under
- * that notice, in the same plain ink, the line as handed; that notice's one Dismiss stands under both.
- */
-@Composable
-private fun ForgetLossParagraph(line: String) {
-    Gap(8)
-    Say(UiText.Plain(line))
 }
 
 internal fun firstRunNotice(notice: FirstRunNotice): UiText = when (notice) {
@@ -487,6 +473,7 @@ internal fun ForgetServerQuestion(model: TrustModel, instance: InstanceSnapshot,
             more = unfinished,
             // The copy may have stopped since the check was read: the question stays up until the answer, and reads it anew then.
             confirmFirst = true,
+            asked = listOf(instance.label.origin, forgetDeletesLine(instance).shown(), unfinishedRestore(model)),
         ) {
             // Forgetting ends the session: an open item editor that holds work not saved asks its own leave question first.
             // The act is held in the model, not the press, so it still goes on after a Leave that moves this card (a narrow
@@ -499,8 +486,9 @@ internal fun ForgetServerQuestion(model: TrustModel, instance: InstanceSnapshot,
         named = { InstanceName(instance.label) },
         close = close,
         lines = {
+            if (saysFirstWhatForgettingDeletes(check)) Say(forgetDeletesLine(instance))
             for (part in forgetParts(check, content != null)) when (part) {
-                is ForgetPart.Said -> Say(part.line)
+                is ForgetPart.Said -> Say(part.line, color = MaterialTheme.colorScheme.error)
                 ForgetPart.Backup -> Second(UiText.ph(Placeholder.EXPORT_BACKUP), enabled = !model.api.snapshot.busy) {
                     close()
                     model.openBackup()
@@ -510,6 +498,7 @@ internal fun ForgetServerQuestion(model: TrustModel, instance: InstanceSnapshot,
         },
         // Only this confirmation forgets; the question stays up until the answer says the check held.
         confirmFirst = true,
+        asked = listOf(instance.label.origin, forgetDeletesLine(instance).shown(), whatGoes(check, content != null), unfinishedRestore(model)),
     ) {
         // As above: held behind an open editor's leave question while it holds work not saved.
         model.leaveEditorFirst { model.forgetServerConfirmed(check) { if (it === PlainResult.STALE) reread++ else close() } }
@@ -524,16 +513,33 @@ internal sealed interface ForgetPart {
 
 /**
  * What the question draws of the shared code's check: its line, the way to the backup while the vault is open, then what
- * goes with the copy. Where the line points at the way to the backup (this account's copy is not the stopped one), it is
- * drawn only with it.
+ * goes with the copy: the changes not sent, then the vaults kept under Recently removed, and last what the notes of the
+ * accounts it deletes still have to tell. Where the line points at the way to the backup (this account's copy is not the
+ * stopped one: [OVER_THE_BACKUP]), it is drawn only with it.
  */
 internal fun forgetParts(check: io.silencelen.andvari.core.app.ForgetServerCheck, contentOpen: Boolean): List<ForgetPart> = buildList {
     val backup = check.backupOffered && contentOpen
-    check.restoredLine?.takeIf { it.key != CopyKey.FORGET_UNSENT_KEEP_BACKUP || backup }?.let { add(ForgetPart.Said(it)) }
+    check.restoredLine?.takeIf { it.key !in OVER_THE_BACKUP || backup }?.let { add(ForgetPart.Said(it)) }
     if (backup) add(ForgetPart.Backup)
     check.countLine?.let { add(ForgetPart.Said(it)) }
-
+    check.heldLine?.let { add(ForgetPart.Said(it)) }
+    for (line in check.notedLines) add(ForgetPart.Said(line))
 }
+
+/** The lines of [forgetParts], by their words. The question's yes belongs to them ([Held]). */
+private fun whatGoes(check: io.silencelen.andvari.core.app.ForgetServerCheck, contentOpen: Boolean): List<String> =
+    forgetParts(check, contentOpen).filterIsInstance<ForgetPart.Said>().map { it.line.english }
+
+/** The line that points at the way to the backup under it, in both its forms. */
+private val OVER_THE_BACKUP = setOf(CopyKey.FORGET_UNSENT_KEEP_BACKUP, CopyKey.FORGET_UNSENT_KEEP_BACKUP_PASSKEYS)
+
+/**
+ * No line of the check says that a copy goes: neither the one about its backup nor the one about changes not sent. The
+ * question then says first what the forgetting deletes, as it does where there is nothing to confirm, and after it the
+ * check's other lines: the vaults kept under Recently removed, and what the notes still have to tell.
+ */
+internal fun saysFirstWhatForgettingDeletes(check: io.silencelen.andvari.core.app.ForgetServerCheck): Boolean =
+    check.restoredLine == null && check.countLine == null
 
 /** "Remove" of an operator's account held here, behind the shared code's confirmation line ([HeldOperatorAccount.removeLine]). */
 @Composable
@@ -551,7 +557,10 @@ private fun HeldOperatorRemoval(model: TrustModel, s: AppSnapshot, held: io.sile
     }
 }
 
-/** The question's shape, for this server and for the one this computer knows at a move's new address. */
+/**
+ * The question's shape, for this server and for the one this computer knows at a move's new address. All of it scrolls, its
+ * answers last. Its yes belongs to what is [asked] ([Held]).
+ */
 @Composable
 private fun ForgetQuestion(
     named: @Composable () -> Unit,
@@ -560,25 +569,25 @@ private fun ForgetQuestion(
     more: @Composable () -> Unit = {},
     lines: (@Composable () -> Unit)? = null,
     confirmFirst: Boolean = false,
+    asked: Any,
     forget: () -> Unit,
 ) {
-    AlertDialog(
+    QuestionDialog(
+        words = asked,
         onDismissRequest = close,
         title = { Say(CopyKey.FORGET_THIS_SERVER) },
         text = {
-            Column {
-                named()
-                if (lines != null) {
-                    lines()
-                } else {
-                    Say(line)
-                    more()
-                }
+            named()
+            if (lines != null) {
+                lines()
+            } else {
+                Say(line)
+                more()
             }
         },
         dismissButton = { DialogButton(UiText.of(CopyKey.CANCEL), onClick = close) },
         // [confirmFirst]: the question stays up until the answer to the confirmation comes (it may say the check no longer holds).
-        confirmButton = { DialogButton(UiText.of(CopyKey.FORGET_THIS_SERVER)) { if (!confirmFirst) close(); forget() } },
+        confirmButton = { YesButton(asked, UiText.of(CopyKey.FORGET_THIS_SERVER)) { if (!confirmFirst) close(); forget() } },
     )
 }
 
@@ -600,10 +609,12 @@ private fun ForgetOtherServerButton(model: TrustModel, s: AppSnapshot, card: Ins
         named = { Origin(card.toOrigin) },
         close = close,
         lines = if (check == null) null else ({
-            for (part in forgetParts(check, contentOpen = false)) if (part is ForgetPart.Said) Say(part.line)
+            if (saysFirstWhatForgettingDeletes(check)) Say(Placeholder.FORGET_DELETES_COPY)
+            for (part in forgetParts(check, contentOpen = false)) if (part is ForgetPart.Said) Say(part.line, color = MaterialTheme.colorScheme.error)
         }),
         // The question stays up until the answer, which may say the check no longer holds.
         confirmFirst = true,
+        asked = card.toOrigin to check?.let { whatGoes(it, contentOpen = false) },
     ) {
         if (check == null) {
             model.forgetServerAtNewAddress(card) { if (it === PlainResult.UNSENT_NOT_CONFIRMED) reread++ else close() }

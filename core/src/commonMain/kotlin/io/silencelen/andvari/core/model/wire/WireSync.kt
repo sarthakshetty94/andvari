@@ -242,7 +242,15 @@ object RemovedReason {
 
 /** `POST /sync/push` (spec 03 §5): at most 200 mutations. */
 @Serializable
-data class PushRequest(val mutations: List<Mutation>)
+data class PushRequest(
+    val mutations: List<Mutation>,
+    /**
+     * True: this client keeps a put that the server refuses, and tells the person. Only such a client is answered
+     * [WireErrors.ITEM_DELETED_FIRST]; the same put from any other client is answered as any create is. Null by default,
+     * and then it is not written; the server reads null, as it reads false, as not said.
+     */
+    val keepsRefusedPuts: Boolean? = null,
+)
 
 /** One mutation. [op] is `put` or `delete`; [item] only on `put`. [baseItemRev] 0 = creating. */
 @Serializable
@@ -306,9 +314,15 @@ object MutationStatus {
 @Serializable
 data class ItemVersionsResponse(val itemId: String, val versions: List<ItemVersion>)
 
-/** One archived version: `{rev, blob, formatVersion, archivedAt}`. */
+/**
+ * One archived version: `{rev, blob, formatVersion, archivedAt, conflict}`. [conflict] is true where the version carried
+ * the conflict mark when the server kept it (as on an item's row), or where the server kept no mark for it (kept before
+ * it kept marks, or while a server that does not keep them ran), and false otherwise. It is nullable because a server
+ * that keeps no marks leaves it out, and its answer still has to decode. A missing one counts as marked (spec 03 section
+ * 0.1), so a reader tests `conflict != false`, never `conflict == true`.
+ */
 @Serializable
-data class ItemVersion(val rev: Long, val blob: String, val formatVersion: Int, val archivedAt: Long)
+data class ItemVersion(val rev: Long, val blob: String, val formatVersion: Int, val archivedAt: Long, val conflict: Boolean? = null)
 
 /** `GET /items/deleted`: `{items: [{itemId, vaultId, deletedAt}]}`. */
 @Serializable

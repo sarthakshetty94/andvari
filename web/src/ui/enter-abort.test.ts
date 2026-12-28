@@ -74,6 +74,16 @@ const settle = async () => {
   for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
 };
 
+describe("the vault's opening: the account's own address", () => {
+  it("a contact who goes by the address the account signs in with isn't named by it", async () => {
+    const r = await (await opening())();
+    stores.push(r.store);
+    const contact = { userId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", identityPub: "", label: btoa("Alice@example.org").replace(/=+$/, ""), method: "link", verifiedAt: 1, compared: true, madeOn: "", extra: new Map() };
+    vi.spyOn(r.shared.accountState, "local").mockReturnValue({ ...r.shared.accountState.local(), contacts: new Map([[contact.userId, contact]]) } as never);
+    expect(r.shared.contacts.list().map((c) => c.labelText)).toEqual(["a contact with a misleading name"]);
+  });
+});
+
 describe("the vault's opening: the entry's signal", () => {
   it("an entry stopped before its sends: no first sync, no policy fetch, no re-key", async () => {
     const enter = await opening();

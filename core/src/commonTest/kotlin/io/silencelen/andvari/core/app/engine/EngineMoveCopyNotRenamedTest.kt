@@ -4,6 +4,7 @@ import io.silencelen.andvari.core.app.ActionResult
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.AppPlatform
 import io.silencelen.andvari.core.app.CodeResult
+import io.silencelen.andvari.core.app.CopyKey
 import io.silencelen.andvari.core.app.CreateAccountResult
 import io.silencelen.andvari.core.app.EntryScreen
 import io.silencelen.andvari.core.app.InstanceCardState
@@ -440,7 +441,7 @@ class EngineMoveCopyNotRenamedTest {
         eachSentOnceAtTheNewAddress(w, ids)
     }
 
-    @Test fun nothingWaitingAndARefusedRenameCompletesTheFollowAndCountsNothing() = runBlocking<Unit> {
+    @Test fun nothingWaitingAndARefusedRenameCompletesTheFollowAndTheSignOutCountsNoChangeButAsks() = runBlocking<Unit> {
         val w = world()
         val a = w.app
         open(a)
@@ -456,7 +457,14 @@ class EngineMoveCopyNotRenamedTest {
         assertEquals(0, a.waitingInMemory())
         val check = assertNotNull(a.signOutCheck())
         assertEquals(0, check.unsentChanges, "no stray copy is counted as unsent")
-        assertFalse(check.needsConfirmation)
+        assertNull(check.heldCopies, "the copy at the first address goes too, and this device can't tell what it keeps under Recently removed")
+        assertTrue(check.needsConfirmation, "the sign-out asks about it")
+        assertFalse(check.restoredStop, "the copy hasn't stopped at a jump of the server's change counter")
+        assertFalse(check.unopenableCopy, "the account's copy can be opened")
+        assertEquals(0, check.caughtLogins, "no caught login waits")
+        assertEquals(0, check.queuedPasskeys, "no passkey waits")
+        assertEquals(CopyKey.SIGN_OUT_HELD_UNKNOWN, check.heldLine?.key, "the question says that andvari can't tell what this device keeps under Recently removed")
+        assertTrue(a.vault!!.keptAtRest, "the copy at the new address is kept in a file, not only in memory")
     }
 
     @Test fun aStoppedCopyThatCannotBeRenamedSendsNothingAndStaysWithItsChange() = runBlocking<Unit> {
@@ -604,7 +612,7 @@ class EngineMoveCopyNotRenamedTest {
         assertEquals(0, assertNotNull(b.signOutCheck()).unsentChanges, "the count is a number again")
     }
 
-    @Test fun aLockedFollowWithNothingWaitingThenARestartCountsNothing() = runBlocking<Unit> {
+    @Test fun aLockedFollowWithNothingWaitingThenARestartCountsNoChangeButAsks() = runBlocking<Unit> {
         val w = world()
         val a = w.app
         changesWait(w, 0)
@@ -618,7 +626,14 @@ class EngineMoveCopyNotRenamedTest {
         assertEquals(ActionResult.Ok, b.content!!.refresh())
         val check = assertNotNull(b.signOutCheck())
         assertEquals(0, check.unsentChanges)
-        assertFalse(check.needsConfirmation)
+        assertNull(check.heldCopies, "the copy at the first address goes too, and this device can't tell what it keeps under Recently removed")
+        assertTrue(check.needsConfirmation, "the sign-out asks about it")
+        assertFalse(check.restoredStop, "the copy hasn't stopped at a jump of the server's change counter")
+        assertFalse(check.unopenableCopy, "the account's copy can be opened")
+        assertEquals(0, check.caughtLogins, "no caught login waits")
+        assertEquals(0, check.queuedPasskeys, "no passkey waits")
+        assertEquals(CopyKey.SIGN_OUT_HELD_UNKNOWN, check.heldLine?.key, "the question says that andvari can't tell what this device keeps under Recently removed")
+        assertTrue(b.vault!!.keptAtRest, "the copy at the new address is kept in a file, not only in memory")
     }
 
     /** The device's mark of the copy left at the first address, or null where there is none. */

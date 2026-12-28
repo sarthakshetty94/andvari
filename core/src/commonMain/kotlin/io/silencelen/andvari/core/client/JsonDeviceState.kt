@@ -51,4 +51,11 @@ class JsonDeviceState(private val file: DeviceStateFile) : DeviceState {
         if (value == null) { if (next.remove(key) == null) return } else { if (next[key] == value) return; next[key] = value }
         file.replace(json.encodeToString(codec, next))
     }
+
+    /** All of them in one replacement of the file; nothing is written where none is held. */
+    override fun removeAll(keys: Collection<String>): Unit = synchronized(lock) {
+        val all = readAll()
+        val next = all - keys.toSet()
+        if (next.size != all.size) file.replace(json.encodeToString(codec, next))
+    }
 }

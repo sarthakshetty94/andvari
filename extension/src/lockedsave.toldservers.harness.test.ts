@@ -4,7 +4,7 @@
 // The real background.ts, driven through testing/bgharness.ts.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { passTime, settle } from "./testing/bgharness.ts";
+import { passTime, reached, settle } from "./testing/bgharness.ts";
 import { pressOf } from "./testing/lockedsaveseam.ts";
 import { captureWhileLocked, offerOnPage, putsSince, SHOP, TAB } from "./testing/lockedsavekit.ts";
 import {
@@ -121,7 +121,7 @@ for (const locked of [false, true]) {
     const n = made.server.pushes.length;
     const hold = holdSave(made, true);
     await unlock(made);
-    assert.equal(hold.came, true, "rig: on the way");
+    await reached(() => hold.came, "rig: on the way");
     if (locked) await lockAgain(made);
     await followMove(made);
     hold.release();
@@ -158,7 +158,7 @@ test("the new address typed by hand, and a login that only the toolbar can save:
   assert.deepEqual(putsSince(made.server, n).map((p: any) => p.doc.login.password), [PW]);
 });
 
-test("a Save pressed at the old address, the new one typed by hand and opened too late for the unlock to finish it: offered again there, and once an idle lock deletes it the locked popup says so", async () => {
+test("a Save pressed at the old address, the new one typed by hand and opened too late for the unlock to finish it: offered again there, and once an idle lock deletes it the next unlock there says so, once", async () => {
   const made = await lockedWorld();
   await pressedWhileLocked(made);
   serverMoves(made);
@@ -170,7 +170,9 @@ test("a Save pressed at the old address, the new one typed by hand and opened to
   await made.w.alarm("autolock");
   await settle(80);
   const locked = await made.w.popup({ type: "status", takeLost: true });
-  assert.deepEqual([locked?.unlocked, locked?.capturesLost], [false, 1], "its count is at the old address, which can't be opened any more");
+  assert.deepEqual([locked?.unlocked, locked?.capturesLost], [false, 0], "a locked popup doesn't say it");
+  await unlock(made);
+  await assertToldUntilDismissed(made, 1, "its count is at the old address, which can't be opened any more");
 });
 
 test("a copy of the server, with the same account, opened after the press: the login is saved there, and the account at the login's own server, whose vault lacks it, is told", async () => {
@@ -200,7 +202,7 @@ test("the login is on its way to a copy of its server when it is pressed again a
   await chooseServer(made, OTHER);
   const hold = holdSave({ server: copy }, true);
   await unlock(made, there);
-  assert.equal(hold.came, true, "rig: on its way to the copy");
+  await reached(() => hold.came, "rig: on its way to the copy");
   await lockAgain(made);
   await chooseServer(made, made.server.origin);
   await pressedWhileLocked(made);
@@ -233,7 +235,7 @@ for (const slow of [false, true]) {
     const count = slow ? holdCount(made) : null;
     const forgetting = made.w.popup({ type: "forgetServer" });
     await settle(200);
-    if (count !== null) assert.equal(count.hit(), true, "rig: being written");
+    if (count !== null) await reached(count.hit, "rig: being written");
     count?.release();
     assert.deepEqual(await forgetting, { ok: true });
     await settle(200);
@@ -269,7 +271,7 @@ async function forgottenWhileSaving(lands: boolean): Promise<{ made: any; first:
   await pressedWhileLocked(made);
   const first = holdSave(made, lands);
   await unlock(made);
-  assert.equal(first.came, true, "rig: the first save is on the way");
+  await reached(() => first.came, "rig: the first save is on the way");
   await lockAgain(made);
   assert.deepEqual(await made.w.popup({ type: "forgetServer" }), { ok: true });
   await settle(100);
@@ -314,7 +316,7 @@ test("the save lands after the person connected to another server: it is settled
   const n = made.server.pushes.length;
   const hold = holdSave(made, true);
   await unlock(made);
-  assert.equal(hold.came, true, "rig: the save is on the way");
+  await reached(() => hold.came, "rig: the save is on the way");
   await chooseServer(made, OTHER);
   hold.release();
   await settle(120);

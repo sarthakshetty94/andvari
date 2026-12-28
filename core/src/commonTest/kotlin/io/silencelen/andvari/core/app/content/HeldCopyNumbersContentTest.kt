@@ -49,6 +49,11 @@ class HeldCopyNumbersContentTest {
             atStart.add(content?.state?.copying)
             return inner.rescueHeldToPersonal(vaultId, onProgress)
         }
+
+        // What a kept copy's notices read and clear goes to the engine's own source, never to a default.
+        override fun takeHeldFilesUntold(vaultId: String): HeldRescue = inner.takeHeldFilesUntold(vaultId)
+        override fun heldFilesUntold(): Map<String, HeldRescue> = inner.heldFilesUntold()
+        override fun heldFilesTold(vaultId: String, told: HeldRescue) = inner.heldFilesTold(vaultId, told)
     }
 
     /**

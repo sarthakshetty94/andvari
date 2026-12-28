@@ -431,6 +431,9 @@ export const APP_NOT_REACHED = "Couldn’t reach the andvari app. Open it once, 
 export const UNEXPECTED_PROBLEM = "andvari hit a problem: {0}";
 /** Approved wording (the released extension's own words): Safari, the andvari app has no server chosen. */
 export const APP_SERVER_NONE = "Choose your server in the andvari app. This extension uses the same one.";
+/** Approved wording: Safari: the app had no server for a while, and some of what andvari kept for the one before may still be in this browser.
+ *  The app may have another one by now, or the same one again, and there may be more than one such server. */
+export const SERVER_LEFTOVERS = "Some of what andvari kept for a server you used before may still be in this browser.";
 /** Approved wording (the released extension's own words): Safari, the andvari app could not be asked which server. */
 export const APP_SERVER_UNKNOWN = "andvari couldn’t ask the andvari app which server you use. Open the app once, then open this again.";
 
@@ -783,25 +786,37 @@ export const VAULT_ROW_FROZEN = "Shared vault · read-only for good";
 /** Approved wording: a greyed shared row's second line, the vault's delete waiting. */
 export const VAULT_ROW_DELETED = "Shared vault · deleted (its owner can restore it)";
 /**
- * Approved wording: a shared row's second line where another row's name reads the same and each
- * row's made time tells them apart; {0} the row's own second line (VAULT_ROW_OWNER and the rest), {1} when the vault was
- * made ("November 16, 9:31 PM").
+ * Approved wording: a shared row's second line where another row's name reads the same, or starts the same and may be
+ * cut, and the time each vault was made tells them apart; {0} the row's own second line (VAULT_ROW_OWNER and the rest),
+ * {1} when the vault was made ("November 16, 9:31 PM").
  */
 export const VAULT_ROW_SAME_NAME_MADE = "{0} · made {1}";
 /**
- * Approved wording: as VAULT_ROW_SAME_NAME_MADE, where the made times cannot tell the rows apart
+ * Approved wording: for rows of the very same name only, where the times their vaults were made cannot tell them apart
  * (not known here, or equal): the row's place among the rows of that name, ordered by vault id so it stays the same from
  * one opening to the next; {0} the row's own second line, {1} its place (1, 2, ...), {2} how many rows bear the name.
  */
 export const VAULT_ROW_SAME_NAME_NTH = "{0} · {1} of {2} with this name";
 /**
- * Approved wording: a shared row's owner line, straight under the name, for a vault that is not the person's own. {0}
- * the account's own contact record of the owner (cleaned as every shown name is), or VAULT_ROW_OWNER_NOT_A_CONTACT.
+ * Approved wording: a shared row's owner line, straight under the name, for a vault that is not the person's own and whose
+ * owner is not one of the account's contacts, or is one whose name would mislead. {0} VAULT_ROW_OWNER_NOT_A_CONTACT or
+ * CONTACT_NAME_MISLEADING.
  */
 export const VAULT_ROW_OWNED_BY = "Owned by {0}";
+/**
+ * Approved wording: as VAULT_ROW_OWNED_BY, where the owner is a contact of this account now, by the key that the vault's
+ * log names. {0} the name that contact chose, cleaned as every shown name in quotes is. The words in front of it say
+ * whose name it is, whatever name the contact chose.
+ */
+export const VAULT_ROW_OWNED_BY_CONTACT = "Owned by your contact “{0}”";
 /** Approved wording: {0} of VAULT_ROW_OWNED_BY for an owner who is not one of the account's contacts with the log's
  *  owner key. Never a name. */
 export const VAULT_ROW_OWNER_NOT_A_CONTACT = "someone you're not connected with";
+/**
+ * Approved wording: {0} of VAULT_ROW_OWNED_BY, without quotes, for a contact whose own name would read as the person
+ * themselves, or is the account's own address: a contact chooses the name they go by. Never the name itself.
+ */
+export const CONTACT_NAME_MISLEADING = "a contact with a misleading name";
 /** Approved wording: the owner line of the person's own vault (the personal row, or a shared vault they own), alone. */
 export const VAULT_ROW_YOURS = "Yours";
 /** Approved wording (the released extension's own words): a typed password used for one other login. */

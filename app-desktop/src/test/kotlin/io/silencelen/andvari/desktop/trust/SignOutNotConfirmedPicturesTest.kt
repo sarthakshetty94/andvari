@@ -33,7 +33,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * Pictures of the desktop's first screen after a sign-out its server did not confirm, with its one-time notice, drawn
+ * Pictures of the desktop's first screen after a sign-out its server did not confirm, with its notice, drawn
  * from the fake app interface with no server: light and dark in a middle window (1100 x 800), and light in the narrow
  * window (480 x 600). Every run writes them under `app-desktop/build/desktop-screens/sign-out-not-confirmed/<light|dark>/`,
  * named by the window's size in pixels (`1100x800-first-run-sign-out-not-confirmed.png`), each with `<name>.lines.tsv`

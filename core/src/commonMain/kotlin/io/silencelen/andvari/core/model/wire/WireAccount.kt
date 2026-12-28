@@ -219,6 +219,12 @@ data class AccountDeleteRequest(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
     val totp: String? = null,
     val leaves: List<String>,
+    /** The preview's `deletedVaults` as the page showed them, each once and sorted; sent together with [leftVaults], or neither is sent. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val deletedVaults: List<String>? = null,
+    /** The preview's `leftVaults` as the page showed them, each once and sorted; sent together with [deletedVaults], or neither is sent. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val leftVaults: List<String>? = null,
 )
 
 /** `200 {deletedAt}` (`ms`): of self-deletion (§13) and of the operator's deletion (§7.1). */

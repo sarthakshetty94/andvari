@@ -298,14 +298,71 @@ internal class ItemStore(val cache: VaultCache) {
 
     /**
      * Remove [vaultId]'s held copy, and with it its record of served deletions ([heldDeleted]), of copies made
-     * ([heldCopied]), its mark to open again ([HELD_REOPENS_PREFIX]) and its mark of a record kept only for parked changes.
+     * ([heldCopied]), of what its rescues have still to say ([heldRescueLeft]), its mark to open again
+     * ([HELD_REOPENS_PREFIX]) and its mark of a record kept only for parked changes.
      */
     fun removeHeld(vaultId: String) {
         cache.removeHeld(vaultId)
         setHeldDeleted(vaultId, emptyList())
         setHeldCopied(vaultId, null)
+        setHeldRescueLeft(vaultId, HeldRescueLeft.NONE)
         cache.setClientState(HELD_REOPENS_PREFIX + vaultId, null)
         clearParkedOnly(vaultId)
+    }
+
+    // ---- what rescues of a held copy have still to say, and the items they copy last ----
+    // For [vaultId]'s held copy: the files left out of copies [heldCopied] records that no notice has said yet, by why; the
+    // items whose copy stopped a rescue for a reason that may pass, which later rescues copy after every other, the one
+    // that stopped last at the end; and the holding the record was written in ([HeldCopies.holding]), so a record of
+    // another holding says nothing. Counts, ids and a holding only, nothing secret. In the client state; the counts are
+    // written in the same transaction as the copy's record, so a rescue a later item stopped, a lock and a restart keep
+    // them; they go with the copy ([removeHeld]). With them, a mark that a rescue of the copy is under way
+    // ([HeldRescueLeft.runUnderWay]): one small part, whatever the number of items. Stored as
+    // `<notHandedOver>;<unopenable>;<id>,<id>,...;<holding>`, then `1` while a rescue is under way (the part is left out
+    // when it is not and nothing follows it), then any parts a newer build adds, kept as they are. A part that does not
+    // read counts as none; a record whose holding part is missing or does not read belongs to no holding, so it has
+    // nothing to say.
+
+    /** The record, or [HeldRescueLeft.NONE]. */
+    fun heldRescueLeft(vaultId: String): HeldRescueLeft {
+        val raw = cache.clientState(HELD_RESCUE_PREFIX + vaultId) ?: return HeldRescueLeft.NONE
+        val parts = raw.split(';')
+        fun count(n: Int) = parts.getOrNull(n)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val ids = parts.getOrNull(2).orEmpty().split(',').filter { TrustGrammar.isUuid(it) }
+        return HeldRescueLeft(count(0), count(1), ids, parts.getOrNull(3), parts.drop(5), parts.getOrNull(4) == "1")
+    }
+
+    /**
+     * Writes [record]; one with nothing to say, nothing tried last, no rescue under way and no part of a newer build
+     * removes it.
+     */
+    fun setHeldRescueLeft(vaultId: String, record: HeldRescueLeft) = cache.setClientState(
+        HELD_RESCUE_PREFIX + vaultId,
+        record.takeIf { it.notHandedOver + it.unopenable > 0 || it.triedLast.isNotEmpty() || it.runUnderWay || it.rest.isNotEmpty() }?.let { r ->
+            val run = if (r.runUnderWay || r.rest.isNotEmpty()) listOf(if (r.runUnderWay) "1" else "") else emptyList()
+            (listOf(r.notHandedOver.toString(), r.unopenable.toString(), r.triedLast.joinToString(","), r.holding.orEmpty()) + run + r.rest).joinToString(";")
+        },
+    )
+
+    /**
+     * What rescues of a held copy have still to say: [notHandedOver] files the server no longer hands over and
+     * [unopenable] files that do not open, each left out of a copy already recorded; [triedLast], the items later rescues
+     * copy after every other, the one whose copy stopped last at the end; [holding], the holding it was written in (null:
+     * none read, so it belongs to no holding); [rest], the parts a newer build added, kept as they are; and
+     * [runUnderWay], whether a rescue of the copy was marked as under way and has not answered yet: one running, or one
+     * a lock or the process ending cut short.
+     */
+    data class HeldRescueLeft(
+        val notHandedOver: Int,
+        val unopenable: Int,
+        val triedLast: List<String>,
+        val holding: String? = null,
+        val rest: List<String> = emptyList(),
+        val runUnderWay: Boolean = false,
+    ) {
+        companion object {
+            val NONE = HeldRescueLeft(0, 0, emptyList())
+        }
     }
 
     // ---- the items of a held copy already copied into the personal vault ----
@@ -486,6 +543,9 @@ internal class ItemStore(val cache: VaultCache) {
         const val WRITE_CLOSED = "vault.writeclosed"
         const val HELD_DELETED_PREFIX = "held.deleted."
         const val HELD_COPIED_PREFIX = "held.copied."
+
+        /** Beside a held copy: what its rescues have still to say, and the items they copy last ([heldRescueLeft]). */
+        const val HELD_RESCUE_PREFIX = "held.rescue."
 
         /** Beside a held copy a copy at rest took back from the account's held store: it opens through its stored rows. */
         const val HELD_REOPENS_PREFIX = "held.reopens."

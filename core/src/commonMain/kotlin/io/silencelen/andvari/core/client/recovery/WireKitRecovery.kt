@@ -466,7 +466,7 @@ class WireKitRecovery(
             // session would be opened under it. Only the shared floor stopped that before. Nothing is opened, kept or sent:
             // STALE, and what the answer came to is published once for the first screen (LateRecoveryOutcome).
             if (!still(step.handle, p)) {
-                late.publish(LateRecoveryOutcome(p.origin, p.email, LateRecoveryOutcome.Via.KIT, LateRecoveryOutcome.resultOf(r)))
+                late.publish(LateRecoveryOutcome(p.origin, p.email, LateRecoveryOutcome.Via.KIT, LateRecoveryOutcome.resultOf(r), userId))
                 return KitRecoveryStep.Stopped(STALE)
             }
             val resp = when (r) {

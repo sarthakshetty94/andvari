@@ -70,6 +70,17 @@ final class RowPressKindTests: XCTestCase {
         }
     }
 
+    /// The Close of the notice after an account's deletion is a text link on the first screen and on the lock screen of
+    /// another account.
+    func testTheCloseOfTheNoticeAfterADeletionIsALink() {
+        for id in [
+            "firstRun.accountDeleted.dismiss",
+            "lock.accountDeleted.dismiss",
+        ] {
+            XCTAssertEqual(quiet(id), .quietLink, id)
+        }
+    }
+
     func testAnIdNoListNamesIsAnActionRow() {
         for id in [
             "a.press.no.list.names",

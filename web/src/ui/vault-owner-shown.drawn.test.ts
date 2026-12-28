@@ -108,7 +108,7 @@ async function world(): Promise<World> {
   await alice.store.sync();
   for (const id of [own, theirs, stranger]) expect(listed(alice.store, id), id).toBe(true);
   // The rig: alice's browser holds bob as a current contact under her label, carol as a contact that is not current here.
-  expect(alice.shared.contacts.current(BOB)?.labelText).toBe(LABEL);
+  expect(alice.shared.contacts.current(BOB)?.labelText).toBe(shownName(LABEL));
   expect(alice.shared.contacts.current(CAROL)).toBeNull();
   expect(alice.shared.contacts.list().some((e) => e.record.userId === CAROL)).toBe(true);
   return { alice, ids: { own, theirs, stranger } };
@@ -133,8 +133,9 @@ function checked(where: string, texts: ReadonlyMap<string, string>, w: World, mi
   expect(found, `${where}: ${[...texts.values()].map(shown).join(" || ")}`).toEqual(Object.fromEntries(Object.keys(found).map((k) => [k, true])));
 }
 
-/** The option texts of [select] by vault id. */
-const optionTexts = (select: HTMLSelectElement | null): Map<string, string> => new Map([...(select?.options ?? [])].map((o) => [o.value, o.textContent ?? ""] as const));
+/** What the open list of [select] says of each vault, by id: the owner's line over its option's group, then the option. */
+const optionTexts = (select: HTMLSelectElement | null): Map<string, string> =>
+  new Map([...(select?.options ?? [])].map((o) => [o.value, `${o.closest("optgroup")?.getAttribute("label") ?? ""} ${o.textContent ?? ""}`] as const));
 
 describe("the owner of each shared vault, beside it wherever the web vault offers or lists it", () => {
   it("the new item's vault picker", async () => {
@@ -154,6 +155,20 @@ describe("the owner of each shared vault, beside it wherever the web vault offer
     await click(buttonNamed(screen.page, "Move to vault\u2026"));
     const texts = optionTexts(screen.page.querySelector('select[aria-label="Move to another vault"]') as HTMLSelectElement | null);
     checked("move", texts, w, []);
+  });
+
+  it("the warning over an item's move targets names the item's vault as every other place does", async () => {
+    const w = await world();
+    const odd = await w.alice.store.createSharedVault("Fam\u202Eily\u3164\u3164\nand friends");
+    await w.alice.store.save(null, { type: "login", name: "Gas", login: { username: "u", password: "pw" } }, [], undefined, odd);
+    await w.alice.store.sync();
+    const screen = await drawn(w.alice);
+    const row = [...screen.page.querySelectorAll("button.item")].find((r) => (r.querySelector(".name")?.textContent ?? "") === "Gas");
+    expect(row, "the rig: the item is listed").toBeDefined();
+    await click(row!);
+    await click(buttonNamed(screen.page, "Move to vault\u2026"));
+    const said = [...screen.page.querySelectorAll("p.muted")].map((p) => p.textContent ?? "").filter((t) => t.startsWith("Members of"));
+    expect(said.map(shown)).toEqual([shown("Members of \u201CFamily and friends\u201D may still have copies from before the move.")]);
   });
 
   it("the Sharing screen's list of vaults", async () => {
@@ -178,7 +193,7 @@ describe("the owner of each shared vault, beside it wherever the web vault offer
 
 // PROVES: bob owns, beside alice's own "Family", vaults named to read as hers in other ways: "F" + U+0430 + "mily"
 //   (which a same-name rule may number "Family (1 of 2 with this name)"), one named literally "Family (1 of 2 with this
-//   name)", one "Family" + U+2800 (a braille blank, which draws nothing) and one "Fam" + U+16FE4 + "ily" (a filler that
+//   name)", one "Family" + U+2800 (the blank Braille pattern) and one "Fam" + U+16FE4 + "ily" (a filler that
 //   draws nothing). In the "+ Login" picker and the Sharing list: (a) the literal one carries alice's label for bob, and
 //   alice's "Family" and it never read alike, whatever form a same-name rule gives either; (b) the U+2800 and U+16FE4
 //   ones carry alice's label for bob, and alice's "Family" carries no one's name.
@@ -229,12 +244,13 @@ async function namesDrawn(where: "picker" | "sharing"): Promise<{ own: string; b
   await settle();
   const rows = [...screen.page.querySelectorAll(".list .item.static")];
   const nameOf = (r: Element) => r.querySelector(".name")?.textContent ?? "";
-  const one = (name: string) => {
-    const found = rows.filter((r) => nameOf(r) === name);
-    expect(found.length, `the rig: one row named ${shown(name)}: ${rows.map((r) => shown(r.textContent ?? "")).join(" || ")}`).toBe(1);
+  // By the name as it is drawn, which the person's own "Family" and bob's with the Braille blank share, and by whose it is.
+  const one = (name: string, role: "owner" | "writer") => {
+    const found = rows.filter((r) => nameOf(r) === shownName(name) && r.querySelector(".tag")?.textContent === role);
+    expect(found.length, `the rig: one ${role} row named ${shown(name)}: ${rows.map((r) => shown(r.textContent ?? "")).join(" || ")}`).toBe(1);
     return found[0]!.textContent ?? "";
   };
-  return { own: one("Family"), byName: new Map([LOOKALIKE, LITERAL, BRAILLE, FILLER].map((n) => [n, one(n)])) };
+  return { own: one("Family", "owner"), byName: new Map([LOOKALIKE, LITERAL, BRAILLE, FILLER].map((n) => [n, one(n, "writer")])) };
 }
 
 for (const where of ["picker", "sharing"] as const) {

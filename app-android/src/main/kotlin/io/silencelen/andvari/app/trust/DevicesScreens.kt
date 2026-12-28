@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -21,6 +22,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.AuthColumn
+import io.silencelen.andvari.app.PrimaryButton
 import io.silencelen.andvari.app.SecretField
 import io.silencelen.andvari.core.app.AccountSnapshot
 import io.silencelen.andvari.core.app.AppSnapshot
@@ -348,7 +350,12 @@ internal fun DeviceLinkHostView(model: TrustModel, s: AppSnapshot, account: Acco
             val (said, under) = approvedLines(host)
             Say(said)
             under?.let { Quiet(it) }
-            Main(UiText.ph(Placeholder.DONE), enabled = true, busy = false) { model.act { devices.dismissDeviceLink() } }
+            // "Done" and Back both put these lines away, so both wait until the lines have stood for a second.
+            val leave = rememberSteadyPress(host)
+            ActiveBackHandler(model) { leave.press { model.leaveDeviceLink() } }
+            key(leave) {
+                PrimaryButton(UiText.ph(Placeholder.DONE).shown(), enabled = true, busy = false, modifier = leave.place) { leave.press { model.act { devices.dismissDeviceLink() } } }
+            }
         }
         is DeviceLinkHost.Ended -> {
             for (line in hostEndedLines(host, model.api.retryAfterSeconds())) Say(line)

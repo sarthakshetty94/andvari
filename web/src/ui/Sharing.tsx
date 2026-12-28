@@ -444,7 +444,7 @@ export function MemberPanel({ vault, store, client, onChanged, onBackup, copying
           removal the server said it did not store can be withdrawn before it is sent. */}
       <WaitingChange vaultId={vault.vaultId} store={store} onChanged={onChanged} />
       {roster && (
-        <div className="attach-list">
+        <div className="attach-list people">
           {roster.rows.map((r) => (
             <div className="attach-row" key={r.userId} style={removing === r.userId || roleDraft?.userId === r.userId ? { flexWrap: "wrap" } : undefined}>
               {/* While removing, the name has the row's first line to itself, so a phone never cuts down whom it names. */}
@@ -485,7 +485,7 @@ export function MemberPanel({ vault, store, client, onChanged, onBackup, copying
                   <button type="button" className="ghost" disabled={busy} onClick={() => setRoleDraft(null)}>Cancel</button>
                 </>
               ) : (
-                <>
+                <div className="row-controls">
                   <select
                     value={r.role}
                     disabled={busy || roleDraft !== null}
@@ -502,7 +502,7 @@ export function MemberPanel({ vault, store, client, onChanged, onBackup, copying
                   <button type="button" className="ghost" style={{ color: "var(--danger)" }} disabled={busy} onClick={() => setRemoving(r.userId)}>
                     Remove
                   </button>
-                </>
+                </div>
               )}
             </div>
           ))}
@@ -1009,7 +1009,7 @@ export function MemberRosterPanel({ vault, store, client, children }: { vault: V
       </p>
       <RosterNotes roster={roster} />
       {roster && (
-        <div className="attach-list">
+        <div className="attach-list people">
           {roster.rows.map((r) => (
             <div className="attach-row" key={r.userId}>
               <span className="attach-name">{memberName(r, serverNames)}</span>
@@ -1159,7 +1159,7 @@ function TransferOfferControl({ vault, store, targets, onOffered, onHeld }: { va
         </>
       ) : (
         <div className="secret-row" style={{ flexWrap: "wrap" }}>
-          <select value={target} aria-label="Make someone else the owner" onChange={(e) => setTarget(e.target.value)} style={{ width: "auto" }}>
+          <select value={target} aria-label="Make someone else the owner" onChange={(e) => setTarget(e.target.value)} style={{ width: "auto", maxWidth: "100%", textOverflow: "ellipsis" }}>
             <option value="">choose a member…</option>
             {targets.map((m) => (
               <option key={m.userId} value={m.userId}>{m.name}</option>

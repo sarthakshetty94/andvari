@@ -118,8 +118,8 @@ class ForgetServerOverEditorTest {
         }
     }
 
-    /** One drawn app; [origin] is the address of the server the session is signed in to, read as the app is drawn. */
-    private class App(val bed: Bed, val fake: FakeDesktopAppApi, val api: Forgets, val m: TrustModel, val d: ForgetScreen, val origin: String) {
+    /** One drawn app; [origin] is the address of the server the session is signed in to, read as the app is drawn. [now] is its clock. */
+    private class App(val bed: Bed, val fake: FakeDesktopAppApi, val api: Forgets, val m: TrustModel, val d: ForgetScreen, val origin: String, val now: LongArray) {
         val signedIn get() = fake.snapshot.phase == AppPhase.UNLOCKED && fake.snapshot.account != null
 
         /** The session's server is still the one the fake shows: it draws no instance for a server whose pin went. */
@@ -184,11 +184,12 @@ class ForgetServerOverEditorTest {
         val bed = Bed(offerOpen = false)
         val fake = FakeScenes.desktopAt(FakeScene.VAULTS)
         val api = Forgets(fake, Told(bed.fake))
-        val m = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { 0L }).also { it.onSnapshot(api.snapshot) }
+        val now = longArrayOf(0L)
+        val m = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { now[0] }).also { it.onSnapshot(api.snapshot) }
         val origin = assertNotNull(fake.snapshot.instance, "bed: the session's server is shown").label.origin
         val d: ForgetScreen = if (wide) ForgetWide(FORGET_WIDE_WIDTH, FORGET_WIDE_HEIGHT) { TrustApp(m, null, "log") } else ForgetNarrow(RestoreTestKit.Drawn { TrustApp(m, null, "log") })
         try {
-            block(App(bed, fake, api, m, d, origin))
+            block(App(bed, fake, api, m, d, origin, now))
         } finally {
             d.close()
         }
@@ -251,6 +252,8 @@ class ForgetServerOverEditorTest {
         assertTrue(if (p.lastButton) d.pressLast(forget) else d.press(forget), "${p.name}: Forget this server takes the press")
         val l = d.lines()
         assertTrue(questionUp(before, l), "${p.name}: the forget question is drawn before its confirm is pressed: $l")
+        d.goesThroughTheWords()
+        now[0] += STANDS_MS
         assertTrue(d.pressLast(forget), "${p.name}: the question's confirm takes the press")
         d.lines()
         return Pressed(listOf("Forget this server pressed", "the question drawn", "its confirm pressed"), before)
@@ -358,6 +361,7 @@ class ForgetServerOverEditorTest {
         a.editorThen(p, typing = true)
         val pressed = a.forgetPressed(p)
         assertTrue(a.asked(), "${p.name} (wide $wide): no leave question to answer Leave to; steps: ${pressed.took}; ${a.said()}; drawn ${a.d.lines()}")
+        a.now[0] += STANDS_MS
         assertTrue(a.d.pressLast(discard), "Leave takes the press")
         a.settle()
         val l = a.d.lines()
@@ -475,6 +479,8 @@ class ForgetServerOverEditorTest {
         // Its question's confirm reads as the question's title does: the last such node is the dialog's button, pressed
         // only once the question is counted drawn.
         assertTrue(questionUp(before, up), "the other server's question is drawn before its confirm is pressed: $up")
+        a.d.goesThroughTheWords()
+        a.now[0] += STANDS_MS
         assertTrue(a.d.pressLast(forget), "the other server's question takes its confirm")
         a.settle()
         val l = a.d.lines()
@@ -504,6 +510,9 @@ private const val FORGET_WIDE_HEIGHT = 4000
 /** The address the session's server moved to, one this device already pins. */
 private const val MOVED_TO = "https://vault.moved.example"
 
+/** For so long a question has stood there when its yes is pressed. */
+private const val STANDS_MS = 2_000L
+
 /** The file added to the editor's draft, and its bytes. */
 private const val FILE_NAME = "notes.txt"
 private val FILE_BYTES = byteArrayOf(1, 2, 3)
@@ -511,6 +520,9 @@ private val FILE_BYTES = byteArrayOf(1, 2, 3)
 /** What a case reads and presses on a drawn app: the kit's own window, or the wide one. */
 private interface ForgetScreen {
     fun lines(): List<String>
+
+    /** The keyboard's focus goes through what the dialog over the page says. */
+    fun goesThroughTheWords()
     fun press(text: String): Boolean
     fun pressLast(text: String): Boolean
     fun type(label: String, value: String): Boolean
@@ -520,6 +532,7 @@ private interface ForgetScreen {
 /** The kit's own window, of the desktop's default width (one pane: the attention area stands above the editor). */
 private class ForgetNarrow(private val d: RestoreTestKit.Drawn) : ForgetScreen {
     override fun lines(): List<String> = d.lines()
+    override fun goesThroughTheWords() = d.goesThroughTheWords()
     override fun press(text: String): Boolean = d.press(text)
     override fun pressLast(text: String): Boolean = d.pressLast(text)
     override fun type(label: String, value: String): Boolean = d.type(label, value)
@@ -605,6 +618,11 @@ private class ForgetWide(widthPx: Int, heightPx: Int, content: @Composable () ->
     override fun lines(): List<String> = alone {
         frames()
         texts()
+    }
+
+    override fun goesThroughTheWords() = alone {
+        frames()
+        goThroughTheWords(owners, ::frames)
     }
 
     private fun click(start: SemanticsNode?): Boolean {

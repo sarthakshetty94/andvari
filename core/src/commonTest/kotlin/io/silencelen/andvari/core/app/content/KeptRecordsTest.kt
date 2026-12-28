@@ -193,7 +193,7 @@ class KeptRecordsTest {
         val b = content(r, unlock(r), s, restarted = false)
         b.syncQuietly()
         assertNull(s.moves.bytes)
-        assertEquals(ContentCopy.earlierRecords(1), b.state.notice)
+        assertEquals(ContentCopy.RECORDS_LOST, b.state.notice)
     }
 
     @Test
@@ -216,7 +216,7 @@ class KeptRecordsTest {
         val b = content(r, account, s, restarted = true)
         b.syncQuietly()
         assertNull(s.moves.bytes, "not a record: removed")
-        assertEquals(ContentCopy.earlierRecords(1), b.state.notice)
+        assertEquals(ContentCopy.RECORDS_LOST, b.state.notice)
         assertEquals(ActionResult.Ok, b.moveOrCopyItem(id, r.shared, true), "the forged record never answers \"already copied\"")
         assertEquals(r.shared, b.itemDetail(id)?.vaultId ?: b.itemDetail(b.state.items.single { it.name == "Wifi" }.itemId)!!.vaultId)
     }

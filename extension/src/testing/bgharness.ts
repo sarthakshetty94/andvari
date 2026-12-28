@@ -128,11 +128,12 @@ export function holdNextTrustedRead(world) {
   };
 }
 
-// ---- the clock: a test moves the worker's wall clock forward (Date.now), never back; every test starts at real time ----
+// ---- the clock: a test moves the worker's wall clock (Date.now), as a rule forward; every test file starts at real time ----
 const realNow = Date.now.bind(Date);
 let skewMs = 0;
 Date.now = () => realNow() + skewMs;
-/** Moves the wall clock [ms] forward, as a browser asleep or a person away would (a timer that never fired included). */
+/** Moves the wall clock [ms] forward, as a browser asleep or a person away would (a timer that never fired included). Below 0
+ *  it is set back, as a person can. */
 export function passTime(ms) {
   skewMs += ms;
 }

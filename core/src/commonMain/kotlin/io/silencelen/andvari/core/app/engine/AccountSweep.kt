@@ -237,10 +237,10 @@ internal object AccountSweep {
             val id = v.substringBefore('|').takeIf { TrustGrammar.isUuid(it) } ?: if (passOver(server, addr)) continue else throw Unreadable(k)
             out += Sighting(id, Kind.ADDRESS, server, addr)
         }
-        // The person's own ends not settled: `origin|userId[|why]` per line.
+        // The person's own ends not settled: `origin|userId[|why[|caught:ids]]` per line.
         read(state, SessionKeeper.OWN_ENDS_KEY)?.split('\n')?.filter { it.isNotEmpty() }?.forEach { line ->
             val f = line.split('|')
-            out += Sighting(uuid(f.getOrNull(1)?.takeIf { f.size in 2..3 && f.none(String::isEmpty) }, SessionKeeper.OWN_ENDS_KEY), Kind.OWN_END, f[0])
+            out += Sighting(uuid(f.getOrNull(1)?.takeIf { f.size in 2..4 && f.none(String::isEmpty) }, SessionKeeper.OWN_ENDS_KEY), Kind.OWN_END, f[0])
         }
         // The forgettings begun, read as the engine reads them: none of them while one entry does not read.
         read(state, EngineAppApi.FORGETTING_KEY)?.let { text ->

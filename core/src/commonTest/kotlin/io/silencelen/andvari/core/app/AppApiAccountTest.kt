@@ -1150,7 +1150,7 @@ class AppApiAccountTest {
         assertEquals(listOf(ADA, said.instance.name, said.instance.origin), said.line.values)
         // As the engine: the server is forgotten with the account (its pin goes too).
         assertFalse(app.pins.containsKey(said.instance.origin))
-        app.entry.dismissNotice(first)
+        app.entry.dismissAccountDeletedNotice(first)
         assertNull(app.on<EntryScreen.FirstRun>().accountDeleted)
         assertNull(app.script.publicInstance.accounts[ADA])
     }

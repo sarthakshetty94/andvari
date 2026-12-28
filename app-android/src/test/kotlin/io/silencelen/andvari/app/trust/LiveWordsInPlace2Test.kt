@@ -33,7 +33,7 @@ class LiveWordsInPlace2Test {
 
     @Test
     fun everyChangedLineCarriesThePagesWordsByteForByte() {
-        assertEquals(17, rows.size, "one fixture row per line put in")
+        assertEquals(16, rows.size, "one fixture row per line put in")
         for ((name, words) in rows) {
             val kind = name.substringBefore('.')
             val key = name.substringAfter('.')

@@ -146,6 +146,14 @@ enum class IphoneInputKind(internal val secret: Boolean) {
  * list but the vault's own. While it holds, Swift draws the sync mark, a small spinner, as the first of the bar's
  * trailing items: the place of the list's Sync now press, which the list does not draw while a sync runs, so the bar
  * does not shift. A screen reader hears the mark as [syncingSaid].
+ *
+ * [meets]: the rows to meet, from top to bottom, that stand in the place of a press that is gone ([IphoneMeet]). If that
+ * press was the one in use, by a finger or by a screen reader, Swift treats the row as a line with a focus key
+ * ([IphoneRow.Line]), and shows a notice from its first line.
+ *
+ * [closes]: the press that goes with each notice among [rows] themselves, by the ids of both: its Close, or its action if it
+ * has no Close. For a notice drawn as lines, each line has an entry, but a title above them has none. With a screen reader on
+ * a row that has one, that press counts as the one in use.
  */
 class IphoneRowList internal constructor(
     val screenKey: String,
@@ -168,6 +176,8 @@ class IphoneRowList internal constructor(
      * nothing and says nothing.
      */
     val clipMark: Int,
+    val meets: List<IphoneMeet> = emptyList(),
+    val closes: Map<String, String> = emptyMap(),
     private val clipTake: () -> IphoneClip?,
 ) {
     /** The words a screen reader hears on the sync mark while [syncing]: "Syncing". None otherwise. */
@@ -245,9 +255,10 @@ sealed class IphoneRow(val id: String) {
      * shows them first: the lines of a notice that came up by itself and tells of a loss, of someone who can still open
      * something or tries to, or of something to do in time; those of the open vault's own notice and of every notice
      * about a vault, whatever they say; and the answer drawn above a screen. They are said as politely as a status
-     * line, with the screen reader's own focus left where it is. The key names the notice, never a place on a page, and
-     * a line that says something else has another key and is said. The key outlives a lock, so it holds ids, numbers
-     * and the names of the app's own sentences, and never a word of the vault, a person's name or an address.
+     * line, with the screen reader's own focus left where it is, unless the notice came up in the place of the press in
+     * use ([IphoneRowList.meets]). The key names the notice, never a place on a page, and a line that says something else
+     * has another key and is said. The key outlives a lock, so it holds ids, numbers and the names of the app's own
+     * sentences, and never a word of the vault, a person's name or an address.
      */
     class Line internal constructor(
         id: String,
@@ -824,6 +835,8 @@ class IphoneTap internal constructor(
     internal val makePage: (() -> IphonePrintPage?)? = null,
     /** What a press that opens an address answers, read at each call of [address]; null for every other tap. */
     internal val makeAddress: (() -> String?)? = null,
+    /** What the page showed as this tap's row was drawn, for a press that answers for that alone ([IphoneRun.shown]); null for every other tap. */
+    internal val shown: Any? = null,
 ) {
     /** Where the list that read this tap draws its row ([IphoneForm.list]); null before a list read and for two places. */
     internal var place: List<String>? = null

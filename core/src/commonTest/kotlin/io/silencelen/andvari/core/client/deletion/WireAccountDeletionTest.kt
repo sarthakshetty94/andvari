@@ -127,6 +127,10 @@ class WireAccountDeletionTest {
         { if (it == vaultId) verified else null }, { now }, { wiped++ },
     )
 
+    /** The yes to a page that named the one vault these servers say the account leaves. */
+    private suspend fun WireAccountDeletion.delete(typedEmail: String, password: CharArray, totp: String?): DeletionOutcome =
+        delete(typedEmail, password, totp, DeletionPreview(emptyList(), emptyList(), listOf(vaultId), 1, false))
+
     @Test fun leavesAreSignedAtTheServedHeadAndVerifyThere() = runBlocking<Unit> {
         val server = Server()
         val outcome = deletion(server).delete(" Bob@X.example ", "pw".toCharArray(), null)

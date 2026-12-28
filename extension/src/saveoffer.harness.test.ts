@@ -31,7 +31,7 @@ test("a changed password typed on the site's own page is only offered: nothing i
   assert.equal(server.pushes.length, before, "the capture wrote nothing");
   assert.equal(await shopPassword(w), "shop-old", "the stored password is unchanged");
   // Dismiss: still nothing.
-  await w.page({ type: "resolvePendingSave", action: "dismiss" }, 4, SHOP);
+  assert.equal((await w.page({ type: "resolvePendingSave", action: "dismiss", offerSeq: cap.pending?.offerSeq }, 4, SHOP)).ok, true);
   assert.equal(server.pushes.length, before);
   // Captured again and saved: one write, the person's.
   await w.page({ type: "capturedCredential", username: "alice", password: "shop-new" }, 4, SHOP);

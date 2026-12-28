@@ -33,16 +33,28 @@ interface BackupSource {
 }
 
 /**
+ * A backup as the app was given it. The app hands it back with its answer whether the backup was saved
+ * ([io.silencelen.andvari.core.app.content.VaultContent.backupSaved]), so that an answer that comes late counts for its own
+ * backup and no other. Two of them are compared by identity, never by what they hold.
+ */
+interface MadeBackup
+
+/**
  * A file a streaming backup writer writes once, in order, and then reads back ([source], asked after the last
  * [write]). It holds ciphertext only. [delete] removes it whatever state it is in, never throws, and may be called again.
+ * Where the file is to stay under another name, [source] puts it on the disk first, and throws [BackupNotOnDiskException] if
+ * the disk doesn't take it.
  */
-interface BackupScratch {
+interface BackupScratch : MadeBackup {
     fun write(bytes: ByteArray)
 
     fun source(): BackupSource
 
     fun delete()
 }
+
+/** The disk didn't take a backup's file ([BackupScratch.source]): the backup isn't saved, as after any write that failed. */
+class BackupNotOnDiskException(cause: Throwable) : Exception("the disk didn't take the backup's file", cause)
 
 /**
  * Where a streaming backup writer puts its files: the platform's, so core does no file work of its own. Each file is

@@ -53,7 +53,7 @@ class OtherServerAndNewKeyTest {
         val window = body(links, "internal fun OtherInstanceWindow(")
         // The current app's window for another server: a dialog, its line, the server it goes to with its address, the
         // sign-out line, then the way out laid out before the switch (so the focus reaches it first) and Escape's.
-        assertTrue(window.contains("AlertDialog(") && window.contains("onDismissRequest = cancel"), window)
+        assertTrue(window.contains("QuestionDialog(") && window.contains("onDismissRequest = cancel"), window)
         for (part in listOf("Say(opened.line)", "InstanceName(opened.inviteInstance)", "Say(opened.signOutLine", "SaidHere(model, s)")) assertTrue(window.contains(part), part)
         assertTrue(window.indexOf("Say(opened.line)") < window.indexOf("Say(opened.signOutLine"))
         // The way out first, in the one row of buttons (SignOutOverUnsentTest pins the row's order), and Escape's.

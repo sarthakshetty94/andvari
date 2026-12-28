@@ -7,6 +7,7 @@ import { initSodium } from "../crypto/sodium";
 import { BOB, family, freshDb } from "../vault/fakesyncserver.testkit";
 import * as copy from "./copy";
 import { buttonNamed, buttonsNamed, click, closePage } from "./dom.testkit";
+import { choose, picker } from "./vaultpicker.testkit";
 import { byText, drawVault } from "./vaultscreen.testkit";
 
 beforeAll(async () => {
@@ -75,6 +76,7 @@ describe("move or copy of a personal login that holds a passkey", () => {
       // The control's own press (an item's field may have a Copy button of its own).
       const controlPress = (): HTMLButtonElement[] => [...screen.page.querySelectorAll<HTMLButtonElement>("button.primary")].filter((b) => b.textContent === press);
       expect(controlPress()).toHaveLength(1);
+      await choose(screen, picker(screen, press === "Move" ? "a move" : "a copy"), old);
       const before = server.writes.length;
       await click(controlPress()[0]!);
       await screen.bell();

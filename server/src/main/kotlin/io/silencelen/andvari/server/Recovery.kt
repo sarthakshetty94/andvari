@@ -212,7 +212,7 @@ fun Route.recoveryRoutes(s: Services) {
         val req = decodeOf<AccountRecoveryPut>(proofBody().body)
         checkSealedState(req.accountState.sealedState)
         val principal = p
-        val resp: AccountStateResponse = s.db.tx { c ->
+        val resp: AccountStateResponse = sessionTx { c ->
             val (old, role, email) = c.queryOne("SELECT recovery,role,email FROM users WHERE userId=?", principal.userId) {
                 Triple(it.getString(1), it.getString(2), it.getString(3))
             }!!
@@ -253,7 +253,7 @@ fun Route.recoveryRoutes(s: Services) {
     api(WireRoute.ESCROW_SELF, s, Bucket.devicePerMinute("escrow_self", 10)) {
         val req = body<EscrowSelfPut>()
         val principal = p
-        s.db.tx { c ->
+        sessionTx { c ->
             val (posture, email) = c.queryOne("SELECT recovery,email FROM users WHERE userId=?", principal.userId) { it.getString(1) to it.getString(2) }!!
             if (posture != RecoveryPosture.OPERATOR) badRequest(WireErrors.ESCROW_NOT_ALLOWED)
             val upload = EscrowUpload(req.sealed, req.fingerprint)
@@ -397,7 +397,7 @@ fun Route.recoveryRoutes(s: Services) {
         val (kit, recoveryVerifier) = requireSigningKit(req.memberRecovery)
         val principal = p
         val pieceId = ServerCrypto.newToken()
-        s.db.tx { c ->
+        sessionTx { c ->
             c.exec(
                 """INSERT INTO member_recovery(userId,recoveryWrappedUvk,recoveryVerifier,pieceId,setupDeviceId,updatedAt) VALUES(?,?,?,?,?,?)
                    ON CONFLICT(userId) DO UPDATE SET recoveryWrappedUvk=excluded.recoveryWrappedUvk, recoveryVerifier=excluded.recoveryVerifier,
@@ -422,7 +422,7 @@ fun Route.recoveryRoutes(s: Services) {
     api(WireRoute.RECOVERY_SELF_CONFIRM, s, Bucket.devicePerMinute("recovery_confirm", 5)) {
         val req = runCatching { body<RecoverySelfConfirmRequest>() }.getOrElse { RecoverySelfConfirmRequest(null) }
         val principal = p
-        val r = s.db.tx { c ->
+        val r = sessionTx tx@{ c ->
             val row = c.queryOne("SELECT recoveryVerifier,pieceId,setupDeviceId FROM member_recovery WHERE userId=?", principal.userId) {
                 Triple(it.getString(1), it.getString(2), it.getString(3))
             }

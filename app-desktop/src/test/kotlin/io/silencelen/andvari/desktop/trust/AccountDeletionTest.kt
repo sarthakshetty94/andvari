@@ -83,9 +83,10 @@ class AccountDeletionTest {
         assertFalse(assertNotNull(m.saidOn(api.snapshot)).text.isPlaceholder, "the design's own sentence")
         api.script.deletionFarFutureHead = false
 
-        val ends = DeletionResult.entries.filter { it != DeletionResult.DONE }.associateWith { deletionLine(it) }
-        assertTrue(ends.values.all { it != null }, "every end but done says something")
+        val ends = DeletionResult.entries.filter { it != DeletionResult.DONE && it != DeletionResult.UNDER_WAY }.associateWith { deletionLine(it) }
+        assertTrue(ends.values.all { it != null }, "every end but done and a second press says something")
         assertNull(deletionLine(DeletionResult.DONE))
+        assertNull(deletionLine(DeletionResult.UNDER_WAY), "a second press says nothing: the page already shows the first one's deletion under way")
         // Whatever the words are, in any case: no end but done says the account was deleted. "Nothing was deleted",
         // "nothing has been deleted", "may have been deleted" and "whether ... was deleted" do not say that.
         val claim = Regex("""\b(?:was|is|has been|have been) deleted\b""")
@@ -185,11 +186,11 @@ class AccountDeletionTest {
         assertTrue(home.cacheDir.listFiles().orEmpty().isEmpty(), "and its journal")
         assertFalse(File(root, "v2/content/kept-abc").exists(), "and what a lock cut short")
         assertFalse(home.keepsAtRest(), "the switch is off: nothing is kept for an account that is gone")
-        m.act { entry.dismissNotice(assertIs<EntryScreen.FirstRun>(snapshot.entry)) }
+        m.act { entry.dismissAccountDeletedNotice(assertIs<EntryScreen.FirstRun>(snapshot.entry)) }
         assertNull(m.accountDeletedNotice())
         val first = File("src/main/kotlin/io/silencelen/andvari/desktop/trust/EntryScreens.kt").readText().substringAfter("internal fun FirstRunScreen(").substringBefore("\n}\n")
         assertTrue(first.contains("screen.accountDeleted?.let"), "core's notice, in place of the desktop's own flag")
-        assertTrue(first.contains("Say(UiText.of(deleted.line))"))
+        assertTrue(first.contains("OnlyTelling(model, UiText.of(deleted.line))"))
     }
 
     @Test

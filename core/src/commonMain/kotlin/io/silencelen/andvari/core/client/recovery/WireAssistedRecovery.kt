@@ -1022,7 +1022,7 @@ class WireAssistedRecovery(
             // taken the commit: the new password then signs in, and the next sign-in decides, as for an unknown answer. What
             // the answer came to is published once for the first screen (LateRecoveryOutcome), and nothing else of it is used.
             if (!still()) {
-                late.publish(LateRecoveryOutcome(k.origin, k.email, LateRecoveryOutcome.Via.OPERATOR, LateRecoveryOutcome.resultOf(r)))
+                late.publish(LateRecoveryOutcome(k.origin, k.email, LateRecoveryOutcome.Via.OPERATOR, LateRecoveryOutcome.resultOf(r), userId))
                 return AssistedStep.Stopped(STALE)
             }
             val resp = when (r) {

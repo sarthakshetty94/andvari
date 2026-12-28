@@ -35,7 +35,8 @@ import { webAskGateOf } from "../vault/askgate";
 import type { AskAnswer, VaultItem, VaultStore } from "../vault/store";
 import { AskDialog } from "./AskAgain";
 import { ASK_TITLE_EXPORT, EXPORT_ASK_UNCHECKED, BACKUP_FILES_NOT_ATTACHED, BACKUP_NOT_MADE_CHANGED, BACKUP_UNOPENED, BACKUP_UNOPENED_ONE, fill, VAULT_OPTION_SHARED } from "./copy";
-import { vaultLabel } from "./vaultlabel";
+import { LABEL_MAX_CHARS } from "./itemtext";
+import { vaultOptionLabels } from "./vaultlabel";
 import { ownerLine, ownerOf } from "./vaultowner";
 import { Field } from "./Field";
 import { answerLimitText } from "./errors";
@@ -177,7 +178,7 @@ export function ExportPanel({ mode, account, store, policy, onClose, onLock }: P
   const vaultsKey = JSON.stringify(vaultsNow);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const allVaults = useMemo(() => vaultsNow, [vaultsKey]);
-  const vaultById = useMemo(() => new Map(allVaults.map((v) => [v.vaultId, v] as const)), [allVaults]);
+  const names = useMemo(() => vaultOptionLabels(allVaults, LABEL_MAX_CHARS), [allVaults]);
   // The panel lists the items closed; the file is written from items opened through the store's opening point at the
   // moment it is written (wholeItems below), and nothing opened is kept while the panel stays open.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -559,7 +560,7 @@ export function ExportPanel({ mode, account, store, policy, onClose, onLock }: P
               <div className="attach-row" key={v.vaultId}>
                 {v.type === "personal" ? (
                   <span className="attach-name two-line export-vault">
-                    <span className="attach-title">{vaultLabel(vaultById.get(v.vaultId) ?? v, allVaults)}</span>
+                    <span className="attach-title">{names.get(v.vaultId)}</span>
                     <span className="attach-sub muted">{ownerLine(ownerOf(store, v))}</span>
                   </span>
                 ) : (
@@ -569,7 +570,7 @@ export function ExportPanel({ mode, account, store, policy, onClose, onLock }: P
                         a look-alike could otherwise leave the real vault out of the backup unseen. Its owner goes on the
                         line under it, never cut short (the verified log and this browser's contacts only). */}
                     <span className="attach-name two-line export-vault">
-                      <span className="attach-title"><span className="muted">{VAULT_OPTION_SHARED}</span> {vaultLabel(vaultById.get(v.vaultId) ?? v, allVaults)}</span>
+                      <span className="attach-title"><span className="muted">{VAULT_OPTION_SHARED}</span> {names.get(v.vaultId)}</span>
                       <span className="attach-sub muted">{ownerLine(ownerOf(store, v))}</span>
                     </span>
                   </label>

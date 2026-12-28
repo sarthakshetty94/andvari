@@ -14,9 +14,11 @@ import UniformTypeIdentifiers
 /// focus is brought to the top of the shown part; a focused field that the list empties gives the focus up. A status
 /// line of the list (one with an announce key) is said by a screen reader once per appearance, politely. When a line
 /// VoiceOver has to meet (one with a focus key) comes up on the page on show, VoiceOver is sent to it, whatever other
-/// such line already stands there. A notice that came up by itself (its lines have a once key) is said once while the
-/// app runs, on whichever page shows it first (`RowToldOnce`). A list drawn in a sheet (`RowSheetHost`) cannot be
-/// swiped away: a swipe down runs the sheet's own way out instead.
+/// such line already stands there. The same goes for a row that comes up in the place of the press in use
+/// (`IphoneRowList.meets`), and for a notice the page is then shown from the notice's top, with VoiceOver on or off. A
+/// notice that came up by itself (its lines have a once key) is said once while the app runs, on whichever page shows it
+/// first (`RowToldOnce`). A list drawn in a sheet (`RowSheetHost`) cannot be swiped away: a swipe down runs the sheet's own
+/// way out instead.
 ///
 /// Where `frozen` is set, the list is a sheet's base, drawn under the sheet as it is and inert to every input
 /// (`RowInert`): its rows and its bar take no touch, pointer or keyboard focus and are hidden from a screen reader, it
@@ -27,8 +29,8 @@ struct RowListView: View {
     var frozen = false
     @StateObject private var desk = RowDesk()
     @FocusState private var focused: String?
-    /// VoiceOver's focus on the list's presses and on a line it has to meet: set only where a page comes back to the
-    /// press that left it, and where such a line comes up.
+    /// VoiceOver's focus on the list's presses and on the lines that take it (`RowSpokenFocus`): set only where a page comes
+    /// back to the press that left it, and where a line that VoiceOver has to meet comes up.
     @AccessibilityFocusState private var spoken: String?
     @Environment(\.openURL) private var openURL
 
@@ -95,6 +97,15 @@ struct RowListView: View {
                     .onChange(of: focused) { _, now in
                         if let now, RowListView.isSearch(now, in: list.rows) {
                             scroller.scrollTo(now, anchor: .top)
+                        }
+                    }
+                    // A notice came up in the place of the press in use, such as the Close of the notice before it. At a
+                    // large text size, that Close can stand far below where the notice begins, and the page keeps its offset.
+                    // So the page goes up to the notice's top, or stays where it is if that is in view already.
+                    .onChange(of: RowListView.heard(list, shape).stand) { before, now in
+                        if frozen { return }
+                        if let line = desk.voiceOver.comesUp(from: before, to: now), let top = shape.meetTops[line.id] {
+                            scroller.scrollTo(top)
                         }
                     }
                 }
@@ -279,11 +290,14 @@ struct RowListView: View {
                     spoken = id
                 }
             }
+            // If both pages draw an element under the same id, VoiceOver can stay on it. Then `spoken` doesn't change, so the
+            // app takes the value that it has here.
+            desk.voiceOver.heard(spoken, on: list.pageMark, drawn: Set(shape.presses.keys), closes: shape.closes)
         }
         // VoiceOver moves to another element of the page: a press it left there did not lead away from the page.
         .onChange(of: spoken) { _, now in
             if frozen { return }
-            desk.voiceOver.heard(now, on: list.pageMark)
+            desk.voiceOver.heard(now, on: list.pageMark, drawn: Set(shape.presses.keys), closes: shape.closes)
         }
         .onChange(of: shape.signature) { _, _ in
             if frozen { return }
@@ -390,7 +404,9 @@ struct RowListView: View {
         RowHeard(
             stand: RowVoiceOverTarget.Stand(page: page(list), lines: shape.meets),
             meetWords: shape.meetWords,
-            statuses: shape.statuses
+            statuses: shape.statuses,
+            onceLines: shape.onceLines,
+            meetRows: shape.meetRows
         )
     }
 
@@ -506,9 +522,9 @@ struct RowView: View {
         case let r as IphoneRow.Title:
             RowTitleView(row: r)
         case let r as IphoneRow.Line:
-            RowLineView(row: r, spoken: ctx.spoken)
+            RowLineView(row: r, spoken: ctx.spoken).taking(ctx.shape.takesVoiceOver(RowNames.id(r)))
         case let r as IphoneRow.Naming:
-            RowNamingView(row: r)
+            RowNamingView(row: r).focused(by: ctx.spoken)
         case let r as IphoneRow.Moment:
             RowMomentView(row: r)
         case let r as IphoneRow.Notice:

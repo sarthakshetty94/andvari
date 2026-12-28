@@ -105,6 +105,7 @@ class IphoneOutcomeSaysNothingTest {
             VaultActionResult.NEEDS_UNCOMPARED_WARNING,
             DeletionResult.BLOCKED,
             DeletionResult.OUTCOME_UNKNOWN,
+            DeletionResult.UNDER_WAY,
         )
         assertEquals(expected, IphoneOutcomeWords.saysNothing)
     }

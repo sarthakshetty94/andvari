@@ -55,8 +55,9 @@ fun TrustApp(model: TrustModel?, cryptoUnavailable: String?, diagnosticLogPath: 
     @Suppress("UNUSED_EXPRESSION") said // read so a new answer recomposes the screen that shows it
     // Work the vault's screens launch that a lock overtakes is said as the lock (rememberWorkScope).
     val overtook = remember(model) { { model.lockOvertook() } }
+    val clock = remember(model) { model::clockMs }
     // What the shared code throws in a screen's work, click or drawing is said in place.
-    CompositionLocalProvider(LocalLockOvertook provides overtook, LocalFault provides model.fault) { Surface(Modifier.fillMaxSize()) {
+    CompositionLocalProvider(LocalLockOvertook provides overtook, LocalFault provides model.fault, LocalPressClock provides clock) { Surface(Modifier.fillMaxSize().pointerComesIn()) {
         val old = s.oldData
         // Data an earlier version left that could not be removed blocks
         // nothing. This version never opens it; core tries again at every start; the person is told once, here.
@@ -265,29 +266,29 @@ private fun NoKeyStoreQuestion(model: TrustModel) {
 private fun KeepOffQuestion(model: TrustModel, s: AppSnapshot) {
     val ask = model.keepOffAsked.collectAsState().value ?: return
     val content by model.content.collectAsState()
-    androidx.compose.material3.AlertDialog(
+    val parts = keepOffParts(ask, content != null)
+    val words = parts.filterIsInstance<KeepOffPart.Said>().map { it.line.english }
+    QuestionDialog(
+        words = words,
         onDismissRequest = { model.keepOffStay() },
         text = {
-            Column {
-                for (part in keepOffParts(ask, content != null)) when (part) {
-                    is KeepOffPart.Said -> Say(
-                        part.line,
-                        // 8 dp above each later paragraph, the spacing between paragraphs.
-                        if (part.first) Modifier else Modifier.padding(top = 8.dp),
-                        color = if (part.warns) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified,
-                    )
-                    KeepOffPart.Backup -> Second(UiText.ph(Placeholder.EXPORT_BACKUP), enabled = !s.busy) { model.keepOffBackup() }
-                }
+            for (part in parts) when (part) {
+                is KeepOffPart.Said -> Say(part.line, color = MaterialTheme.colorScheme.error)
+                KeepOffPart.Backup -> Second(UiText.ph(Placeholder.EXPORT_BACKUP), enabled = !s.busy) { model.keepOffBackup() }
             }
         },
-        confirmButton = { ConfirmationButtons(UiText.of(CopyKey.CANCEL), { model.keepOffStay() }, null, s, UiText.of(CopyKey.KEEP_OPERATOR_TURN_OFF)) { model.keepOffConfirmed() } },
+        confirmButton = {
+            Held(words) {
+                ConfirmationButtons(UiText.of(CopyKey.CANCEL), { model.keepOffStay() }, null, s, UiText.of(CopyKey.KEEP_OPERATOR_TURN_OFF)) { model.keepOffConfirmed() }
+            }
+        },
     )
 }
 
 /** One part of [KeepOffQuestion], in the order it is drawn. */
 internal sealed interface KeepOffPart {
-    /** A paragraph; [warns] draws it in the error tone (the first paragraph, and the unread work's line wherever it stands). */
-    data class Said(val line: io.silencelen.andvari.core.app.CopyLine, val first: Boolean, val warns: Boolean = first) : KeepOffPart
+    /** A paragraph. */
+    data class Said(val line: io.silencelen.andvari.core.app.CopyLine) : KeepOffPart
     data object Backup : KeepOffPart
 }
 
@@ -296,10 +297,10 @@ internal sealed interface KeepOffPart {
  * one, the way to the backup, then what goes with the copy.
  */
 internal fun keepOffParts(ask: io.silencelen.andvari.core.app.KeepOffCheck, contentOpen: Boolean): List<KeepOffPart> = buildList {
-    add(KeepOffPart.Said(ask.line, first = true))
-    ask.workLine?.let { add(KeepOffPart.Said(it, first = false, warns = true)) }
+    add(KeepOffPart.Said(ask.line))
+    ask.workLine?.let { add(KeepOffPart.Said(it)) }
     if (ask.backupOffered && contentOpen) add(KeepOffPart.Backup)
-    ask.countLine?.let { add(KeepOffPart.Said(it, first = false)) }
+    ask.countLine?.let { add(KeepOffPart.Said(it)) }
 }
 
 /**

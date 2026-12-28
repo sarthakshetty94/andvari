@@ -24,12 +24,14 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * The first screen of a phone whose account a handover made its server's operator (the
- * phone stops using it, and the person removes it), on a phone that keeps no copy because the server's rules allow none
- * on devices: the card says that this phone kept none, then what it counted was lost when
- * it stopped (many, one, or that it could not count; nothing more where it counted none), and the question before the
- * removal says that it kept no copy. A phone that keeps its copy shows the lines it showed before. Run against the engine
- * and against the stand-in engine the screens' tests run on; the cases read only what the app interface hands a screen.
+ * The first screen of a phone whose account a handover made its server's operator: the phone stops using it, and the person
+ * removes it. Where the server's rules allow no copy on devices, the card says that this phone kept none, except any vaults
+ * under Recently removed. Then it says what was lost when the phone stopped: many changes, one, or that it could not count,
+ * and nothing more where it counted none. The question before the removal doesn't say that no copy was kept, because the
+ * phone can't tell whether such vaults are there. Only a card that counts none of them says so, with no exception
+ * ([moreThanOneChangeCountedIsSaidWithItsNumber]). Where the phone keeps its copy, the card says that, and the question
+ * leaves those vaults out of what has synced. Run against the engine and against the stand-in engine the screens' tests run
+ * on; the cases read only what the app interface hands a screen.
  */
 abstract class HeldOperatorNoCopyContract {
     /** A phone's app signed in and open, with the hooks a case needs that no screen has. */
@@ -60,7 +62,7 @@ abstract class HeldOperatorNoCopyContract {
         handover()
         val held = held()
         assertTrue(held.keptNoCopy, "this phone kept no copy")
-        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_NO_COPY, held.removeLine.key)
+        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_NO_COPY_KEPT, held.removeLine.key)
         return held
     }
 
@@ -80,14 +82,14 @@ abstract class HeldOperatorNoCopyContract {
         assertEquals(CopyKey.OPERATOR_HELD_REMOVE_LOSES, kept.removeLine.key)
     }
 
-    /** None counted: only that it kept none. */
+    /** None counted: only that it kept none, except any vaults under Recently removed. */
     @Test fun aPhoneThatKeptNoCopyAndCountedNoneSaysOnlyThatItKeptNone() = runBlocking<Unit> {
         val b = opened(copyAllowed = false)
         b.handover()
         val held = b.held()
         assertEquals(0, held.unsentChanges)
-        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY, held.line.key)
-        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_NO_COPY, held.removeLine.key)
+        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_KEPT, held.line.key)
+        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_NO_COPY_KEPT, held.removeLine.key)
     }
 
     /** The stop came while the phone was locked: it could not count. */
@@ -98,18 +100,21 @@ abstract class HeldOperatorNoCopyContract {
         val held = b.held()
         assertTrue(held.keptNoCopy)
         assertNull(held.unsentChanges, "not counted while locked")
-        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN, held.line.key)
-        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_NO_COPY, held.removeLine.key)
+        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN_KEPT, held.line.key)
+        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_NO_COPY_KEPT, held.removeLine.key)
     }
 
-    /** The twin: a phone that keeps its copy shows the lines it showed before, open and locked. */
-    @Test fun aPhoneThatKeepsItsCopyShowsTheCardAndQuestionAsBefore() = runBlocking<Unit> {
+    /**
+     * The twin: a phone that keeps its copy says that it stays here, open and locked. The question says that every change has
+     * synced, except any in vaults under Recently removed; where the phone was locked, that it can't tell.
+     */
+    @Test fun aPhoneThatKeepsItsCopySaysSoAndLeavesKeptVaultsOutOfWhatHasSynced() = runBlocking<Unit> {
         val b = opened(copyAllowed = true)
         b.handover()
         val held = b.held()
         assertFalse(held.keptNoCopy, "the copy stays here")
         assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE, held.line.key)
-        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_LOSES, held.removeLine.key)
+        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_ALL_SENT_KEPT, held.removeLine.key)
 
         val locked = opened(copyAllowed = true)
         locked.app.lock()
@@ -117,7 +122,7 @@ abstract class HeldOperatorNoCopyContract {
         val heldLocked = locked.held()
         assertFalse(heldLocked.keptNoCopy)
         assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE, heldLocked.line.key)
-        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_UNKNOWN, heldLocked.removeLine.key)
+        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_UNKNOWN_KEPT, heldLocked.removeLine.key)
     }
 }
 
@@ -172,7 +177,7 @@ class HeldOperatorNoCopyOnEngineTest : HeldOperatorNoCopyContract() {
     @Test fun aStopWhileThePushIsInFlightCannotCount() = runBlocking<Unit> {
         val held = opened(copyAllowed = false).oneChangeThenTheStop()
         assertNull(held.unsentChanges, "a push in flight may have been taken")
-        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN, held.line.key)
+        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN_KEPT, held.line.key)
     }
 }
 
@@ -183,6 +188,8 @@ class HeldOperatorNoCopyOnFakeTest : HeldOperatorNoCopyContract() {
         val s = assertNotNull(f.session)
         s.server.offlineCacheAllowed = copyAllowed
         f.publish()
+        // As a phone's engine: the card does not open a copy to count the vaults kept under Recently removed, so it cannot tell.
+        f.script.heldCopiesAtForget(null)
         return object : Bed() {
             override val app: AppApi get() = f
 
@@ -200,7 +207,7 @@ class HeldOperatorNoCopyOnFakeTest : HeldOperatorNoCopyContract() {
     @Test fun aPhoneThatKeptNoCopySaysSoAndThatTheOneChangeItCountedWasLost() = runBlocking<Unit> {
         val held = opened(copyAllowed = false).oneChangeThenTheStop()
         assertEquals(1, held.unsentChanges, "the count kept when the stop came while the vault was open")
-        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_ONE, held.line.key)
+        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_ONE_KEPT, held.line.key)
     }
 
     /** More than one counted at the handover: their number. */
@@ -211,8 +218,8 @@ class HeldOperatorNoCopyOnFakeTest : HeldOperatorNoCopyContract() {
         b.handover()
         val held = assertNotNull(assertIs<EntryScreen.FirstRun>(b.app.snapshot.entry).heldAsOperator)
         assertEquals(2, held.unsentChanges)
-        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_MANY, held.line.key)
+        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_MANY_KEPT, held.line.key)
         assertEquals("2", held.line.values.last(), "the number")
-        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_NO_COPY, held.removeLine.key)
+        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_NO_COPY_KEPT, held.removeLine.key)
     }
 }

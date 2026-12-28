@@ -4,6 +4,8 @@ import { sha256Sync } from "../crypto/provider";
 import { decodeName, fromB64Canonical, fromB64Exact, isHex64, isUuid } from "../crypto/trust/grammar";
 import { type ContactRecord, kemKeyInGrammar, PQ_SIG_NONE, removeContact } from "./accountdoc";
 import type { AccountStateStore } from "./accountdocstore";
+import { CONTACT_NAME_MISLEADING } from "../ui/copy";
+import { readsAsSelf, shownName } from "../ui/itemtext";
 
 /**
  * When a contact counts on this browser (design §6.9, §8.5). A contact record syncs to every device in the
@@ -164,7 +166,10 @@ export class ContactCurrency {
   }
 }
 
-/** One contact as this browser sees it. `labelText` is the decoded name, to render as plain text only. */
+/**
+ * One contact as this browser sees it. `labelText` is the decoded name's shown line, to render as plain text only, or
+ * andvari's words in its place where that line would read as the person who is signed in, or draws nothing.
+ */
 export interface ContactEntry {
   readonly record: ContactRecord;
   readonly current: Currency | null;
@@ -187,7 +192,24 @@ export class ContactBook {
     private readonly account: Pick<AccountStateStore, "local" | "update">,
     readonly currency: ContactCurrency,
     private readonly clock: () => number = Date.now,
+    /** The signed-in account's own address: no contact is shown by it. */
+    private readonly address: string = "",
   ) {}
+
+  /** Each record's label with the text shown for it, so that a screen of many vaults works each name out once. */
+  private readonly texts = new Map<string, string>();
+  /** The name [r]'s person goes by, as every screen takes it. They chose it: where it reads as the person who is signed in
+   *  (itemtext.ts readsAsSelf), or draws nothing, andvari's words stand in its place. */
+  private labelText(r: ContactRecord): string {
+    let text = this.texts.get(r.label);
+    if (text === undefined) {
+      const name = decodeName(r.label) ?? "";
+      const line = shownName(name);
+      text = line === "" || readsAsSelf(line, this.address) ? CONTACT_NAME_MISLEADING : line;
+      this.texts.set(r.label, text);
+    }
+    return text;
+  }
 
   private records(): ContactRecord[] {
     return [...this.account.local().contacts.values()].sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
@@ -210,7 +232,7 @@ export class ContactBook {
 
   private entry(r: ContactRecord): ContactEntry {
     const { use, how } = this.useOf(r);
-    return { record: r, current: how, labelText: decodeName(r.label) ?? "", use };
+    return { record: r, current: how, labelText: this.labelText(r), use };
   }
 
   list(): ContactEntry[] {
@@ -244,7 +266,7 @@ export class ContactBook {
     if (this.oneTapListDue()) return [];
     return this.records()
       .filter((r) => this.useOf(r).use === "not_current")
-      .map((r) => ({ record: r, labelText: decodeName(r.label) ?? "" }));
+      .map((r) => ({ record: r, labelText: this.labelText(r) }));
   }
 
   /**

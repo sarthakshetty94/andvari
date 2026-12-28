@@ -140,11 +140,12 @@ withRig("control: a card's Update lands and its answer is lost, another device c
   const cardId = crypto.randomUUID();
   rig.write(cardId, { type: "card", name: "Visa", card } as CardDoc);
   await rig.sync();
-  await rig.w.page({ type: "captureCard", fields: { ...card, expYear: "2033" } }, TAB, SITE);
-  const first = await withAnswersLost(rig, () => rig.w.page({ type: "resolvePendingCardSave", action: "save" }, TAB, SITE), cardId);
+  const asked = await rig.w.page({ type: "captureCard", fields: { ...card, expYear: "2033" } }, TAB, SITE);
+  const save = { type: "resolvePendingCardSave", action: "save", seq: asked?.pending?.seq };
+  const first = await withAnswersLost(rig, () => rig.w.page(save, TAB, SITE), cardId);
   assert.equal(first?.ok, false, why(rig, first));
   rig.write(cardId, { type: "card", name: "Visa", card: { ...card, expMonth: "08", expYear: "2035" } } as CardDoc, Date.now());
-  const answer = await rig.w.page({ type: "resolvePendingCardSave", action: "save" }, TAB, SITE);
+  const answer = await rig.w.page(save, TAB, SITE);
   await settle(80);
   assert.deepEqual([answer?.ok, cardText(rig, rig.rowOf(cardId))], [true, "12/2033"], why(rig, answer));
   await rig.sync(2);
@@ -379,8 +380,8 @@ withRig("a card's question stands, another device changes the card, and the same
   rig.write(cardId, { type: "card", name: "Visa", card: { ...card, expMonth: "08", expYear: "2035" } } as CardDoc, Date.now());
   await rig.sync();
   await new Promise((r) => setTimeout(r, 1_600)); // the worker takes the same number twice in one moment for one capture
-  await rig.w.page(caught, TAB, SITE);
-  const answer = await rig.w.page({ type: "resolvePendingCardSave", action: "save" }, TAB, SITE);
+  const asked = await rig.w.page(caught, TAB, SITE);
+  const answer = await rig.w.page({ type: "resolvePendingCardSave", action: "save", seq: asked?.pending?.seq }, TAB, SITE);
   await settle(80);
   await rig.sync(2);
   assert.deepEqual([cardText(rig, rig.rowOf(cardId)), ...rig.others().filter((r) => r.itemId !== cardId).map((r) => cardText(rig, r))], ["12/2033", "08/2035"], why(rig, answer));

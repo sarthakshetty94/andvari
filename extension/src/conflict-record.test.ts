@@ -399,11 +399,12 @@ withRig("a card's update loses its answer, and it is pressed again: andvari can'
   rig.loseAnswer = (ms) => !lost && ms.some((m) => m.itemId === cardId) && (lost = true);
   const caught = await rig.w.page({ type: "captureCard", fields: { ...card, expYear: "2033" } }, 5, SITE);
   assert.equal(caught?.ok, true, JSON.stringify(caught));
-  const first = await rig.w.page({ type: "resolvePendingCardSave", action: "save" }, 5, SITE);
+  const save = { type: "resolvePendingCardSave", action: "save", seq: caught.pending.seq };
+  const first = await rig.w.page(save, 5, SITE);
   assert.ok(rig.trail.includes("answer-lost"), `the update landed and its answer never came: ${JSON.stringify(first)}; ${rig.trail.join(" ")}`);
   assert.deepEqual([first?.ok, first?.code], [false, "cannot_tell"], JSON.stringify(first));
   assert.equal(errorTexts.saveErrorCopy(first.code, first.reason), text("SAVE_CANNOT_TELL_UPDATE"));
-  const again = await rig.w.page({ type: "resolvePendingCardSave", action: "save" }, 5, SITE);
+  const again = await rig.w.page(save, 5, SITE);
   assert.equal(again?.ok, true, JSON.stringify(again));
   const puts = rig.sent.filter((m) => m.itemId === cardId);
   assert.equal(puts.length, 2);

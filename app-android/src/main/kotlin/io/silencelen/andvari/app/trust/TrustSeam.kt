@@ -22,6 +22,7 @@ import io.silencelen.andvari.core.client.JsonDeviceState
 import io.silencelen.andvari.core.client.net.Dialer
 import io.silencelen.andvari.core.client.pin.BakedInstance
 import io.silencelen.andvari.core.client.pin.PinStore
+import io.silencelen.andvari.core.client.renameOnDisk
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -224,11 +225,14 @@ internal class PlainStateFile(file: File) : DeviceStateFile {
         val out = atomic.startWrite()
         try {
             out.write(text.toByteArray(Charsets.UTF_8))
+            // finishWrite goes on even if its own sync fails, so the app syncs the file itself first.
+            out.fd.sync()
             atomic.finishWrite(out)
         } catch (e: Throwable) {
             atomic.failWrite(out)
             throw e
         }
+        renameOnDisk(atomic.baseFile)
     }
 }
 
@@ -269,11 +273,14 @@ internal class AtomicBytes(private val file: File) : BytesFile {
         val out = atomic.startWrite()
         try {
             out.write(bytes)
+            // finishWrite goes on even if its own sync fails, so the app syncs the file itself first.
+            out.fd.sync()
             atomic.finishWrite(out)
         } catch (e: Throwable) {
             atomic.failWrite(out)
             throw e
         }
+        renameOnDisk(atomic.baseFile)
     }
 
     override fun delete() = atomic.delete()

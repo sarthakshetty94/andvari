@@ -250,7 +250,7 @@ class LaterSetDrawnTest {
         // Where another account keeps the server known, the line says so, as the shared code hands it.
         val kept = rebuilt(notice, "serverForgotten" to false)
         assertEquals(CopyKey.ACCOUNT_DELETED_SERVER_KEPT, kept.line.key)
-        assertTrue(body("EntryScreens.kt", "internal fun FirstRunScreen(").contains("Say(UiText.of(deleted.line))"))
+        assertTrue(body("EntryScreens.kt", "internal fun FirstRunScreen(").contains("OnlyTelling(model, UiText.of(deleted.line))"))
     }
 
     // ---- a device link ----

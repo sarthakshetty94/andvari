@@ -54,7 +54,8 @@ class ContentKeeping(
      * The passkeys the iPhone's AutoFill extension made and sealed for the app ([io.silencelen.andvari.core.app.PasskeyQueue]);
      * [SaveQueueStore.None] on a host with no such extension. The content adds each one of this account to the personal
      * vault where it reads [queue] ([ContentPasskeys]) and removes an entry only once the vault holds it. Nothing else
-     * here ever empties it: a site holds the other half of each passkey.
+     * here empties it (a site holds the other half of each passkey): an entry is taken by the content's reader, and
+     * removed otherwise only by the account's deletion ([ContentStores.removePasskeys]).
      */
     val passkeys: SaveQueueStore = SaveQueueStore.None,
     /**
@@ -191,7 +192,8 @@ internal sealed interface Unsealed {
 internal class LocalRecords(private val account: OpenedAccount, private val crypto: CryptoProvider) {
     /**
      * [block] under the account's key guard, the lock the keys' wipe takes: a wipe that comes meanwhile waits until it
-     * ends. Throws a [KeysGoneException] once the keys are wiped, before [block] runs. A plain block, never a wait.
+     * ends. Throws a [KeysGoneException] once the keys are wiped, before [block] runs. A plain block, which waits for
+     * nothing but the disk.
      */
     fun <T> held(block: () -> T): T = account.guard.use(block)
 

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -27,7 +28,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Card
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -62,6 +62,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.EmptySigil
@@ -240,6 +241,10 @@ internal fun VaultList(
     // first results sit in the room the keyboard leaves, however tall the cards above it are. Typing moves nothing.
     val fieldTop = remember { mutableIntStateOf(0) }
     val fieldFocused = remember { mutableStateOf(false) }
+    // The phone's keyboard can float over the rows below. It takes no room from the page then, so nothing moves as it goes. The
+    // field tells of it, too: when the keyboard's Done key sends it away, and when the field loses the focus. The key that
+    // only hides the keyboard tells the field nothing.
+    val clock = LocalPressClock.current
     PullToRefreshBox(isRefreshing = state.busy, onRefresh = { scope.launchOvertakable { c.refresh() } }) {
         LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp)) {
             item(key = "header") {
@@ -256,9 +261,12 @@ internal fun VaultList(
                                     withFrameNanos { }
                                     listState.animateScrollToItem(0, fieldTop.intValue)
                                 }
+                                if (fieldFocused.value && !f.isFocused) clock?.goesFromOver()
                                 fieldFocused.value = f.isFocused
                             },
                         label = { Text(UiText.ph(Placeholder.VAULT_SEARCH).shown()) },
+                        // The key still does what it does by itself: the keyboard goes.
+                        keyboardActions = KeyboardActions(onDone = { clock?.goesFromOver(); defaultKeyboardAction(ImeAction.Done) }),
                         singleLine = true,
                         leadingIcon = { Icon(Icons.Default.Search, null) },
                     )

@@ -93,7 +93,7 @@ class SignOutUnopenableCopyTest {
         assertEquals(listOf(CopyKey.SIGN_OUT_COPY_UNOPENABLE), keys(unopenableLines(check)))
         assertEquals(listOf(CopyKey.SIGN_OUT_UNOPENABLE_TRY_AGAIN, CopyKey.SIGN_OUT_UNOPENABLE_DELETE), keys(unopenableAnswers(check)))
         assertEquals(emptyList(), restoredLines(check))
-        assertEquals(emptyList(), caughtLoginsLines(check, true, 0))
+        assertEquals(emptyList(), caughtLoginsLines(check, 0))
         assertFalse(ask.offersBackup)
         ask.tryAgain()
         assertEquals(SignOutAsk.Step.CLOSED, ask.step)
@@ -191,8 +191,9 @@ class SignOutUnopenableCopyTest {
         val src = File("src/main/kotlin/io/silencelen/andvari/app/trust/SignOutConfirm.kt").readText()
         val drawn = src.substringAfter("internal fun UnopenableSignOutConfirm(").substringBefore("\n}\n")
         assertTrue(drawn.isNotBlank() && "unopenableLines(" in drawn && "unopenableAnswers(" in drawn, "it draws the two helpers")
-        for (other in listOf("restoredLines", "caughtLoginsLines", "UnsentLines", "body", "warning", "Placeholder.SIGN_OUT)", "EXPORT_BACKUP")) {
-            assertFalse(other in drawn, "it draws nothing of the ordinary question: $other")
+        assertTrue("caughtLoginsLines(ask.check," in drawn, "the logins autofill caught go with the copy: it draws their line")
+        for (other in listOf("restoredLines", "UnsentLines", "body", "warning", "Placeholder.SIGN_OUT)", "EXPORT_BACKUP")) {
+            assertFalse(other in drawn, "it draws nothing else of the ordinary question: $other")
         }
         assertTrue("ask.tryAgain()" in drawn && "ask.deleteCopy()" in drawn && "!ask.trying" in drawn && "ask.close()" in drawn)
         assertTrue("UnopenableSignOutConfirm(" in src.substringAfter("internal fun SignOutConfirm(").substringBefore("\n}\n"), "the first step draws it")

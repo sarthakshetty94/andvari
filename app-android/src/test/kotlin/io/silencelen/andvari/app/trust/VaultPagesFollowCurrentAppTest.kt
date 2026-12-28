@@ -72,11 +72,11 @@ class VaultPagesFollowCurrentAppTest {
         assertTrue("importing?.let { ImportDialog(c, state, it) }" in section)
         assertFalse("ImportView(c, state, importing)" in section, "never drawn as a page")
         val dialog = body(src("VaultTransferScreens.kt"), "internal fun ImportDialog(")
-        assertTrue("onDismissRequest = { if (!v.busy) c.closeImport() }" in dialog, "Back does nothing while it runs")
+        assertTrue("onDismissRequest = { if (!v.busy) leave.press { c.closeImport() } }" in dialog, "Back does nothing while it runs")
         assertTrue("title = { Say(UiText.ph(Placeholder.IMPORT_CSV)) }" in dialog)
         assertTrue("text = {\n            val plan = rememberScrollState()\n            Column(Modifier.verticalScroll(plan)) { ImportView(c, state, v, plan) }\n        }," in dialog)
         assertTrue("Say(UiText.ph(importRunLabel(v)))" in dialog)
-        assertTrue("TextButton(onClick = { c.closeImport() }, enabled = !v.busy) { Say(CopyKey.CANCEL) }" in dialog)
+        assertTrue("TextButton(onClick = { leave.press { c.closeImport() } }, enabled = !v.busy, modifier = leave.place) { Say(CopyKey.CANCEL) }" in dialog)
     }
 
     /**

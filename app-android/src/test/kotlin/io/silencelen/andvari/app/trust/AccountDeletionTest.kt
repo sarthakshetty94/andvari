@@ -143,12 +143,12 @@ class AccountDeletionTest {
         assertEquals(UiText.of(notice.line).shown(), line.shown())
         assertTrue(line.shown().contains(FakeScenes.EMAIL) && line.shown().contains(notice.instance.origin), line.shown())
         assertFalse(m.deletionCannotTell(api.snapshot))
-        m.act { entry.dismissNotice(first) }
+        m.act { entry.dismissAccountDeletedNotice(first) }
         assertNull(assertIs<EntryScreen.FirstRun>(api.snapshot.entry).accountDeleted, "once: the dismiss clears it")
         assertNull(accountDeletedLine(assertIs(api.snapshot.entry)))
         val screen = File("src/main/kotlin/io/silencelen/andvari/app/trust/EntryScreens.kt").readText()
         assertTrue(screen.contains("accountDeletedLine(screen)?.let { line ->"))
-        assertTrue(screen.contains("{ model.act { entry.dismissNotice(screen) } }\n            Gap()\n        }\n        // An outcome nobody can tell yet"))
+        assertTrue(screen.contains("{ model.act { entry.dismissAccountDeletedNotice(screen) } }\n            Gap()\n        }\n        // An outcome nobody can tell yet"))
         assertFalse(screen.contains("Placeholder.ACCOUNT_DELETED"), "the app's own line is gone")
     }
 
@@ -188,7 +188,7 @@ class AccountDeletionTest {
         WalkPrint.note("a1 the first screen's buttons", firstRunChoices(first).map { it.label.shown() } + UiText.of(CopyKey.FIRST_SIGN_IN).shown() + UiText.ph(Placeholder.DISMISS).shown())
 
         // a2. The dismiss: the notice goes, and nothing is said.
-        m.act { entry.dismissNotice(first) }
+        m.act { entry.dismissAccountDeletedNotice(first) }
         m.onSnapshot(api.snapshot)
         val after = assertIs<EntryScreen.FirstRun>(api.snapshot.entry)
         WalkPrint.draws("a2 after the dismiss", listOf(accountDeletedLine(after), m.saidOn(api.snapshot)?.text))

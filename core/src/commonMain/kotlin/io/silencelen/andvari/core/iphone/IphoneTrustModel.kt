@@ -43,7 +43,6 @@ import io.silencelen.andvari.core.app.InstanceSnapshot
 import io.silencelen.andvari.core.app.IntentResult
 import io.silencelen.andvari.core.app.InviteResult
 import io.silencelen.andvari.core.app.ItemDetail
-import io.silencelen.andvari.core.app.SaveQueueStore
 import io.silencelen.andvari.core.app.SecretField
 import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.app.KeptStops
@@ -138,8 +137,6 @@ import kotlin.random.Random
  *   names; null where it keeps none. Read at each drawing of Settings ([appearanceKept]), never kept here.
  * @param keepAppearance the phone's write of a new appearance, the plain value [IphoneAppearance.kept] of the choice
  *   ([chooseAppearance]). Nothing of it reaches the engine.
- * @param caughtLogins runs a count ([SignOutCheck.caughtLoginsWaiting]) over the phone's queue of logins that autofill
- *   caught and that still wait to be saved, and hands back its answer; null where the phone cannot tell now.
  */
 class IphoneTrustModel(
     val api: AppApi,
@@ -150,7 +147,6 @@ class IphoneTrustModel(
     private val sessionReplaced: () -> Unit = {},
     private val keptAppearance: () -> String? = { null },
     private val keepAppearance: (String) -> Unit = {},
-    private val caughtLogins: (count: (SaveQueueStore) -> Int?) -> Int? = { 0 },
 ) {
     private val unreadableFlow = MutableStateFlow(false)
     private var unreadableDismissed = false
@@ -7445,9 +7441,10 @@ class IphoneTrustModel(
      * The switch on the page of [opened], only while a press kept from it may act ([openedSwitchMayAct]). On the first
      * step of the switch's question: its yes ([SignOutAsk.confirm]), which switches where nothing waits and otherwise
      * opens the second step; nothing is sent to the other server before that. With no question open, it opens for
-     * [opened] and goes on at this tap only where its check was read and it says nothing that would be lost
-     * ([IphoneAskWords.losses]), so that whatever it says is read before a tap can sign out. On the second step nothing:
-     * only that step's own yes goes on.
+     * [opened] and goes on at this tap only where its check was read and it says nothing of what is only on this phone
+     * ([IphoneAskWords.told]), so that whatever it says is read before a tap can sign out. A tap that would sign out over
+     * a line about what autofill left does nothing until that line's hold is over ([signOutYesMayCount]). On the second
+     * step nothing: only that step's own yes goes on.
      */
     internal fun switchOpenedOnPage(opened: OpenedInvite.OtherInstance) {
         if (!openedSwitchMayAct(opened)) return
@@ -7457,11 +7454,11 @@ class IphoneTrustModel(
             fresh.open()
             if (signOutAskOpen !== fresh) return
             val shown = signOutAskShownFlow.value
-            if (shown.check == null || IphoneSentences.signOutAsk(shown)?.losses != 0) return
+            if (shown.check == null || IphoneSentences.signOutAsk(shown)?.told != 0) return
             goOnWithSwitch(opened, fresh)
             return
         }
-        if (signOutAskShownFlow.value.step != SignOutStep.FIRST) return
+        if (signOutAskShownFlow.value.step != SignOutStep.FIRST || !signOutYesMayCount()) return
         goOnWithSwitch(opened, ask)
     }
 
@@ -8687,13 +8684,19 @@ class IphoneTrustModel(
      * and says [DeletionResult.EMAIL_MISMATCH] in the deletion's section, as the server's answer would. Otherwise nothing
      * is launched and null is answered.
      *
+     * [shown] is the deletion screen the pressed row was drawn from; null, for a call that no row made, stands for the one
+     * on show now. The engine shows a new screen at every change of what the card says, so where another stands now,
+     * nothing is asked and nothing is sent: the card has the new lines, with [DeletionResult.STALE] in the section. The
+     * same where the card's lines about what is on this phone changed less than the hold ago ([deletionHoldOver]): the tap
+     * may have been meant for what they said before.
+     *
      * The ask is the model's own deletion ([deleteAccount]: the person's own end of the session, by [runEndJob], said
      * with [deletionWords], answered to [deletionAnswered]) with the screen standing now, the address as typed,
      * [password], and [code] only while the code field stands (else null). An answer of [DeletionResult.CODE_NEEDED] or
      * [DeletionResult.WRONG_CODE] draws the code field from then on; then [after] gets the answer. The mark of
      * [deletionUnderWay] goes once the answer was taken, or when the work ends without one.
      */
-    internal fun deleteAccountAnswering(typedEmail: String, password: String, code: String?, after: (DeletionResult) -> Unit): Job? {
+    internal fun deleteAccountAnswering(typedEmail: String, password: String, code: String?, shown: DeletionScreen?, after: (DeletionResult) -> Unit): Job? {
         if (deletionAsking != null || endUnderWay) return null
         val s = snapshotOrNull() ?: return null
         val account = s.account ?: return null
@@ -8708,6 +8711,11 @@ class IphoneTrustModel(
         }
         val codeDrawn = deletionCodeDrawn(plan)
         if (password.isEmpty() || (codeDrawn && code.isNullOrBlank())) return null
+        if (shown != null && (shown !== screen || !deletionHoldOver(s))) {
+            val words = deletionWords(DeletionResult.STALE) ?: return null
+            saidFlow.value = Said(placeOf(s), DeletionResult.STALE, words, SaidSection.DELETION, journey = journeyOf(s))
+            return null
+        }
         val sentCode = if (codeDrawn) code else null
         val mark = Any()
         deletionAsking = mark
@@ -8728,6 +8736,50 @@ class IphoneTrustModel(
         }
         job.invokeOnCompletion { if (deletionAsking === mark) deletionAsking = null }
         return job
+    }
+
+    /** The deletion screen on show, as the model last saw it; null while none is. */
+    private var deletionOnShow: DeletionScreen? = null
+
+    /**
+     * The model's clock as it read when it saw the last change of the page's lines that [followDeletionOnShow] follows,
+     * while the page stood (lowered where the clock went back since); null where they haven't changed since it opened.
+     */
+    private var deletionChangedAtMs: Long? = null
+
+    /**
+     * The model saw [s]: where the deletion's page stands and its lines about what is on this phone changed, the clock is
+     * noted. Those lines ([DeletionScreen.countLinesAndCaught]) name the changes not sent yet, the kept vaults, the logins
+     * and passkeys from autofill, and what is still to be told. A page that opens notes nothing, one drawn again with the
+     * same lines keeps the note, and no page on show clears it.
+     */
+    private fun followDeletionOnShow(s: AppSnapshot) {
+        val screen = s.account?.deletion
+        val before = deletionOnShow
+        if (screen === before) return
+        deletionOnShow = screen
+        if (screen == null || before == null) {
+            deletionChangedAtMs = null
+        } else if (screen.countLinesAndCaught.map { it.english } != before.countLinesAndCaught.map { it.english }) {
+            deletionChangedAtMs = signOutHoldNow()
+        }
+    }
+
+    /**
+     * The lines about what is on this phone ([followDeletionOnShow]) on the deletion's page in [s] have been on show for at
+     * least [SIGN_OUT_SECOND_YES_HOLD_MS] since they last changed, or haven't changed since the page opened: the same hold
+     * as the sign-out's yes. A change not seen before is noted now, and its hold isn't over. Where the clock reads less
+     * than the note, the hold isn't over either, and it counts again from the lower reading.
+     */
+    private fun deletionHoldOver(s: AppSnapshot): Boolean {
+        followDeletionOnShow(s)
+        val since = deletionChangedAtMs ?: return true
+        val t = signOutHoldNow()
+        if (t < since) {
+            deletionChangedAtMs = t
+            return false
+        }
+        return t - since >= SIGN_OUT_SECOND_YES_HOLD_MS
     }
 
     /**
@@ -10957,14 +11009,15 @@ class IphoneTrustModel(
      * that offers it is drawn in front, or at the return from the background, once per mark ([quickMayAskByItself]).
      * Never while the app is away or the engine busy, while one is awaited, over another screen than that lock screen
      * or without the offer, nor under an ask the model holds open over it ([askKind]: a sign-out's confirmation, or the
-     * question before forgetting a damaged server): then nothing is asked and the mark stays for the next drawing or
-     * return. The ask is [quickUnlockFromLock]'s: said there as a pressed one is, its press off while it is awaited and
-     * drawn again at its end ([lockQuickRunning]).
+     * question before forgetting a damaged server), nor while the lock screen holds a notice for the person to close
+     * ([LockedScreen.signOutNotConfirmed], [LockedScreen.accountDeleted]). Then nothing is asked and the mark stays for the
+     * next drawing or return. The ask is [quickUnlockFromLock]'s: said there as a pressed one is, its press off while it is
+     * awaited and drawn again at its end ([lockQuickRunning]).
      */
     private fun quickUnlockByItself(s: AppSnapshot) {
         if (!asksQuickByItself || closed || away || !quickMayAskByItself || askKind != null) return
         val locked = s.locked ?: return
-        if (s.phase != AppPhase.LOCKED || !locked.quickUnlock || s.busy) return
+        if (s.phase != AppPhase.LOCKED || !locked.quickUnlock || locked.accountDeleted != null || locked.signOutNotConfirmed || s.busy) return
         quickUnlockFromLock(locked) {}
     }
 
@@ -13157,43 +13210,52 @@ class IphoneTrustModel(
         val now = if (state.step == SignOutStep.CLOSED) SignOutAsk.SIGN_OUT_ASK_CLOSED else state
         val shown = signOutAskShownFlow.value
         val same = shown.step == now.step && shown.check === now.check && shown.sendAnswer == now.sendAnswer &&
-            shown.sending == now.sending && shown.switching == now.switching && shown.trying == now.trying && shown.caught == now.caught
+            shown.sending == now.sending && shown.switching == now.switching && shown.trying == now.trying
         if (!same) showSignOutAsk(now)
     }
 
     /**
-     * The model's clock as it read when the shown state's step became the second ([SignOutStep.SECOND]); null while
-     * another step is shown. Read on the model's own clock, apart from the lock clock.
+     * When the question that a held yes answers came on show ([SignOutAskState.yesIsHeld]): the second step, or the first
+     * step's check. Null while the yes on show isn't held. Read on the model's own clock, apart from the lock clock.
      */
-    private var signOutSecondShownAtMs: Long? = null
+    private var signOutYesShownAtMs: Long? = null
 
     /**
-     * The holds' one reading of the time (the sign-out's second yes, the forgetting's second step, the first second of
-     * lines told once): the clock the model was made with, read apart from the lock clock.
+     * The time for every hold: the sign-out's yes, the forgetting's second step, the first second of lines told once and
+     * the others. It is the clock the model was made with, read apart from the lock clock.
      */
     internal fun signOutHoldNow(): Long = monotonicMs()
 
-    /** Show [state]: the clock is noted when the second step comes on show, and forgotten when it leaves. */
+    /**
+     * Show [state]: the clock is noted when a held yes comes on show, and again when another check comes under it. It is
+     * forgotten when no held yes is shown.
+     */
     private fun showSignOutAsk(state: SignOutAskState) {
-        if (state.step != SignOutStep.SECOND) {
-            signOutSecondShownAtMs = null
-        } else if (signOutAskShownFlow.value.step != SignOutStep.SECOND) {
-            signOutSecondShownAtMs = signOutHoldNow()
+        val before = signOutAskShownFlow.value
+        if (!state.yesIsHeld) {
+            signOutYesShownAtMs = null
+        } else if (before.step != state.step || before.check !== state.check) {
+            signOutYesShownAtMs = signOutHoldNow()
         }
         signOutAskShownFlow.value = state
     }
 
+    /** The yes on show may count: it isn't held ([SignOutAskState.yesIsHeld]), or its hold is over ([signOutYesHoldOver]). */
+    internal fun signOutYesMayCount(): Boolean = !signOutAskShownFlow.value.yesIsHeld || signOutYesHoldOver()
+
+    /** The shown step is the second, and its hold is over ([signOutYesHoldOver]). */
+    internal fun signOutSecondYesHoldOver(): Boolean = signOutAskShownFlow.value.step == SignOutStep.SECOND && signOutYesHoldOver()
+
     /**
-     * The second step's hold is over ([SIGN_OUT_SECOND_YES_HOLD_MS]): the shown step is the second, and the clock reads at
-     * least the hold more than when it came on show. A clock that reads less than that is not over, and the hold counts
-     * again from the lower reading.
+     * The hold of the yes on show is over ([SIGN_OUT_SECOND_YES_HOLD_MS]): the clock reads at least that much more than
+     * when its question came on show. Where the clock reads less than then, the hold isn't over, and it counts again from
+     * the lower reading.
      */
-    internal fun signOutSecondYesHoldOver(): Boolean {
-        if (signOutAskShownFlow.value.step != SignOutStep.SECOND) return false
-        val since = signOutSecondShownAtMs ?: return false
+    private fun signOutYesHoldOver(): Boolean {
+        val since = signOutYesShownAtMs ?: return false
         val t = signOutHoldNow()
         if (t < since) {
-            signOutSecondShownAtMs = t
+            signOutYesShownAtMs = t
             return false
         }
         return t - since >= SIGN_OUT_SECOND_YES_HOLD_MS
@@ -13250,21 +13312,6 @@ class IphoneTrustModel(
         if (!Contained.isFault(t)) throw t
         fault(null)
         null
-    }
-
-    /**
-     * How many logins autofill caught for the account of [check] go with its sign-out, counted now; null where this phone
-     * cannot tell. None without a check, and none over a copy stopped at a jump of the server's counter
-     * ([SignOutCheck.restoredStop]), whose sign-out keeps them.
-     */
-    internal fun caughtLoginsNow(check: SignOutCheck?): Int? {
-        if (check == null || check.restoredStop) return 0
-        return try {
-            caughtLogins { check.caughtLoginsWaiting(it) }
-        } catch (t: Throwable) {
-            if (!Contained.isFault(t)) throw t
-            null
-        }
     }
 
     /** Where the asks stand now, for an end that may have to be asked again once it is answered ([mayAskAgain]). */
@@ -14147,19 +14194,20 @@ class IphoneTrustModel(
     /**
      * The deletion screen's button ([io.silencelen.andvari.core.app.AccountSettingsApi.deleteAccount]) with what the
      * person typed: the person's own end of the session. Its answer is said in the deletion's section with the result
-     * itself; DONE and an outcome nobody can tell say nothing there (the first screen's notice, and the deletion screen's
-     * own state, say them). A second tap while one is under way sends nothing.
+     * itself. DONE, an outcome nobody can tell and [DeletionResult.UNDER_WAY] say nothing there: the first screen's
+     * notice, the deletion screen's own state and the page say them. A second tap while one is under way sends nothing.
      */
     internal fun deleteAccount(screen: DeletionScreen, typedEmail: String, password: String, code: String?) {
         runEnd(true, SaidSection.DELETION, { settings.deleteAccount(screen, typedEmail, password, code) }, { r -> deletionWords(r) }) { deletionAnswered(it) }
     }
 
     /**
-     * What a deletion says in place: nothing for DONE and an outcome not known; the seven answers Android's screen says
-     * in its own entries, in those entries; every other one as now. Never "deleted" for anything else.
+     * What a deletion says in place: nothing for DONE, for an outcome not known, and for [DeletionResult.UNDER_WAY], since
+     * the page already shows that deletion under way; the seven answers Android's screen says in its own entries, in
+     * those entries; every other one as now. Never "deleted" for anything else.
      */
     private fun deletionWords(r: DeletionResult): Words? = when (r) {
-        DeletionResult.DONE, DeletionResult.OUTCOME_UNKNOWN -> null
+        DeletionResult.DONE, DeletionResult.OUTCOME_UNKNOWN, DeletionResult.UNDER_WAY -> null
         DeletionResult.EMAIL_MISMATCH -> Words.ph(IphonePlaceholder.DELETION_EMAIL_MISMATCH)
         DeletionResult.WRONG_PASSWORD -> Words.ph(IphonePlaceholder.DELETION_WRONG_PASSWORD)
         DeletionResult.CODE_NEEDED -> Words.ph(IphonePlaceholder.DELETION_CODE_NEEDED)
@@ -14175,6 +14223,8 @@ class IphoneTrustModel(
 
     /** Call with what a deletion answered. */
     fun deletionAnswered(r: DeletionResult) {
+        // That press did nothing: the deletion under way is still the person's own end.
+        if (r == DeletionResult.UNDER_WAY) return
         personEndAnswered(r == DeletionResult.DONE || r == DeletionResult.OUTCOME_UNKNOWN)
         if (r == DeletionResult.DONE) deletionUnknownFor = null
         // The session may have ended before the answer was taken: the account it was asked for counts.
@@ -14507,6 +14557,7 @@ class IphoneTrustModel(
         contained { followSwitchOnShow(s) }
         contained { followEarlierOnShow(s) }
         contained { followCheckAccountOnShow(s) }
+        contained { followDeletionOnShow(s) }
         contained { followSaveElsewhereAsk() }
         contained { removeFromThisDeviceAsked() }
         contained { leaveVaultAsked() }
@@ -14760,8 +14811,9 @@ class IphoneTrustModel(
         const val RECOVERY_IDLE_MS: Long = 300L * 1000
 
         /**
-         * How long the sign-out's second step stays held after it comes on show: longer than any double tap, shorter
-         * than reading the question, so the second touch of a double tap never confirms the step that loses changes.
+         * How long a yes is held after what it answers comes on show (the sign-out's second step, its line about what
+         * autofill left, and the other questions that hold their yes): longer than any double tap, shorter than reading
+         * the question, so the second touch of a double tap never counts as the yes.
          */
         internal const val SIGN_OUT_SECOND_YES_HOLD_MS: Long = 1000
 

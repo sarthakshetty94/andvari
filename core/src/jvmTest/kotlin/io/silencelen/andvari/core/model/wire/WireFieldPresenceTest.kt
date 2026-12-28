@@ -24,15 +24,18 @@ import kotlin.test.fail
 /**
  * Spec 03 §0.1 "Field presence": a message carries every field it lists, default-valued or not; an
  * optional field (`field?`) is absent when it has no value; `null` is sent only where a row gives it a
- * meaning of its own.
+ * meaning of its own. A listed field that was added later may be missing from an older server's answer.
  *
  * The Kotlin types encode the spec's listing this way (WireCommon.kt): a field the spec lists is a
  * property without a default, or with a non-null default; an optional field is nullable with a `null`
- * default; a field whose `null` has a meaning is nullable WITHOUT a default. So the rule the encoding
- * must keep, per property, is:
+ * default, and so are some listed ones that were added later ([ItemVersion.conflict]); a field whose
+ * `null` has a meaning is nullable WITHOUT a default. So the rule the encoding must keep, per property, is:
  *  - not (optional and nullable) → always a key in the JSON, whatever its value;
  *  - optional and nullable, at its `null` default → no key at all;
  *  - a JSON `null` appears only for a property that is nullable without a default.
+ *
+ * `PushRequest.keepsRefusedPuts` is optional (spec 03 §0.2 row 37 lists it as `keepsRefusedPuts?`), so it
+ * has the optional shape, nullable with a `null` default, and the walk below reads it as optional.
  *
  * [everyWireDtoCarriesEveryListedField] builds, from each serializer's descriptor, the smallest JSON the
  * type accepts (only the keys it requires), decodes it — so every defaulted property takes its default,

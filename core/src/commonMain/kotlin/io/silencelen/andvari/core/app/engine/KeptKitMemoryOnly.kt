@@ -29,6 +29,13 @@ internal class KeptKitMemoryOnly(private val main: DeviceState) : DeviceState {
 
     override fun set(key: String, value: String?) = of(key).set(key, value)
 
+    /** [main] removes its own in one step, then the memory its own. */
+    override fun removeAll(keys: Collection<String>) {
+        val (kept, others) = keys.partition(::isKept)
+        if (others.isNotEmpty()) main.removeAll(others)
+        memory.removeAll(kept)
+    }
+
     override fun keys(): Set<String>? {
         val m = main.keys() ?: return null
         return m.filterNot(::isKept).toSet() + memory.keys().filter(::isKept)

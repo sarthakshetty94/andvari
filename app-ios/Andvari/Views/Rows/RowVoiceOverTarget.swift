@@ -11,7 +11,9 @@ import UIKit
 /// on show, VoiceOver is sent to it, whatever other such line already stands there. With VoiceOver on, no press counts
 /// until the system reports VoiceOver on that line, so a second double-tap on the spot of the press that brought it up
 /// does nothing. If the system does not report it, the line is said instead, and presses count again three seconds
-/// after it came up (`Turn`). Nothing here draws or says anything.
+/// after it came up (`Turn`). A notice that is the only one to say what it says is such a line too, where it comes up in
+/// the place of the press in use, such as the Close of the notice before it. So is the line under the lock screen's last
+/// notice (`IphoneMeet`). Nothing here draws or says anything.
 struct RowVoiceOverTarget {
     /// Where VoiceOver is sent after a change of page.
     enum Answer: Equatable {
@@ -41,9 +43,12 @@ struct RowVoiceOverTarget {
     }
 
     /// A line VoiceOver has to meet: the id it is drawn under, and the key of its appearance, which the shared code gives.
+    /// `after`: the presses in whose place it stands, by their ids. Where there are any, it is a line to meet only if the
+    /// press in use (`inUse`) was one of them.
     struct Line: Equatable {
         let id: String
         let key: String
+        var after: [String] = []
     }
 
     /// The page on show, and the lines on it that VoiceOver has to meet, in the page's order.
@@ -80,6 +85,11 @@ struct RowVoiceOverTarget {
     /// The press pressed last, with the mark of the page it was pressed on, until the page changes or VoiceOver moves
     /// to another element of that page.
     private(set) var pressed: Opener?
+    /// The press in use on the page on show, by its id: the one pressed last, or the one VoiceOver stands on. While VoiceOver
+    /// stands on a notice's words, it is the press that goes with that notice. On any other line that takes VoiceOver's focus
+    /// (`RowSpokenFocus`), it is that line's own id. A press that goes from the page stays the one in use until VoiceOver is
+    /// reported on something else that takes its focus, because VoiceOver may still be on its way.
+    private(set) var inUse: String?
     /// The line that came up last and that VoiceOver has not met yet; nil while none waits.
     private(set) var owed: Line?
     /// How many times a line has come up so far. A turn planned for one time does nothing once a line has come up
@@ -89,14 +99,22 @@ struct RowVoiceOverTarget {
     /// A press with this id was pressed on the page with this mark.
     mutating func press(_ id: String, on page: String) {
         pressed = Opener(page: page, press: id)
+        inUse = id
     }
 
-    /// VoiceOver moved to the press with this id, or to an element that is no press (nil), while the page with this mark
-    /// stood: a press pressed on that page that VoiceOver then left is not what leaves the page. A focus lost with the
-    /// page the press stood on changes nothing.
-    mutating func heard(_ id: String?, on page: String) {
+    /// VoiceOver moved to the element with this id, or to one whose focus the list doesn't follow (nil), while the page with
+    /// this mark stood, whose list holds the presses in `drawn`: a press pressed on that page that VoiceOver then left is not
+    /// what leaves the page. A focus lost with the page the press stood on changes nothing. `closes`: the press that goes with
+    /// each notice of that list, by the ids under which the notice's words take the focus. With VoiceOver there, that press is
+    /// the one in use.
+    mutating func heard(_ id: String?, on page: String, drawn: Set<String> = [], closes: [String: String] = [:]) {
         if let last = pressed, last.page == page, last.press != id {
             pressed = nil
+        }
+        if let id {
+            inUse = closes[id] ?? id
+        } else if let last = inUse, drawn.contains(last) {
+            inUse = nil
         }
     }
 
@@ -104,6 +122,7 @@ struct RowVoiceOverTarget {
     mutating func change(from before: Page, to now: Page, drawn: Set<String>) -> Answer {
         let last = pressed
         pressed = nil
+        inUse = nil
         if before.phase != now.phase || before.sheet != now.sheet {
             openers = []
             return .noPress
@@ -119,16 +138,26 @@ struct RowVoiceOverTarget {
         return .noPress
     }
 
-    /// What stands on show changed from `before` to `now`: the line to send VoiceOver to, the first in `now` that did
-    /// not stand in `before`, whatever stands above it. A line that comes back, or stands under a new key, is a new
-    /// one. Nil where no line came up, and where the page is a new one: VoiceOver meets its lines in the page's own
-    /// order. A line that still waits goes on waiting while it stands on that page, until another comes up.
+    /// The line that came up as what stands on show changed from `before` to `now`: the first in `now` that did not
+    /// stand in `before`, whatever stands above it. A line that comes back, or stands under a new key, is a new one. One
+    /// that stands in the place of presses counts only where the press in use was one of them. Nil where no line came up,
+    /// and where the page is a new one.
+    func comesUp(from before: Stand, to now: Stand) -> Line? {
+        guard now.page == before.page else { return nil }
+        return now.lines.first { line in
+            !before.lines.contains(line) && (line.after.isEmpty || line.after.contains { $0 == inUse })
+        }
+    }
+
+    /// What stands on show changed from `before` to `now`: the line to send VoiceOver to, the one that came up
+    /// (`comesUp`). Nil where none did, and where the page is a new one: VoiceOver meets its lines in the page's own order.
+    /// A line that still waits goes on waiting while it stands on that page, until another comes up.
     mutating func meets(from before: Stand, to now: Stand) -> Line? {
         guard now.page == before.page else {
             owed = nil
             return nil
         }
-        if let line = now.lines.first(where: { !before.lines.contains($0) }) {
+        if let line = comesUp(from: before, to: now) {
             owed = line
             cameUp += 1
             return line
@@ -177,8 +206,9 @@ struct RowVoiceOverTarget {
     }
 }
 
-/// VoiceOver's focus on a press or on a line it has to meet, where the list's view keeps one: the element with this id
-/// takes it when the list's view sends it there (`RowVoiceOverTarget`). Without a binding the element is drawn as it is.
+/// VoiceOver's focus on one element, where the list's view keeps one: a press, a line it has to meet, the words of a notice,
+/// or a line of a naming row. By this id, the list's view knows that VoiceOver stands there, and can send it there
+/// (`RowVoiceOverTarget`). Without a binding the element is drawn as it is.
 struct RowSpokenFocus: ViewModifier {
     let focus: AccessibilityFocusState<String?>.Binding?
     let id: String

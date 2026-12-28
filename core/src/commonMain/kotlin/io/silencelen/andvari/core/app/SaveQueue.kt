@@ -22,7 +22,8 @@ data class SaveKeyPublication(val v: Int = SaveQueue.VERSION, val origin: String
  * One queued save as it is kept: who it is for, the login sealed to that account's key, and outside the seal the time
  * it was caught ([caughtAtMs], unix milliseconds). No plaintext. The outside time is not protected: it decides only
  * for an entry the account reading the queue cannot open ([SaveQueue.ageOthers]); an account's own entry is judged by
- * the time inside its seal. An entry written before entries carried a time has none.
+ * the time inside its seal. The Safari extension gives its entries no outside time, and an entry written before entries
+ * carried one has none either.
  */
 @Serializable
 data class QueuedSave(val v: Int = SaveQueue.VERSION, val origin: String, val userId: String, val sealed: String, val caughtAtMs: Long? = null)
@@ -300,13 +301,13 @@ object SaveQueue {
      * At a read of the queue by the account [userId] at [origin]: the [entries] of [store] filed for another account
      * (another id, or this id at another server) go by age, unopened. One whose outside time is [MAX_AGE_MS] or more
      * before [nowMs] is removed; an outside time later than [nowMs] counts as [nowMs], so a clock set back removes
-     * nothing early. One with no outside time (written before entries carried one, or whose time is no number) is filed
-     * again under a new id with [nowMs] as its time and its seal as it was, and goes [MAX_AGE_MS] after this read; where
-     * that write fails it stays as it is and the next read tries again. Where an entry of the same account with the
-     * same seal already has a time (a filing whose removal failed), the one without a time is only removed, so copies
-     * never grow. An outside time below zero counts as long past. The account's own entries are not touched here:
-     * the time inside their seal judges them when they are opened, whatever their outside says. An entry whose outside
-     * names no account is left to the caller. Never throws.
+     * nothing early. One with no outside time (the Safari extension gives none, an entry written before entries carried one
+     * has none, and a time that is no number counts as none) is filed again under a new id with [nowMs] as its time and its
+     * seal as it was, and goes [MAX_AGE_MS] after this read; where that write fails it stays as it is and the next read
+     * tries again. Where an entry of the same account with the same seal already has a time (a filing whose removal failed),
+     * the one without a time is only removed, so copies never grow. An outside time below zero counts as long past. The
+     * account's own entries are not touched here: the time inside their seal judges them when they are opened, whatever
+     * their outside says. An entry whose outside names no account is left to the caller. Never throws.
      */
     fun ageOthers(store: SaveQueueStore, crypto: CryptoProvider, entries: Map<String, ByteArray>, origin: String, userId: String, nowMs: Long) {
         val here = runCatching { OriginCanon.canonicalOrigin(origin) }.getOrNull() ?: return

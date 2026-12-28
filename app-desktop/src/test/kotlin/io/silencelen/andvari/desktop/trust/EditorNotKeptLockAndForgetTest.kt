@@ -62,8 +62,7 @@ import kotlin.test.assertTrue
  * the plain color, centered like it, and above the line after five wrong answers where that stands too. Drawn with the
  * window on show it is reported once, so the next content and the next lock say nothing; drawn while the window is away
  * it is reported only once the window comes back. Forget this server after such an end: the first screen says its own
- * line, alone with its Dismiss, or as the second paragraph of the notice standing there, under that notice's one
- * Dismiss.
+ * line first, with a Dismiss of its own, and another notice standing there follows it with its own.
  */
 internal class EditorNotKeptLockAndForgetTest : RestoreTestKit() {
     private companion object {
@@ -73,6 +72,9 @@ internal class EditorNotKeptLockAndForgetTest : RestoreTestKit() {
 
     private val paragraph = UiText.of(CopyKey.EDITOR_NOT_KEPT).shown()
     private val dismiss = UiText.ph(Placeholder.DISMISS).shown()
+
+    /** The time by the clock of the app's model. */
+    private var now = 0L
 
     /** The real engine's interface, counting each report that the lock card's paragraph was shown. */
     private class Counting(private val inner: EngineDesktopAppApi) : DesktopAppApi by inner, AskAgainApi by inner {
@@ -108,7 +110,7 @@ internal class EditorNotKeptLockAndForgetTest : RestoreTestKit() {
         )
         home.consentWithdrawn = engine::atRestConsentChanged
         val api = Counting(engine)
-        val m = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { 0L }, HomeSignInKeeping(home), faultLog = keptFaultLog)
+        val m = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { now }, HomeSignInKeeping(home), faultLog = keptFaultLog)
         m.start()
         m.onSnapshot(engine.snapshot)
         val w = World(server, engine, m, home, dir, instance)
@@ -342,7 +344,12 @@ internal class EditorNotKeptLockAndForgetTest : RestoreTestKit() {
             val lineAt = assertNotNull(d.bounds(line))
             val dismissAt = assertNotNull(d.bounds(dismiss))
             assertTrue(dismissAt.top >= lineAt.bottom, "Dismiss stands under the line: line $lineAt, Dismiss $dismissAt")
+            // It counts once it has stood there for a second. The line had no focus yet, so the first press only leads to it.
+            now += 1_000
             assertTrue(d.press(dismiss), "Dismiss is pressed where it is drawn")
+            assertTrue(line in d.lines(), "the line still stands: ${d.lines()}")
+            now += 1_000
+            assertTrue(d.press(dismiss), "Dismiss is pressed again")
             assertFalse(line in d.lines(), "Dismiss took the line away: ${d.lines()}")
         }
         val after = assertIs<EntryScreen.FirstRun>(b.w.api.snapshot.entry, "Dismiss keeps the first screen")
@@ -350,7 +357,7 @@ internal class EditorNotKeptLockAndForgetTest : RestoreTestKit() {
     }
 
     @Test
-    fun besideAnotherNoticeOnTheFirstScreen_theLineIsItsSecondParagraph_underOneDismiss() {
+    fun besideAnotherNoticeOnTheFirstScreen_theLineStandsFirst_withADismissOfItsOwn() {
         val b = endedWhileEditing("beside")
         val first = forgot(b)
         val line = assertNotNull(first.editorNotKeptAtForget, "the bed: the shared code hands the first screen the editor's line")
@@ -364,13 +371,11 @@ internal class EditorNotKeptLockAndForgetTest : RestoreTestKit() {
         for ((screen, words) in beside) {
             Window { FirstRunScreen(b.w.m, s, screen) }.use { win ->
                 val lines = win.lines()
-                val notice = assertNotNull(lines.singleOrNull { it.text == words }, "the bed: the first screen draws \"$words\" once: ${lines.map { it.text }}")
+                assertNotNull(lines.singleOrNull { it.text == words }, "the bed: the first screen draws \"$words\" once: ${lines.map { it.text }}")
                 val loss = lines.one(line, "beside \"$words\", the editor's line once")
-                val dismissLine = lines.one(dismiss, "beside \"$words\", one Dismiss under both")
                 val order = lines.map { it.text }
-                assertEquals(listOf(words, line, dismiss), order.subList(order.indexOf(words), order.indexOf(words) + 3), "the notice, its second paragraph, then the one Dismiss: $order")
-                assertEightApart(notice, loss, "the notice, then the editor's line")
-                assertTrue(dismissLine.top >= loss.bottom, "Dismiss under both: ${loss.bottom}, ${dismissLine.top}")
+                assertEquals(listOf(line, dismiss, words, dismiss), order.subList(order.indexOf(line), minOf(order.indexOf(line) + 4, order.size)), "the editor's line and its Dismiss, then the notice and its own: $order")
+                assertEquals(2, order.count { it == dismiss }, "beside \"$words\", one Dismiss under each: $order")
                 assertEquals(assertNotNull(win.scheme, "the bed: the theme composed").onSurface, loss.color, "beside \"$words\", the editor's line in the plain ink")
             }
         }

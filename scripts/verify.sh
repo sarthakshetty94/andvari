@@ -149,6 +149,14 @@ echo "==> CI tripwires: CodeQL Kotlin-emptiness, doc-leak scanner (fixtures + li
 # there. This checks that every job that runs Gradle takes its Java from that script, and drives the script with
 # archives made here, with no network.
 (cd "$REPO_DIR" && bash scripts/ci/java-17.test.sh)
+# In the iPhone build that ships, the two archives that Kotlin/Native builds with come from gradle/kotlin-native-tools.sh,
+# pinned by SHA-256 as well. This checks that the workflow fetches them before Gradle runs and checks afterwards that
+# Kotlin unpacked no other, and it drives the script with archives made here, with no network.
+(cd "$REPO_DIR" && bash scripts/ci/kotlin-native-tools.test.sh)
+# The hosted workflows make the Xcode project with app-ios/scripts/xcode-project.sh, which uses one fixed XcodeGen. This
+# checks that every job that builds the project makes it with that script, and drives the script with an archive made
+# here, with no network.
+(cd "$REPO_DIR" && bash scripts/ci/xcode-project.test.sh)
 # prune-artifacts.sh --downloads DELETES from a public directory on the instance (audit H107), and
 # its retention rule is a handful of regexes plus a keep-set. This drives the whole mode against a
 # fake /downloads on tmpfs (via the mode's test-harness env knobs) and asserts the three rules that

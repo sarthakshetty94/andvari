@@ -1,8 +1,8 @@
 // Runtime (value) imports carry the .ts extension so this leaf resolves under `node --test`
 // (serverswitch.test.ts imports it); esbuild + tsc (allowImportingTsExtensions) accept the suffix.
-import { heldSavesRecord } from "./heldsaves.ts";
+import { isHeldSavesRecord } from "./heldsaves.ts";
 import { canonicalizeServerUrl, nsKey, originKeyFor } from "./serverurl.ts";
-import { removeByPrefix, type KvArea } from "./trustedkv.ts";
+import { type KvArea, mayHold } from "./trustedkv.ts";
 
 /**
  * Chrome-free seams for the two origin-lifecycle paths in background.ts, extracted so `node --test`
@@ -77,7 +77,7 @@ export async function applyServerSwitch<A extends SwitchApi>(deps: ServerSwitchD
 export async function purgeServerDataFor(
   origin: string,
   untrustedSender: boolean,
-  purge: (originKey: string) => Promise<void>,
+  purge: (originKey: string) => Promise<boolean | void>,
 ): Promise<{ ok: boolean }> {
   if (untrustedSender) return { ok: false }; // page/content sender — refuse before any wipe (defense-in-depth)
   const canonical = canonicalizeServerUrl(origin);
@@ -98,7 +98,8 @@ function heldLogAt(v: unknown, toKey: string): unknown {
  * under `ns.<toKey>.` in ONE write, so a failure leaves the target as it was. A move never resets a mark: where the
  * target already holds an account-state record with a higher mark, that record is kept. [overrides] (full target keys)
  * ride the same write: the caller's new pin, which must replace the moved copy of the old one. Returns the target keys
- * written, for the caller's rollback; the caller removes the old namespace only once the switch took effect.
+ * written, for the caller's rollback; the caller removes the old namespace only once the switch took effect. The counts of
+ * Saves pressed while locked are left where they are: they go by their own queue (heldsaves.ts carry).
  *
  * A shared vault's held log (vaultloghold.ts) names its server's key in its body as well as in its name, and is read
  * only where the two agree: its moved copy names [toKey], in the same write, so every held place and every freeze is
@@ -116,6 +117,7 @@ export async function moveNamespaceRecords(area: KvArea, fromKey: string, toKey:
   for (const [k, v] of Object.entries(all)) {
     if (!k.startsWith(from)) continue;
     const name = k.slice(from.length);
+    if (isHeldSavesRecord(name)) continue;
     const target = nsKey(toKey, name);
     if (name.startsWith("accountStateMemory:") && target in all && mark(all[target]) > mark(v)) continue;
     out[target] = name.startsWith("vaultLog:") ? heldLogAt(v, toKey) : v;
@@ -134,22 +136,23 @@ export async function moveNamespaceRecords(area: KvArea, fromKey: string, toKey:
  * storage.session). By PREFIX, not a fixed key list: the per-user records (`itemHomes:<userId>`,
  * `personalWrap:<userId>`, `personalChange:<userId>`) were missed by the fixed list before A15, although the options
  * copy promises "cached state for that server" is removed. One store failing (IndexedDB unavailable) does not stop the
- * others. Only a 16-hex origin key names a namespace; anything else purges nothing.
+ * others. Only a 16-hex origin key names a namespace; anything else purges nothing. The counts of Saves pressed while
+ * locked are never removed here: they go by their own queue (heldsaves.ts), which a removal beside it could cut into.
+ * Answers whether all of it went: false where a store refused the removal or couldn't be read, so that something may be left there.
  */
-export async function purgeOriginRecords(originKey: string, areas: readonly KvArea[], keep: ((name: string) => boolean) | null = null): Promise<void> {
-  if (!/^[0-9a-f]{16}$/.test(originKey)) return;
+export async function purgeOriginRecords(originKey: string, areas: readonly KvArea[], keep: ((name: string) => boolean) | null = null): Promise<boolean> {
+  if (!/^[0-9a-f]{16}$/.test(originKey)) return true;
   const prefix = nsKey(originKey, "");
+  let whole = true;
   for (const area of areas) {
     try {
-      if (keep === null) await removeByPrefix(area, prefix);
-      else {
-        const gone = Object.keys(await area.get(null)).filter((k) => k.startsWith(prefix) && !keep(k.slice(prefix.length)));
-        if (gone.length > 0) await area.remove(gone);
-      }
-    } catch {
-      /* this store is unavailable — the others are still purged */
+      const gone = Object.keys(await area.get(null)).filter((k) => k.startsWith(prefix) && !(keep ?? isHeldSavesRecord)(k.slice(prefix.length)));
+      if (gone.length > 0) await area.remove(gone);
+    } catch (e) {
+      if (mayHold(e)) whole = false; // this store is unavailable — the others are still purged
     }
   }
+  return whole;
 }
 
 /**
@@ -163,5 +166,5 @@ export async function purgeOriginRecords(originKey: string, areas: readonly KvAr
 export function isTrustRecord(name: string): boolean {
   // The records of which account an address is and of each account's key (accountmemory.ts) stay with the server's pin.
   // A shared vault's held log (vaultloghold.ts) stays too: removing it would thaw a frozen vault.
-  return name === "cardPin" || name === "forkSeen" || name.startsWith("accountStateMemory:") || name.startsWith("itemHomes:") || name.startsWith("itemVs:") || name.startsWith("selfIdentityByEmail:") || name.startsWith("selfIdentityPub:") || name.startsWith("vaultLog:") || name.startsWith(heldSavesRecord(""));
+  return name === "cardPin" || name === "forkSeen" || name.startsWith("accountStateMemory:") || name.startsWith("itemHomes:") || name.startsWith("itemVs:") || name.startsWith("selfIdentityByEmail:") || name.startsWith("selfIdentityPub:") || name.startsWith("vaultLog:") || isHeldSavesRecord(name);
 }

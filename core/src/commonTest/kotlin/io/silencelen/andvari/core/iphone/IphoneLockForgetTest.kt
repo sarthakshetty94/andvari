@@ -360,7 +360,7 @@ class IphoneLockForgetTest {
         lines.forEachIndexed { i, line ->
             val row = b.row<IphoneRow.Line>(lineIds[i])
             assertEquals(IphoneText.of(line).shown(), row.text.shown(), "line ${i + 1}")
-            assertEquals(IphoneLineLook.ERROR, row.look, "line ${i + 1}: the error look")
+            assertEquals(IphoneLineLook.PLAIN, row.look, "line ${i + 1}: the plain look")
         }
         assertEquals(inst.label.name.ifEmpty { inst.label.origin }, b.row<IphoneRow.Line>(LockForgetBed.NAME).text.shown(), "the name, else the address")
         b.t += LockForgetBed.HOLD

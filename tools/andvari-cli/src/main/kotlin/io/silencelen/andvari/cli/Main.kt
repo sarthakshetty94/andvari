@@ -17,7 +17,13 @@ fun useOwnLogging() {
 
 private const val LOGBACK_CONFIGURATION = "logback.configurationFile"
 
-/** Parsed `--flag value` / `--flag=value` / `--switch` arguments, as `andvari setup` parses them. */
+/**
+ * Parsed `--flag value` / `--flag=value` / `--switch` arguments, in the forms that `andvari setup` takes. A word that
+ * starts with `--`, other than the value after a flag, is a flag or a switch only when it names one of [KNOWN], and else
+ * stays a positional word, in its place. So an id that starts with `--` (about one random base64url id in 4,096) reaches
+ * the command that reads it. [Positionals] takes such a word only where one of those ids goes, in the shape of one, and
+ * refuses any other. A read of a name outside [KNOWN] is a fault in this tool, and throws; it never gives a null.
+ */
 class Args(argv: List<String>) {
     val flags = HashMap<String, MutableList<String>>()
     val switches = HashSet<String>()
@@ -27,7 +33,7 @@ class Args(argv: List<String>) {
         var i = 0
         while (i < argv.size) {
             val a = argv[i]
-            if (a.startsWith("--") && a.length > 2) {
+            if (a.startsWith("--") && a.length > 2 && a.substring(2).substringBefore('=') in KNOWN) {
                 val eq = a.indexOf('=')
                 when {
                     eq > 0 -> flags.getOrPut(a.substring(2, eq)) { ArrayList() } += a.substring(eq + 1)
@@ -41,16 +47,173 @@ class Args(argv: List<String>) {
         for (k in flags.keys) if (k in SECRET_FLAGS) throw CliError("--$k: secrets are never taken on the command line; use --$k-file or the environment", 2)
     }
 
-    fun opt(name: String): String? = flags[name]?.lastOrNull()
-    fun all(name: String): List<String> = flags[name] ?: emptyList()
-    fun has(name: String): Boolean = name in switches
+    fun opt(name: String): String? = flags[known(name)]?.lastOrNull()
+    fun all(name: String): List<String> = flags[known(name)] ?: emptyList()
+    fun has(name: String): Boolean = known(name) in switches
     fun pos(i: Int, what: String): String = positional.getOrNull(i) ?: throw CliError("missing $what", 2)
-    val single: Map<String, String> get() = flags.mapValues { it.value.last() }
+
+    /** Each flag's last value, as [Secrets] reads them. A read of a name outside [KNOWN] throws, as [opt]'s does. */
+    val single: Map<String, String> get() = KnownOnly(flags.mapValues { it.value.last() })
+
+    /** The map of [single]. Asking [get] or [containsKey] for a name outside [KNOWN] is a fault in this tool, and throws. */
+    private class KnownOnly(private val m: Map<String, String>) : Map<String, String> by m {
+        override fun get(key: String): String? = m[known(key)]
+        override fun containsKey(key: String): Boolean = m.containsKey(known(key))
+    }
 
     companion object {
         val SWITCHES = setOf("json", "yes", "help", "accept", "decline", "uncompared", "age-confirm", "operator-recovery", "i-understand", "dry-run", "cancel", "under-minimum-age", "check", "all")
         /** Flags that would put a secret in the process list or the shell history (design §12). */
         val SECRET_FLAGS = setOf("password", "new-password", "passphrase", "backup-passphrase", "totp", "kit", "seed", "code-secret", "mailbox-value")
+
+        /** What [Secrets] reads, each also as `--<name>-file PATH` or `--<name>-env NAME` ([Secrets.read], [Secrets.given]). */
+        val SECRET_SOURCES = setOf("password", "new-password", "totp", "code", "backup-passphrase", MailboxValue.NAME)
+
+        /** The flags that take a value and that a command reads ([opt], [all]). Three of the [SWITCHES] are read with [opt] too. */
+        val VALUE_FLAGS = setOf(
+            // The global options (Cli.runWith, Ctx), the link (linkArg) and the password's file.
+            "home", "origin", "connect", "email", "account", "trust-card", "device-name", "link-file", "password-file",
+            // The commands' own (Commands, Restore).
+            "name", "kit-out", "kit-file", "account-id", "move-to", "recovery-fp", "confirm", "confirm-email", "file", "id",
+            "share", "hours", "kind", "role", "code", "days", "items", "bytes", "vaults", "links", "new-password-file",
+            "new-password-env", "reason", "out", "sealed-file", "since", "type", "user", "after", "to-user", "to-key", "backup",
+        )
+
+        /** Every name that is an option, the refused [SECRET_FLAGS] too. `--NAME` with any other name is a positional word. */
+        val KNOWN: Set<String> = SWITCHES + SECRET_FLAGS + VALUE_FLAGS + SECRET_SOURCES.flatMap { listOf("$it-file", "$it-env") }
+
+        /** [name], where [KNOWN] has it. A read of any other name is a fault in this tool, never the person's, and throws. */
+        internal fun known(name: String): String {
+            check(name in KNOWN) { "a fault in andvari-cli, not in what you typed: its own list of options (Args.KNOWN) has no --$name" }
+            return name
+        }
+    }
+}
+
+/**
+ * How many positional words each command reads, its own included: the `pos`, `positional`, `linkArg`, `vaultArg` and
+ * `contactArg` reads of [Commands.dispatch] and of what it calls. Two kinds of word stop a command here, with exit 2,
+ * before the home is opened or locked and before anything is written or sent ([Cli.runWith]): a word that starts with
+ * `--` and names no option ([Args] keeps it a positional word), unless it stands where one of the three commands in
+ * [ID_SLOTS] takes an id and has the shape of one; and a word past the most that the command reads ([most]). A refusal
+ * says back no word that was typed, except the command's own words where this table knows them ([own]).
+ */
+internal object Positionals {
+    /** The commands that read no word after their own. */
+    private val ALONE = setOf(
+        "sign-up", "sign-in", "upgrade-sign-in", "sign-out", "whoami", "forget-server", "forget-earlier-account", "sync",
+        "contacts", "restore", "seed", "check",
+    )
+
+    /** The commands of one word that read more words than their own, with the reads each rests on. */
+    private val ONE_WORD = mapOf(
+        // A link, as a word or as `-`, unless --link-file gives it (linkArg). For link-device, also the word show.
+        "enrol" to 2, "link-device" to 2,
+        // share V CONTACT (vaultArg, contactArg).
+        "share" to 3,
+    )
+
+    /**
+     * The commands whose second word says what they do, each with every second word that it takes in [Commands] (the
+     * operator's enrol included). With one of those a command reads 2 words in all, unless [MOST] names more or [most]
+     * counts the text of a hand-over. After any other second word nothing is counted: the command gives its own answer.
+     */
+    private val TWO_WORDS = mapOf(
+        "operator" to setOf(
+            "enrol", "accounts", "status", "audit", "policy", "recovery-requests", "disable", "enable", "delete", "devices",
+            "revoke-device", "quota", "escrow", "hand-over", "fulfil",
+        ),
+        "card" to setOf("show", "sign", "rotation", "follow"),
+        "link" to setOf("create", "list", "revoke", "open", "answers", "code", "compare"),
+        "vault" to setOf(
+            "list", "create", "add", "role", "remove", "leave", "delete", "send-deletion", "keep", "restore", "offer", "cancel",
+            "accept", "incoming",
+        ),
+        "item" to setOf("list", "get", "put", "delete"),
+        "recover" to setOf("kit", "assist"),
+        "recovery" to setOf("show", "operator", "private"),
+        "recovery-requests" to setOf("list", "veto"),
+        "account" to setOf(
+            "password", "identity-step", "kit", "devices", "revoke-device", "require-link", "delete", "quota", "signing-key",
+            "operator-accept",
+        ),
+    )
+
+    /** The most words that a sub-command of [TWO_WORDS] reads, where that is more than 2. For the hand-over, see [most]. */
+    private val MOST = mapOf(
+        // A link, as a word or as `-`, unless --link-file gives it (linkArg).
+        "operator enrol" to 3, "link open" to 3,
+        // link revoke ID (pos); link code CONTACT and link compare CONTACT (contactArg).
+        "link revoke" to 3, "link code" to 3, "link compare" to 3,
+        // vault create NAME, and V for the others (pos, vaultArg); a CONTACT too for add, role, remove and offer; a ROLE for role.
+        "vault create" to 3, "vault add" to 4, "vault role" to 5, "vault remove" to 4, "vault leave" to 3, "vault delete" to 3,
+        "vault send-deletion" to 3, "vault keep" to 3, "vault restore" to 3, "vault offer" to 4, "vault cancel" to 3,
+        "vault accept" to 3, "vault incoming" to 3,
+        // item: V for each (vaultArg), and the item ID for get and delete (pos).
+        "item list" to 3, "item get" to 4, "item put" to 3, "item delete" to 4,
+        // recovery-requests veto ID (pos).
+        "recovery-requests veto" to 3,
+        // account revoke-device ID, account require-link on or off (pos).
+        "account revoke-device" to 3, "account require-link" to 3,
+        // operator policy show or set (positional), and the account E or the ID of the others (pos).
+        "operator policy" to 3, "operator disable" to 3, "operator enable" to 3, "operator delete" to 3, "operator devices" to 3,
+        "operator revoke-device" to 3, "operator quota" to 3, "operator escrow" to 3, "operator fulfil" to 3,
+    )
+
+    /**
+     * The three commands that take an id which can start with `--`, each with the index of that id among its words: 16
+     * bytes in base64url, 22 characters, made by a server (a recovery request's) or by a device (a link's). About one in
+     * 4,096 starts with `--`. A `--` word that names no option is taken there only in that shape ([refusal]).
+     */
+    private val ID_SLOTS = mapOf(
+        listOf("operator", "fulfil") to 2,
+        listOf("recovery-requests", "veto") to 2,
+        listOf("link", "revoke") to 2,
+    )
+
+    /**
+     * The most positional words that the command of [a] reads, its own included. Null where nothing is counted: for a
+     * first word that [Commands.dispatch] does not know, and for a second word that [TWO_WORDS] does not have for its
+     * command. [Commands] has its own answer to both.
+     */
+    fun most(a: Args): Int? {
+        val p = a.positional
+        val first = p.firstOrNull() ?: return null
+        if (first in ALONE) return 1
+        ONE_WORD[first]?.let { return it }
+        val subs = TWO_WORDS[first] ?: return null
+        val second = p.getOrNull(1) ?: return 1
+        if (second !in subs) return null
+        // operator hand-over: TEXT is the third word unless --accept=TEXT gives it. Without --accept the command reads no
+        // TEXT, and its own answer says that --accept is missing.
+        if (first == "operator" && second == "hand-over") return if (a.opt("accept") == null) 3 else 2
+        return MOST["$first $second"] ?: 2
+    }
+
+    /**
+     * The refusal (exit 2) of a word that starts with `--` and names no option, unless it stands where an id goes and has
+     * the shape of one ([ID_SLOTS]); else of the words past the most that the command of [a] reads ([most]), or null.
+     */
+    fun refusal(a: Args): CliError? {
+        val p = a.positional
+        val slot = ID_SLOTS[p.take(2)]?.takeIf { it < p.size && io.silencelen.andvari.core.trust.TrustGrammar.isB64_16(p[it]) }
+        // Neither refusal says back a word that was typed, except the command's own words where this table knows them
+        // ([own]): any other word can be a link or a secret. A lone `--` is a word like any other.
+        if (p.indices.any { it != slot && p[it].startsWith("--") && p[it].length > 2 }) {
+            return CliError("unknown option: check the words that start with --. Nothing was sent or changed (andvari-cli --help)", 2)
+        }
+        val most = most(a) ?: return null
+        if (p.size <= most) return null
+        return CliError("too many words after `${own(p).joinToString(" ")}`. Nothing was sent or changed (andvari-cli --help)", 2)
+    }
+
+    /** The command's own words that this table knows: its first word, and its second where that is one of [TWO_WORDS]'s. */
+    private fun own(p: List<String>): List<String> {
+        val first = p.firstOrNull() ?: return emptyList()
+        if (first in ALONE || first in ONE_WORD) return listOf(first)
+        val subs = TWO_WORDS[first] ?: return emptyList()
+        val second = p.getOrNull(1)
+        return if (second != null && second in subs) listOf(first, second) else listOf(first)
     }
 }
 
@@ -200,6 +363,10 @@ object Cli {
             if (a.has("help") || a.positional.isEmpty()) {
                 HELP.lines().forEach(Term(out)::say); if (a.positional.isEmpty() && !a.has("help")) 2 else 0
             } else {
+                // A word that starts with "--" and names no option ([Args] keeps it positional), unless it has the shape of
+                // an id where one goes, or a word past the most that the command reads, stops the command here with exit 2,
+                // before the home is opened or locked and anything is written or sent ([Positionals]). The help comes first.
+                Positionals.refusal(a)?.let { throw it }
                 val homeDir = File(a.opt("home") ?: env("ANDVARI_CLI_HOME") ?: (System.getProperty("user.home") + "/.andvari-cli"))
                 val dials = a.positional.first() !in DIALS_NOTHING
                 // A home that is not there yet is made only once its key file is known not to be a link, so that refusal

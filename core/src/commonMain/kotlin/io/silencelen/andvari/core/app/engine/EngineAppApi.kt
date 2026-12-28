@@ -724,7 +724,24 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * copy, memory otherwise (and then what was on disk for the account goes).
      */
     internal val stores: io.silencelen.andvari.core.app.content.ContentStores by lazy {
-        (engine.contentStores ?: io.silencelen.andvari.core.app.content.ContentStores(crypto, null)).also { it.unsavedGone = unsavedKept::gone }
+        (engine.contentStores ?: io.silencelen.andvari.core.app.content.ContentStores(crypto, null)).also {
+            it.unsavedGone = unsavedKept::gone
+            // No key is published for an account whose deletion has an outcome not known yet, or whose deletion the server
+            // answered and this device has not finished removing ([EngineAccountSettings.finishWaits]), both kept durably,
+            // so after a restart too: nothing is sealed to an account that may be, or is, gone. A deletion the server answered
+            // in this run bars it too where its mark could not be written ([EngineAccountSettings.deletedHere]), and so does
+            // a deletion whose outcome is not known in this run of the app, mark or none ([EngineAccountSettings.undecided]).
+            // Once an outcome is known not to be a deletion, the next read of the queue publishes it. The key names its
+            // server by the canonical address: the account kept here is read that way too.
+            it.keyBarred = { origin, userId ->
+                accountSettingsPart.deletionOutcomeUnknown(origin, userId) || accountSettingsPart.finishWaits(origin, userId) ||
+                    accountSettingsPart.deletedHere(origin, userId) || accountSettingsPart.undecided(origin, userId) ||
+                    keeper.session?.let { s ->
+                        s.userId == userId && io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(s.origin) == origin &&
+                            (accountSettingsPart.deletionOutcomeUnknown(s.origin, s.userId) || accountSettingsPart.finishWaits(s.origin, s.userId))
+                    } == true
+            }
+        }
     }
 
     /** The records of what a lock overtook that outlast their account's end here, for "Forget this server" ([dropHeldAt]). */
@@ -743,14 +760,29 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * "Move everything" runs (each counted as one: its record holds what was copied, not what is left to copy), so they are
      * counted whatever [byIdToo] says. A part that cannot be read now makes the whole "cannot tell", never a smaller number.
      * [heldStoreGoes]: false where the end leaves the account's held store as it is ("Keep me signed in" turned off): the
-     * changes parked in it that the open vault does not show stay, so they are not counted.
+     * changes parked in it that the open vault does not show stay, so they are not counted. [movesToo]: false where the
+     * unfinished "Move everything" runs are left out, because the held account's card counts them each time it is made
+     * ([heldAsOperator]).
      */
-    internal fun unsentForForgetting(origin: String, userId: String, byIdToo: Boolean = true, heldStoreGoes: Boolean = true): Int? {
+    internal fun unsentForForgetting(origin: String, userId: String, byIdToo: Boolean = true, heldStoreGoes: Boolean = true, movesToo: Boolean = true): Int? =
+        waitingEntries(origin, userId, byIdToo, heldStoreGoes, movesToo)?.size
+
+    /**
+     * What [unsentForForgetting] counts, entry by entry, so that a yes covers the very changes its question counted, and no
+     * others at the same number ([io.silencelen.andvari.core.app.CountedEntries.changes]): each change by its kind and its id
+     * with a digest of what lies under it ([entriesOf]). Among them is what a lock or the server's end kept in memory for a
+     * copy held in memory only, while no opening has taken it back ([waitingAcrossLock]): each of the person's own ends drops
+     * that too. Null where the number is null.
+     */
+    internal fun waitingEntries(
+        origin: String, userId: String, byIdToo: Boolean = true, heldStoreGoes: Boolean = true, movesToo: Boolean = true,
+    ): Map<String, String>? {
         // A copy a followed move could not rename, held at a former address and deleted with this end, may still hold
         // changes the server does not have: what it holds cannot be told apart from what the move carried.
         if (leftBehindAt(origin, userId)) return null
         val v = vault?.takeIf { !it.closed && it.origin == origin && it.userId == userId }
-        val items: Int = when {
+        val across = waitingAcrossLock?.takeIf { it.origin == origin && it.userId == userId }?.let { unsentRows(it) }.orEmpty()
+        val items: Map<String, String> = when {
             v != null -> {
                 // A vault open in memory beside the account's own copy at rest (one an opening could not take, read or
                 // delete): the end deletes that copy too, so what waits in it counts, each change once.
@@ -762,23 +794,62 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
                 // taken away; or the whole store, still kept beside a copy at rest or in memory): an end that removes the
                 // store removes them too. A store that cannot be read makes it "cannot tell".
                 val queued = runCatching {
-                    unsentOf(joined(v.queued(), beside)!!, if (heldStoreGoes) v.parkedOutOfSight() else emptyList())
+                    unsentRows(v.queued()) + beside?.let { unsentRows(it) }.orEmpty() + if (heldStoreGoes) v.parkedOutOfSight() else emptyList()
                 }.getOrNull() ?: return null
                 // A conflict copy of an item with files that waits (kept with its files in the copy) is one change more.
-                val copies = runCatching { v.items.conflictCopiesWaiting() }.getOrNull() ?: return null
+                val copies = runCatching { v.items.conflictCopyEntries() }.getOrNull() ?: return null
                 // A save from the weak-password offer whose put went and whose answer was lost is one change more, as the
                 // quit counts it ([waitingInMemory]).
-                queued + (v.content.keptSavesWaiting() ?: return null) + (v.content.movesWaiting() ?: return null) + copies +
-                    (v.content.offerSendsWaiting() ?: return null)
+                changesOf(queued + across) + entriesOf("save", v.content.keptSaveEntries() ?: return null) +
+                    entriesOf("move", v.content.moveEntries() ?: return null) + entriesOf("copy", copies) +
+                    entriesOf("offer", v.content.offerSendEntries() ?: return null)
             }
-            // No copy and no kept records: only the held copies a rule's removal kept apart ([EngineHeldStore]) may hold
-            // changes, each parked one counted as the holding area's are (read without the keys).
-            (origin to userId) !in held() -> EngineHeldStore.counts(this, origin, userId).second
+            // No copy and no kept records. What can still wait are the changes parked in the held copies that a rule's removal
+            // kept apart ([EngineHeldStore]), each counted as the holding area's are (read without the keys), and what a lock
+            // kept in memory. A store that cannot be read now makes it "cannot tell"; so do kept saves that this process holds
+            // in memory, sealed, while no vault is open.
+            (origin to userId) !in held() -> {
+                if (stores.holdsKeptInMemory(origin, userId)) return null
+                changesOf((runCatching { EngineHeldStore.parked(this, origin, userId) }.getOrNull() ?: return null) + across)
+            }
             else -> return null
         }
-        val moving = EngineSharedVaults.unfinishedMovesCounted(engine.state, origin, userId) ?: return null
-        val signed = if (byIdToo) signedUnsentLogRecords(userId, strict = true)?.size ?: return null else 0
+        val moving = if (!movesToo) emptyMap<String, String>() else entriesOf("run", EngineSharedVaults.unfinishedMoveEntries(engine.state, origin, userId) ?: return null)
+        val signed = if (byIdToo) signedUnsentEntries(userId) ?: return null else emptyMap<String, String>()
         return items + moving + signed
+    }
+
+    /** [parts] as one; null where one of them cannot be told, never a smaller whole. */
+    private fun whole(parts: List<Map<String, String>?>): Map<String, String>? =
+        if (null in parts) null else parts.filterNotNull().fold(emptyMap<String, String>()) { all, part -> all + part }
+
+    /**
+     * [found], by id, as entries of [kind]: under each its digest only. What is digested is ids, revisions and sealed bytes,
+     * never what the person typed, so an entry says nothing of what an item holds, also after a lock.
+     */
+    private fun entriesOf(kind: String, found: Map<String, String>): Map<String, String> =
+        found.entries.associate { (id, what) -> "$kind|$id" to io.silencelen.andvari.core.crypto.Bytes.toB64(crypto.sha256(what.encodeToByteArray())) }
+
+    /**
+     * The changes in [rows], waiting in a queue or parked with a kept vault, as entries ([entriesOf]): each change once, by its
+     * id, with every row that holds it (one change can lie in the copy at rest and in memory). Of a row: its op, its vault and
+     * item, the revision it goes from and, where it is a put, the sealed item.
+     */
+    private fun changesOf(rows: List<io.silencelen.andvari.core.model.Mutation>): Map<String, String> =
+        entriesOf("change", rows.groupBy { it.mutationId }.mapValues { (_, held) ->
+            held.map { m -> "${m.op}|${m.vaultId}|${m.itemId}|${m.baseItemRev}|${m.item?.formatVersion}|${m.item?.attachmentIds}|${m.item?.blob}" }
+                .distinct().sorted().joinToString("\n")
+        })
+
+    /**
+     * [userId]'s signed changes to shared vaults that wait ([signedUnsentLogRecords]) as entries, each with its signed entry
+     * ([io.silencelen.andvari.core.client.log.StoredVaultLogs.heldMark]); null where one cannot be read now.
+     */
+    private fun signedUnsentEntries(userId: String): Map<String, String>? {
+        val keys = signedUnsentLogRecords(userId, strict = true) ?: return null
+        return entriesOf(io.silencelen.andvari.core.app.CountedEntries.SIGNED, keys.associateWith { k ->
+            io.silencelen.andvari.core.client.log.StoredVaultLogs.heldMark(runCatching { engine.state.get(k) }.getOrElse { return null })
+        })
     }
 
     /**
@@ -797,7 +868,7 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * The records of [userId]'s signed changes to shared vaults that wait to be sent, one per vault: those the engine's
      * index names and those of the same form it does not name (a store written part-way). Where the store lists its keys,
      * only records that exist (an index entry with no record holds nothing to send). The forgetting counts exactly these
-     * and removes exactly these ([dropSignedUnsentLogChanges]). [strict], for a count: null where the index or the list of
+     * and removes exactly these ([signedUnsentGo]). [strict], for a count: null where the index or the list of
      * keys cannot be read now (the count cannot be made); otherwise what could be read.
      */
     private fun signedUnsentLogRecords(userId: String, strict: Boolean = false): Set<String>? {
@@ -817,13 +888,127 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     }
 
     /**
-     * The forgetting after a deletion whose outcome is not known: [userId]'s signed changes to shared vaults that were never
-     * sent (or whose sending is not known) go, with their index; nothing else the engine keeps for the account.
+     * The signed changes to shared vaults of [accounts] that were never sent (or whose sending is not known) go, with their
+     * indexes, in one write ([io.silencelen.andvari.core.client.DeviceState.removeAll]): all of them go, or none does. So none
+     * is left behind that the next change to its vault would send first. Nothing else the engine keeps for these accounts
+     * goes. False where this device refused the write, or cannot read now which they are.
      */
-    internal fun dropSignedUnsentLogChanges(userId: String) {
-        val st = engine.state
-        for (k in signedUnsentLogRecords(userId).orEmpty()) runCatching { st.set(k, null) }
-        runCatching { st.set("ovh.log|$userId|pending-index", null) }
+    private fun signedUnsentGo(accounts: Collection<String>): Boolean {
+        val keys = accounts.flatMap { (signedUnsentLogRecords(it, strict = true) ?: return false) + "ovh.log|$it|pending-index" }
+        return keys.isEmpty() || runCatching { engine.state.removeAll(keys) }.isSuccess
+    }
+
+    /**
+     * The user ids of the accounts whose signed changes to shared vaults wait here, read from the records themselves. An
+     * account that signed out here is among them: a sign-out keeps them for its next sign-in. Empty where the store does not
+     * list its keys; null where it cannot list them now.
+     */
+    private fun withSignedUnsentLogChanges(): Set<String>? {
+        val keys = runCatching { engine.state.keys() }.getOrElse { return null } ?: return emptySet()
+        return keys.filter { it.startsWith("ovh.log|") && it.endsWith("|pending") }.mapTo(LinkedHashSet()) { it.removePrefix("ovh.log|").substringBefore('|') }
+    }
+
+    /**
+     * The signed changes to shared vaults that "Forget this server" at [origin] takes of accounts that signed out here
+     * (neither [kept] nor held there), as entries ([signedUnsentEntries]). It takes none of an account that something else
+     * here still ties ([knownAfterItsEnd]). Null where this device cannot tell.
+     */
+    private fun signedOfTheSignedOut(origin: String, kept: String?): Map<String, String>? {
+        val signedOut = (withSignedUnsentLogChanges() ?: return null) - heldAt(origin).toSet() - setOfNotNull(kept)
+        val out = LinkedHashMap<String, String>()
+        for (u in signedOut) {
+            val tied = knownAfterItsEnd(u, origin, null) ?: return null
+            if (!tied) out += signedUnsentEntries(u) ?: return null
+        }
+        return out
+    }
+
+    /**
+     * "Forget this server" at [origin] (or at a moved server's new address), once the key is held back ([keyHeldThrough]) and
+     * a vault open there is closed: everything that its question counted as lost goes, before the end's own first mark.
+     * First the signed changes to shared vaults, of the account kept, of every account held there and of those that signed
+     * out here, where the end takes them ([knownAfterItsEnd] says no; where an account stays known, or may, the end decides).
+     * Then each copy there with what waits in it and beside it ([workGoes]), the kept account's at its former addresses too,
+     * and the logins the phone caught there that [road] names. True once a look at what is still kept finds none of it.
+     * False where this device could not remove all of it: nothing more goes then, and the end is not made ([notAllRemoved]).
+     */
+    internal fun countedGoesFirst(origin: String, road: CopyRoad): Boolean = try {
+        val kept = keeper.session?.takeIf { it.origin == origin }?.userId
+        val waiting = withSignedUnsentLogChanges()
+        val there = (heldAt(origin) + listOfNotNull(kept) + waiting.orEmpty()).distinct()
+        val copies = held().filter { it.first == origin || (it.second == kept && heldAtOriginOnly(origin, it.first)) } + listOfNotNull(kept?.let { origin to it })
+        waiting != null && signedUnsentGo(there.filter { knownAfterItsEnd(it, origin, null) == false }) &&
+            copies.distinct().all { (o, u) -> workGoes(o, u, road) } &&
+            run {
+                stores.dropCaughtAt(origin, road.named)
+                noneLeft(road, caughtGoingWithForget(origin, formerAddressesForForget(origin)))
+            }
+    } finally {
+        closingAtRest = null
+    }
+
+    /**
+     * [countedGoesFirst] for the forgetting of the one account [userId] at [origin] ([former]: its former addresses there): its
+     * signed changes where [signedToo] (its question counted them), its copies, and the logins the phone caught for it that
+     * [road] names. A stopped copy that this road may not delete ([deleteCopyAtRest]) stays with everything beside it, as the
+     * end itself leaves it; where a vault was open in memory beside such a copy, what the lock kept of that vault still goes.
+     */
+    internal fun accountGoesFirst(origin: String, userId: String, former: Collection<String>, road: CopyRoad, signedToo: Boolean): Boolean = try {
+        val at = (former.filter { heldAtOriginOnly(origin, it) } + origin).distinct()
+        val goes = at.filter { road is CopyRoad.StopEnd || copyStopRead(it, userId) == false }
+        val gone = (!signedToo || signedUnsentGo(listOf(userId))) && goes.all { workGoes(it, userId, road) && noneLeft(road, stores.caughtEntries(it, userId)) }
+        if (gone && waitingAcrossLock?.let { it.userId == userId && it.origin in at } == true) waitingAcrossLock = null
+        gone
+    } finally {
+        closingAtRest = null
+    }
+
+    /**
+     * What waits of [userId] at [origin] goes by [road], as the end itself takes it ([dropDataLocked]). Where this device
+     * refuses to delete the copy, nothing else goes. True once nothing of it is left here to be sent or finished: the lines
+     * that the person has not read yet are neither, and stay for the end itself.
+     */
+    private fun workGoes(origin: String, userId: String, road: CopyRoad): Boolean {
+        // The yes waited for a run of the policy's removal to end ([policyRunOver]). Behind a new one, nothing would go now.
+        if (policyWipe.lock.held) return false
+        return try {
+            var gone = false
+            policyWipe.lock.now { gone = dropDataLocked(origin, userId, road, beforeEnd = true) }
+            val work = io.silencelen.andvari.core.app.content.ContentStores.WORK_RECORDS - io.silencelen.andvari.core.app.content.ContentStores.UNSHOWN_LINES
+            gone && !stores.workAtRest(origin, userId, work) && !stores.heldAtRest(origin, userId) &&
+                !EngineHeldStore.kept(this, origin, userId) && !EngineSharedVaults.movesKept(engine.state, origin, userId)
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * None of the caught logins that go by [road] ([CopyRoad.named]; null: every one) is among [left]. A queue that cannot be
+     * read now says nothing here and stops no forgetting: its logins stay, sealed, for their account's next sign-in here.
+     */
+    private fun noneLeft(road: CopyRoad, left: Map<String, String>?): Boolean = left.orEmpty().keys.none { id -> road.named?.let { id in it } ?: true }
+
+    /**
+     * Makes [end], the end itself, once what its yes covers is gone. Answers [refused] where it threw while the session of
+     * [userId] that it was to end is still the one kept: this device then refused the end's own first step, and the session
+     * stays. Any other throw goes on.
+     */
+    internal inline fun <R> unlessRefused(userId: String, refused: R, end: () -> R): R = try {
+        end()
+    } catch (e: Exception) {
+        if (keeper.session?.userId == userId) refused else throw e
+    }
+
+    /**
+     * A forgetting stopped because this device could not remove all that its yes covers, or refused the end's own first step:
+     * nothing more of it is made, the account stays as it stands, and the person is told. [editorNoted]: this yes noted an
+     * open editor for the first screen ([editorAtForget]); that note is taken back, since the vault closed as at a lock.
+     */
+    internal fun notAllRemoved(editorNoted: Boolean = false): PlainResult {
+        editorGoneAtForget = false
+        if (editorNoted) editorNotKeptClosed()
+        publish()
+        return PlainResult.NOT_ALL_REMOVED
     }
 
     /** The user ids whose copy or kept records this device holds at [origin] ([HELD_KEY]). */
@@ -900,7 +1085,8 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * [origin] and at every address it was held at before a followed move. An end at [origin] (a sign-out, a deletion it
      * confirmed) is that server's alone: a copy of the same account id held at another server this device still knows
      * (one that serves the same accounts, or one whose move was not followed) is that server's, and stays, with whatever
-     * waits in it unsent ([heldAtOriginOnly]).
+     * waits in it unsent ([heldAtOriginOnly]). At a forgetting that the person confirmed, what its question counted as lost
+     * has gone before this ([countedGoesFirst], [accountGoesFirst]).
      */
     private fun dropHeld(origin: String, userId: String, road: CopyRoad): Boolean? {
         val all = held()
@@ -923,7 +1109,8 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
 
     /**
      * Every account held at [origin] goes: its server is forgotten (its records there go with its pin), by [road]: the
-     * person's "Forget this server" ([CopyRoad.StopEnd.forgettingTheServer]), or a deletion that forgets its server too.
+     * person's "Forget this server" ([CopyRoad.StopEnd.forgettingTheServer]), or a deletion that forgets its server too. At
+     * "Forget this server", what its question counted as lost has gone before this ([countedGoesFirst]).
      */
     internal fun dropHeldAt(origin: String, road: CopyRoad = CopyRoad.Other(CopyDeletion.FORGOT_SERVER)): List<String> {
         val all = held()
@@ -934,12 +1121,60 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         for ((o, u) in there) ask.keyGoneWith(o, u)
         ask.keysGoneAt(origin)
         for ((o, u) in there) if (dropData(o, u, road) == true) engine.state.set(leftKey(o, u), null)
+        // So do the caught logins of an account there that this device no longer holds: the question counted every one at
+        // that address (a sign-out over a stopped copy left them, or this forgetting was cut and is asked again).
+        if (road.caught == CaughtLoginsGo.THE_SERVERS) stores.dropCaughtAt(origin, road.named)
         // What a lock overtook of an account that signed out before (it is no longer held here) goes too.
         for (name in unsavedKept.namesAt(origin)) stores.dropUnsaved(name)
         // Nothing of the server stays: the notice of a policy's wipe there neither, whoever's it was.
         policyWipe.forgetNoticesAt(origin)
         return there.map { it.second }
     }
+
+    /**
+     * What a forgetting of [origin] deletes of the notes of what a lock or a close cut short, by kind only: those of every
+     * account held there and of the kept account there ([dropHeldAt]), each at [origin] and at every former address of it
+     * held here ([untoldOfAccount] over [formerAddresses]), and those of the accounts there that signed out before
+     * ([EngineUnsavedKept.namesAt]). The kept account's end takes its notes at those former addresses too: the session's
+     * end ([sessionGoneCaught], then [endVaultCaught]) drops what [dropHeld] takes there. Another account's note at such an
+     * address may stay, and is said all the same, which only says more. The note of the account whose vault is open here
+     * counts too ([untoldOf]).
+     */
+    internal fun untoldAtForget(origin: String): Set<io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind> {
+        val ids = held().filter { it.first == origin }.map { it.second } + listOfNotNull(keeper.session?.takeIf { it.origin == origin }?.userId)
+        return ids.distinct().flatMap { untoldOfAccount(origin, it, formerAddresses(origin, it)) }.toSet() + untoldOf(unsavedKept.namesAt(origin))
+    }
+
+    /** [untoldAtForget] for one account's end ([dropHeld]): the notes of [userId] at [origin] and at [former]. */
+    internal fun untoldOfAccount(origin: String, userId: String, former: List<String>): Set<io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind> =
+        untoldOf((former + origin).map { io.silencelen.andvari.core.client.items.ItemCacheNames.keptPrefix(crypto, it, userId) })
+
+    /**
+     * What the notes of [userId]'s account still have to tell and its sign-out at [origin] deletes, by kind only
+     * ([io.silencelen.andvari.core.app.content.ContentStores.untoldAtSignOutNamed]). It reads the notes at [origin] and at
+     * the former addresses [former], whose copies go with the sign-out too ([dropHeld]), whether the vault is open here or
+     * not. What stays for the account's next sign-in here isn't among it.
+     */
+    internal fun untoldAtSignOut(origin: String, userId: String, former: List<String>): Set<io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind> =
+        (former + origin).map { io.silencelen.andvari.core.client.items.ItemCacheNames.keptPrefix(crypto, it, userId) }.distinct()
+            .flatMap { stores.untoldAtSignOutNamed(it) }.toSet()
+
+    /**
+     * [untoldAtForget] for the deletion of [userId] ([emailNorm]) at [origin]: where no other account keeps that server
+     * known, the deletion forgets the server too, and every note there goes with it; otherwise the account's own only.
+     */
+    internal fun untoldAtDeletion(origin: String, userId: String, emailNorm: String, former: List<String>): Set<io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind> {
+        val own = untoldOfAccount(origin, userId, former)
+        val others = othersKnownAt(origin, userId, emailNorm) || held().any { it.first == origin && it.second != userId }
+        return if (others) own else own + untoldAtForget(origin)
+    }
+
+    /**
+     * What the notes named [names] still have to tell, by kind only. The note of the vault open here counts like every
+     * other, with the mark of an editor open there that holds work not saved, because the yes deletes it too.
+     */
+    private fun untoldOf(names: List<String>): Set<io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind> =
+        names.distinct().flatMap { stores.untoldNamed(it) }.toSet()
 
     /**
      * An account's data goes only when its end was the person's own completed act (a
@@ -950,32 +1185,44 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * every own act. Each end takes what its server's end takes ([dropHeld]: there and at its former addresses), with its
      * reason; an end an earlier build recorded without one is settled as a sign-out, as those builds settled every end.
      */
-    private fun settleOwnEnds(atStart: Boolean = false) {
+    private fun settleOwnEnds(atStart: Boolean = false, finishing: Pair<String, String>? = null) {
         val kept = keeper.session
         val heldNow = held()
         for (e in keeper.ownEnds()) {
             val (o, u) = e.origin to e.userId
+            // While the app starts, the end of a deletion whose mark waits is left to that deletion's finish
+            // ([EngineAccountSettings.finishWaits]): the finish writes the logins caught for the account after its yes into
+            // the mark first, then settles the end here ([finishing], the account it finishes). Settled before that, the end
+            // would take those logins unsaid wherever the start could not write them into the mark first. Once the app has
+            // started, every settling takes it, as before.
+            if (phase == AppPhase.STARTING && e.why == io.silencelen.andvari.core.client.session.SessionKeeper.OWN_END_DELETED &&
+                (o to u) != finishing && accountSettingsPart.finishWaits(o, u)
+            ) continue
             val why = when (e.why) {
                 io.silencelen.andvari.core.client.session.SessionKeeper.OWN_END_DELETED -> CopyDeletion.ACCOUNT_DELETED
                 io.silencelen.andvari.core.client.session.SessionKeeper.OWN_END_FORGOTTEN -> CopyDeletion.FORGOT_SERVER
+                io.silencelen.andvari.core.client.session.SessionKeeper.OWN_END_FORGOTTEN_ACCOUNT -> CopyDeletion.FORGOT_SERVER
                 else -> CopyDeletion.SIGNED_OUT
             }
-            // Of the logins the phone caught, the end finished here takes what the same end takes when nothing cuts it:
-            // a deletion the account's own entries, a forgetting of the server those of its
-            // server's accounts ("Forget this server", and the forgetting after a deletion whose outcome is not known, which
-            // this record does not tell apart: the one that takes fewer of another account's), a sign-out the account's own.
+            // Of the logins the phone caught, the end finished here takes what the same end takes when nothing cuts it, which
+            // is what its question counted: a deletion the account's own entries, "Forget this server" those of every account
+            // of its server, the forgetting of one account after a deletion whose outcome is not known
+            // ([io.silencelen.andvari.core.client.session.SessionKeeper.OWN_END_FORGOTTEN_ACCOUNT]) that account's own, a
+            // sign-out the account's own; and where the end's record names the ones that go
+            // ([io.silencelen.andvari.core.client.session.SessionKeeper.OwnEnd.caught]), only those: one caught since stays.
             val caught = when (e.why) {
                 io.silencelen.andvari.core.client.session.SessionKeeper.OWN_END_DELETED -> CaughtLoginsGo.THE_ACCOUNTS
                 io.silencelen.andvari.core.client.session.SessionKeeper.OWN_END_FORGOTTEN -> CaughtLoginsGo.THE_SERVERS
+                io.silencelen.andvari.core.client.session.SessionKeeper.OWN_END_FORGOTTEN_ACCOUNT -> CaughtLoginsGo.THE_ACCOUNTS
                 else -> CaughtLoginsGo.THE_ACCOUNTS
             }
             // The kept session spares the end's copies only where it is that account at that server (or a former address
             // of it): the same id kept at another server is that server's, and the end at [o] still takes what [o] held.
             val keptThere = kept != null && kept.userId == u && heldAtOriginOnly(o, kept.origin)
             // A record of an end is not the person's answer: a stopped copy stays ([deleteCopyAtRest]).
-            // A sign-out cut part-way may have let go of the held list already: what it left is taken all the same.
-            val underWay = atStart && e.why == io.silencelen.andvari.core.client.session.SessionKeeper.OWN_END_SIGNING_OUT
-            if (!keptThere && (underWay || heldNow.any { it.second == u && heldAtOriginOnly(o, it.first) })) dropHeld(o, u, CopyRoad.Other(why, caught))
+            // An end cut part-way may have let go of the held list already: what it left is taken all the same.
+            val underWay = atStart && e.why in MARKED_BEFORE_THEIR_DELETIONS
+            if (!keptThere && (underWay || heldNow.any { it.second == u && heldAtOriginOnly(o, it.first) })) dropHeld(o, u, CopyRoad.Other(why, caught, e.caught))
             // The account's own end settles "the deletion's outcome is not known yet" too (design point 4).
             accountSettingsPart.setDeletionOutcomeUnknown(o, u, false)
             keeper.ownEndSettled(o, u)
@@ -992,8 +1239,11 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         if (engine.state.get(key)?.startsWith("$userId|") == true) engine.state.set(key, null)
     }
 
-    /** [settleOwnEnds], for a deletion finished at a start ([EngineAccountSettings.settleDeletions]). */
-    internal fun settleOwnEndsNow() = settleOwnEnds()
+    /**
+     * [settleOwnEnds], for a deletion finished at a start ([EngineAccountSettings.settleDeletions]); [finishing] is that
+     * deletion's account (its origin to its user id), whose end is settled here while its mark still stands.
+     */
+    internal fun settleOwnEndsNow(finishing: Pair<String, String>? = null) = settleOwnEnds(finishing = finishing)
 
     /** Every wipe of a copy takes the one lock the policy's run holds ([EnginePolicyWipe]): it waits for a run under way. */
     /** True when the copy's file is gone (or there are no cache files), false when it stays, null when the wipe waits behind a run. */
@@ -1002,7 +1252,7 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         // A wipe that waits behind a run is recorded durably first: the held list lets go of the account at once, and a
         // stop before the run ends would otherwise forget it. The next start makes it ([ownWipesAtStart]).
         val waits = policyWipe.lock.held
-        if (waits) policyWipe.ownWipeWaits(origin, userId, why)
+        if (waits) policyWipe.ownWipeWaits(origin, userId, why, road.named)
         var gone: Boolean? = null
         policyWipe.lock.now {
             gone = dropDataLocked(origin, userId, road)
@@ -1075,13 +1325,13 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     }
 
     /**
-     * [unsentForForgetting] for an end whose sweep still knows the account where [tied] (its signed changes waiting then
-     * stay, uncounted). [tied] null, as [knownAfterItsEnd] answers where it cannot tell: the count where it is the same
-     * either way (nothing kept by the id waits), and "cannot tell" (null) where the tie decides it.
+     * [waitingEntries] for an end whose sweep still knows the account where [tied] (its signed changes waiting then
+     * stay, uncounted). [tied] null, as [knownAfterItsEnd] answers where it cannot tell: the entries where they are the same
+     * either way (nothing kept by the id waits), and "cannot tell" (null) where the tie decides them.
      */
-    private fun unsentUnderTie(origin: String, userId: String, tied: Boolean?): Int? =
-        if (tied != null) unsentForForgetting(origin, userId, byIdToo = !tied)
-        else unsentForForgetting(origin, userId, byIdToo = true)?.takeIf { it == unsentForForgetting(origin, userId, byIdToo = false) }
+    private fun waitingUnderTie(origin: String, userId: String, tied: Boolean?): Map<String, String>? =
+        if (tied != null) waitingEntries(origin, userId, byIdToo = !tied)
+        else waitingEntries(origin, userId, byIdToo = true)?.takeIf { it == waitingEntries(origin, userId, byIdToo = false) }
 
     /**
      * Whether the forgetting of the earlier account [userId], where this process keeps no session, clears the secure store's
@@ -1097,19 +1347,49 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     private fun ownWipesAtStart() {
         // A record of a wipe is not the person's answer: a stopped copy stays ([deleteCopyAtRest]), and takes nothing.
         // Of the logins the phone caught, each wipe takes the account's own entries, and no other account's (the record
-        // names the one account, whichever end it was: each account of a forgotten server has its own; a sign-out takes
-        // the account's own, as a sign-out does).
+        // names the one account, whichever end it was; each account of a forgotten server has a record of its own), and
+        // where the record names the ones that go, only those. A deletion's record has no such ids, so every one goes: those
+        // that its yes did not count are written into its mark before this ([EngineAccountSettings.recordLateAtStart]), so
+        // every one of them is said.
         for ((o, u, why) in policyWipe.ownWipesLeft()) {
-            dropData(o, u, CopyRoad.Other(why, CaughtLoginsGo.THE_ACCOUNTS))
+            dropData(o, u, CopyRoad.Other(why, CaughtLoginsGo.THE_ACCOUNTS, policyWipe.ownWipeCaught(o, u)))
         }
     }
 
     /**
      * The road by which a forgetting of an earlier account that the app's own stop cut is finished ([settleForgettings], or
      * the next confirmation under the same address): the person's confirmation is of another moment, so a stopped copy
-     * stays ([deleteCopyAtRest]); of the logins the phone caught, only the forgotten account's go, as when nothing cuts it.
+     * stays ([deleteCopyAtRest]); of the logins the phone caught, only the forgotten account's go, as when nothing cuts it,
+     * and of those only the [named] ([ForgettingMark.caught]; null: every one).
      */
-    private fun forgottenAccountRoad(): CopyRoad = CopyRoad.Other(CopyDeletion.FORGOT_SERVER, CaughtLoginsGo.THE_ACCOUNTS)
+    private fun forgottenAccountRoad(named: Set<String>? = null): CopyRoad = CopyRoad.Other(CopyDeletion.FORGOT_SERVER, CaughtLoginsGo.THE_ACCOUNTS, named)
+
+    /**
+     * A run of the policy's wipe under way is waited for before an end reads its question again for the yes: what the run
+     * changes (a vault its server says was taken away, which it keeps under "Recently removed") is then on the question, and
+     * the deletion that follows never waits behind the run. The wait counts as the app's work, so the screens show it.
+     */
+    internal suspend fun policyRunOver() {
+        if (policyWipe.lock.held) working { policyWipe.lock.idle() }
+    }
+
+    /**
+     * [end], an end the person said yes to, of [userId] at [origin] (of every account there where [userId] is null), with
+     * the key that autofill seals to held back from before its first mark at rest until it is over
+     * ([io.silencelen.andvari.core.app.content.ContentStores.holdKey]; [former]: the account's former addresses there). A
+     * login or a passkey made meanwhile is refused before its site, and the person is told there. An autofill that read the
+     * key before can still file a login after that: [CopyRoad.named] says which logins go. Where the end is refused, or the
+     * account is still the one kept here after it, its key is published again: at once, also while locked, or at the next
+     * opening where that cannot be done now ([io.silencelen.andvari.core.app.content.ContentStores.releaseKey]).
+     */
+    internal inline fun <R> keyHeldThrough(origin: String, userId: String?, former: Collection<String>, end: () -> R): R {
+        val hold = stores.holdKey(origin, userId, former)
+        try {
+            return end()
+        } finally {
+            stores.releaseKey(hold, publishAgain = keeper.session?.let { hold.keyOf(it.origin, it.userId) } == true)
+        }
+    }
 
     /**
      * The one deletion of a copy at rest (its cache file, which carries the mark of a stop): by [road]. A copy whose mark
@@ -1119,10 +1399,15 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * policy's run that forbids a copy included, whose removal stays owed. Where the
      * copy says that it is stopped, the stop is known from then on ([stopStaysAtRest]); a mark that cannot be read leaves
      * nothing known, so the next reading decides. Otherwise true when the file is gone (or there are no cache files),
-     * false when it could not be deleted. Called under the lock every wipe takes.
+     * false when it could not be deleted. A copy that this very forgetting deleted before ([CopyRoad.copiesGone]) is not
+     * deleted a second time where the platform says that none lies there. Where it says that one may, or can't tell, a copy
+     * may lie there again, and it goes as any other. Called under the lock every wipe takes.
      */
     internal fun deleteCopyAtRest(origin: String, userId: String, road: CopyRoad): Boolean? {
         val files = engine.cacheFiles ?: return true
+        if ((origin to userId) in road.copiesGone &&
+            runCatching { files.copyMayBeAtRest(EngineVault.cacheName(this, origin, userId)) }.getOrNull() == false
+        ) return true
         if (road !is CopyRoad.StopEnd) {
             val stopped = copyStopRead(origin, userId)
             if (stopped == true) stopStaysAtRest(origin, userId)
@@ -1160,9 +1445,13 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     /**
      * [dropData] under the lock; true when the cache file is gone (or there are no cache files). A stopped copy that
      * [road] may not delete ([deleteCopyAtRest]) loses nothing: its file, its kept records, the save queue and its
-     * records stay, and it stays held; false then.
+     * records stay, and it stays held; false then. [beforeEnd]: the first step of a forgetting, which may still stop there
+     * ([workGoes]). Where this device refused to delete the file, nothing else goes; otherwise what the account still has to
+     * tell the person stays, its unread lines and the notice of a rule's removal, until the end itself takes it.
      */
-    private fun dropDataLocked(origin: String, userId: String, road: CopyRoad, memoryToo: Boolean = true, counted: CountedRecords? = null): Boolean {
+    private fun dropDataLocked(
+        origin: String, userId: String, road: CopyRoad, memoryToo: Boolean = true, counted: CountedRecords? = null, beforeEnd: Boolean = false,
+    ): Boolean {
         val why = road.why ?: return false
         val gone = deleteCopyAtRest(origin, userId, road)
         if (gone == null) {
@@ -1170,6 +1459,8 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
             noteHeld(origin, userId)
             return false
         }
+        if (!gone && beforeEnd) return false
+        if (beforeEnd) road.copiesGone += origin to userId
         // The person's own end takes the copy, and with it any wipe still owed for it, and the held copies a rule's removal
         // kept apart from the copy ([EngineHeldStore]): a policy's removal never takes them.
         if (why != CopyDeletion.POLICY_FORBIDS_OFFLINE_COPY) {
@@ -1180,9 +1471,10 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         forgetStopOf(origin, userId)
         forgetFailedOpeningOf(origin, userId)
         // After an account's deletion, or forgetting it with its server, nothing of it stays: its notice neither. A
-        // sign-out keeps it (the person reads it at the next sign-in or on the first screen).
-        if (why == CopyDeletion.ACCOUNT_DELETED || why == CopyDeletion.FORGOT_SERVER) policyWipe.forgetNotice(origin, userId)
-        dropKeptRecords(origin, userId, road, memoryToo, counted)
+        // sign-out keeps it (the person reads it at the next sign-in or on the first screen). [beforeEnd], it stays too, with
+        // the account's unread lines: the end itself takes them.
+        if (!beforeEnd && (why == CopyDeletion.ACCOUNT_DELETED || why == CopyDeletion.FORGOT_SERVER)) policyWipe.forgetNotice(origin, userId)
+        dropKeptRecords(origin, userId, road, memoryToo, counted, linesStay = beforeEnd)
         return gone
     }
 
@@ -1202,8 +1494,13 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         // What a lock kept in memory of that account goes with the person's own end (the policy's wipe is of the copy at
         // rest only: what waits in memory is not part of it, and is sent after the next unlock).
         if (why != CopyDeletion.POLICY_FORBIDS_OFFLINE_COPY && waitingAcrossLock?.let { it.origin == origin && it.userId == userId } == true) waitingAcrossLock = null
-        // The logins the phone caught wait outside the copy and its backup file: the road says which go ([CopyRoad.caught]).
-        if (memoryToo && linesStay) stores.dropKeepingLines(origin, userId, why, road.caught) else if (memoryToo) stores.drop(origin, userId, why, road.caught) else stores.dropAtRest(origin, userId)
+        // The logins the phone caught wait outside the copy and its backup file: the road says which go ([CopyRoad.caught],
+        // [CopyRoad.named]).
+        when {
+            !memoryToo -> stores.dropAtRest(origin, userId)
+            linesStay -> stores.dropKeepingLines(origin, userId, why, road.caught, road.named)
+            else -> stores.drop(origin, userId, why, road.caught, road.named)
+        }
         // The person's own end takes this device's record of the shared vaults it adopted: an accept after the next sign-in
         // waits for a read of the history (the policy's wipe is of the copy only).
         if (why != CopyDeletion.POLICY_FORBIDS_OFFLINE_COPY) io.silencelen.andvari.core.client.log.StoredVaultLogs.dropAdoptions(engine.state, userId)
@@ -1333,9 +1630,11 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     }
 
     /**
-     * An open editor held work not saved yet as the person's Forget this server closed the vault ([editorAtForget]): in
-     * this process's memory only, with no account and nothing at rest. The first screen that follows says it
-     * ([io.silencelen.andvari.core.app.EntryScreen.FirstRun.editorNotKeptAtForget]); taken there ([sessionGoneCaught]).
+     * An open editor held work not saved yet as the person's Forget this server closed the vault ([editorAtForget]): noted
+     * in this process's memory, with no account, for the first screen that follows
+     * ([io.silencelen.andvari.core.app.EntryScreen.FirstRun.editorNotKeptAtForget]), which takes it ([sessionGoneCaught]).
+     * Its record at rest ([EDITOR_NOT_KEPT_KEY]) names nothing and has each later first screen say the line, until the
+     * line's own dismiss.
      */
     private var editorGoneAtForget = false
 
@@ -1343,11 +1642,300 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * Forget this server closes the vault next: an open editor is noted, gated as a lock's ([editorGoneAtForget]). The
      * server's end may have closed the vault just before, under the person's Forget: the editor that end noted for its
      * lock screen ([editorNotKept]), not yet reported said there, is the editor the forgetting drops too, for the
-     * forgetting clears the account's note with its server.
+     * forgetting clears the account's note with its server. True where this call wrote the record, so that a forgetting that
+     * stops takes back its own ([notAllRemoved]) and leaves an earlier one's.
      */
-    internal fun editorAtForget() {
+    internal fun editorAtForget(): Boolean {
         val open = runCatching { vault?.takeIf { !it.closed }?.content?.editorAtForget() == true }.getOrDefault(false)
         editorGoneAtForget = open || serverEndNotedEditorUnsaid()
+        // The record is written before the close drops that work, so a stop between the two leaves the record. One from an
+        // earlier Forget stays: only the line's own dismiss takes it ([editorNotKeptClosed]).
+        val owed = editorNotKeptOwed()
+        if (editorGoneAtForget) runCatching { engine.state.set(EDITOR_NOT_KEPT_KEY, "1") }
+        return editorGoneAtForget && !owed
+    }
+
+    /**
+     * Whether the first screen owes the line that Forget this server didn't keep an editor's work: its record is at rest
+     * ([EDITOR_NOT_KEPT_KEY]). While it is, each first screen says the line ([EngineEntry.reset]), a start's too. False if
+     * it can't be read now.
+     */
+    internal fun editorNotKeptOwed(): Boolean = runCatching { engine.state.get(EDITOR_NOT_KEPT_KEY) != null }.getOrDefault(false)
+
+    /**
+     * The person closed the editor's line on the first screen on show ([EngineEntry.dismissEditorNotKept]): its record goes.
+     * If it can't be removed now, it stays, and the next first screen says the line again.
+     */
+    internal fun editorNotKeptClosed() {
+        runCatching { engine.state.set(EDITOR_NOT_KEPT_KEY, null) }
+    }
+
+    /**
+     * One entry of [SIGN_OUT_MARK_KEY]: the person's sign-out of [userId]'s session at [origin], on this device's entry
+     * [deviceId] there, is [SIGN_OUT_UNDER_WAY] or [SIGN_OUT_UNCONFIRMED]. Never shown.
+     */
+    private class SignOutMark(val state: String, val origin: String, val userId: String, val deviceId: String) {
+        fun line(): String = listOf(state, origin, userId, deviceId).joinToString("|")
+    }
+
+    /** Whether [m] is the entry of [s]: the same account at the same server, on the same device entry there. */
+    private fun signOutMarkIsOf(m: SignOutMark, s: io.silencelen.andvari.core.client.session.KeptSession): Boolean =
+        m.userId == s.userId && m.deviceId == s.deviceId && signOutMarkSameServer(m.origin, s.origin)
+
+    /** Whether [a] and [b] name the same server, as written or once made canonical. False where they can't be read. */
+    private fun signOutMarkSameServer(a: String, b: String): Boolean = a == b || runCatching {
+        io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(a) == io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(b)
+    }.getOrDefault(false)
+
+    /**
+     * [SIGN_OUT_MARK_KEY]'s entries, one on each line. An entry that can't be read counts as one not confirmed that names no
+     * account, like a blank one ([signOutMarksNameLess]): the notice is owed for it until the notice's own dismiss. Throws if
+     * the device state can't be read now.
+     */
+    private fun signOutMarks(): List<SignOutMark> {
+        val text = engine.state.get(SIGN_OUT_MARK_KEY) ?: return emptyList()
+        return text.split(SIGN_OUT_MARK_LINE).filter { it.isNotEmpty() }.map { line ->
+            val f = line.split("|")
+            if (f.size == 4 && (f.first() == SIGN_OUT_UNDER_WAY || f.first() == SIGN_OUT_UNCONFIRMED)) SignOutMark(f[0], f[1], f[2], f[3])
+            else SignOutMark(SIGN_OUT_UNCONFIRMED, "", "", "")
+        }
+    }
+
+    /** Writes [marks] at rest, or removes the record if none is left. Throws if it can't be written now. */
+    private fun setSignOutMarks(marks: List<SignOutMark>) {
+        engine.state.set(SIGN_OUT_MARK_KEY, marks.joinToString(SIGN_OUT_MARK_LINE) { it.line() }.ifEmpty { null })
+    }
+
+    /**
+     * [marks] without each unconfirmed entry that reads the same as an earlier one. The one notice stands for all of
+     * them, and its dismiss takes them together, so one line is enough. An entry that is still under way always keeps a
+     * line of its own, even if it reads the same as another one, because the end of its sign-out changes one line only
+     * ([signOutMarkAfter]).
+     */
+    private fun signOutMarksFolded(marks: List<SignOutMark>): List<SignOutMark> {
+        val seen = HashSet<String>()
+        return marks.filter { it.state != SIGN_OUT_UNCONFIRMED || seen.add(it.line()) }
+    }
+
+    /** A sign-out of the kept session [s] begins: an entry of its own says so, unless that session has one already. */
+    private fun signOutMarkUnderWay(s: io.silencelen.andvari.core.client.session.KeptSession) {
+        try {
+            val now = signOutMarks()
+            if (now.none { signOutMarkIsOf(it, s) }) setSignOutMarks(now + SignOutMark(SIGN_OUT_UNDER_WAY, s.origin, s.userId, s.deviceId))
+        } catch (_: Exception) {
+            // The sign-out goes on. What comes of it is still kept after it ([signOutMarkAfter]), or said in this run.
+        }
+    }
+
+    /**
+     * Keeps at rest what came of the sign-out of the kept session [s]. If its server did not confirm it, or this device
+     * never learned the outcome (null), that session's entry is owed until the notice's own dismiss. If the server ended the
+     * session, every entry of that account's device entry there goes: a logout ends all the sessions of that device entry.
+     * With no session kept, only an entry still under way goes. Every other entry stays.
+     *
+     * While this sign-out was under way, its entry may have been rewritten with less in it, or taken away
+     * ([signOutMarksChanged]). If it was taken away, nothing is written. If it was rewritten, it is owed as it reads now
+     * if the server did not confirm the sign-out, or if this device never learned the outcome. Otherwise it goes only if
+     * it still says under way. One that already said not confirmed stays, because its line may stand for another
+     * sign-out too ([signOutMarksFolded]).
+     */
+    private fun signOutMarkAfter(
+        outcome: io.silencelen.andvari.core.client.session.SignOutOutcome?,
+        s: io.silencelen.andvari.core.client.session.KeptSession,
+    ) {
+        try {
+            val now = signOutMarks()
+            val at = signOutMarksChanged.indexOfLast { signOutMarkIsOf(it.first, s) }
+            if (at >= 0) {
+                // The entry was taken away because the server had ended that sign-in, so nothing is written.
+                val moved = signOutMarksChanged.removeAt(at).second ?: return
+                // The entry was rewritten with less in it, so the sign-out's end applies to it as it reads now.
+                val i = now.indexOfFirst { it.line() == moved.line() }
+                val left = now.filterIndexed { j, _ -> j != i }
+                if (outcome == null || outcome.unconfirmed) {
+                    setSignOutMarks(signOutMarksFolded(left + SignOutMark(SIGN_OUT_UNCONFIRMED, moved.origin, moved.userId, moved.deviceId)))
+                } else if (moved.state == SIGN_OUT_UNDER_WAY) {
+                    setSignOutMarks(left)
+                }
+                return
+            }
+            val others = now.filterNot { signOutMarkIsOf(it, s) }
+            val next = if (outcome == null || outcome.unconfirmed) {
+                others + SignOutMark(SIGN_OUT_UNCONFIRMED, s.origin, s.userId, s.deviceId)
+            } else if (outcome.endedAtServer) {
+                others
+            } else {
+                others + now.filter { signOutMarkIsOf(it, s) && it.state == SIGN_OUT_UNCONFIRMED }
+            }
+            setSignOutMarks(next)
+        } catch (_: Exception) {
+            // If the mark can't be written now, the first screen after a sign-out made in this run still says what came of it.
+        }
+    }
+
+    /**
+     * The entries of the sign-out's mark that this run rewrote with less in them ([signOutMarksNameLess]) or took away
+     * ([signOutMarksAllEnded]), if they named a device entry: each one as it read before, with the entry that was left in its
+     * place, or null if it was taken away. A sign-out that was under way as that happened looks its entry up here
+     * ([signOutMarkAfter]), so that it writes back no account and no device entry that is gone. Kept in memory only: both
+     * sign-outs that can be under way, the person's own and one that this start finishes after a stop cut it, belong to this
+     * run.
+     */
+    private val signOutMarksChanged = mutableListOf<Pair<SignOutMark, SignOutMark?>>()
+
+    /**
+     * The entry [m] at rest reads [to] now, or was taken away (null). Noted in [signOutMarksChanged] for the sign-out that
+     * wrote [m], and for any whose entry had already been rewritten to read like [m].
+     */
+    private fun signOutMarkChanged(m: SignOutMark, to: SignOutMark?) {
+        val line = m.line()
+        for (i in signOutMarksChanged.indices) if (signOutMarksChanged[i].second?.line() == line) signOutMarksChanged[i] = signOutMarksChanged[i].first to to
+        if (m.userId.isNotEmpty() && m.deviceId.isNotEmpty()) signOutMarksChanged += m to to
+    }
+
+    /**
+     * At a start: an entry that still says under way, and that this start doesn't finish ([cutOf] is the session whose
+     * sign-out it finishes, if any), is of a sign-out whose outcome this device never learned. It becomes owed, like one that
+     * its server did not confirm.
+     */
+    private fun signOutMarksLeftUnderWay(cutOf: io.silencelen.andvari.core.client.session.KeptSession?) {
+        try {
+            val now = signOutMarks()
+            fun left(m: SignOutMark) = m.state == SIGN_OUT_UNDER_WAY && (cutOf == null || !signOutMarkIsOf(m, cutOf))
+            if (now.any { left(it) }) setSignOutMarks(now.map { if (left(it)) SignOutMark(SIGN_OUT_UNCONFIRMED, it.origin, it.userId, it.deviceId) else it })
+        } catch (_: Exception) {
+            // The entry still says under way, and the next start reads it again.
+        }
+    }
+
+    /**
+     * Whether the notice of a sign-out that its server did not confirm is owed: [SIGN_OUT_MARK_KEY] holds an entry not
+     * confirmed. While it is, each first screen that is given no other notice says it ([EngineEntry.reset]), and so does the
+     * lock screen ([lockedScreen]), a start's too. False if it can't be read now.
+     */
+    internal fun signOutNotConfirmedOwed(): Boolean = signOutNotConfirmedNow().isNotEmpty()
+
+    /**
+     * The entries at rest that are not confirmed now, by their lines: what a notice drawn now stands for, and what its
+     * dismiss takes away ([signOutNotConfirmedClosed]). Empty if none is owed, or if the record can't be read now.
+     */
+    internal fun signOutNotConfirmedNow(): Set<String> =
+        runCatching { signOutMarks().filter { it.state == SIGN_OUT_UNCONFIRMED }.map { it.line() }.toSet() }.getOrDefault(emptySet())
+
+    /**
+     * The person closed that notice, drawn for the entries [drawn], on the first screen on show
+     * ([EngineEntry.dismissSignOutNotConfirmed]) or on the lock screen ([dismissSignOutNotConfirmedAtLock]). Exactly those
+     * entries go, because the one notice stood for all of them. An entry that became unconfirmed after it was drawn stays
+     * for a later screen or start, and so does one still under way. Blank entries read the same, so they go together
+     * ([signOutMarksNameLess]). If the entries can't be removed now, they stay, and a later screen says the notice again.
+     */
+    internal fun signOutNotConfirmedClosed(drawn: Set<String>) {
+        try {
+            val now = signOutMarks()
+            val left = now.filterNot { it.state == SIGN_OUT_UNCONFIRMED && it.line() in drawn }
+            if (left.size != now.size) setSignOutMarks(left)
+        } catch (_: Exception) {
+            // The entries stay, and a later screen says the notice again.
+        }
+    }
+
+    /** The lock screen that last drew the sign-out's notice ([lockedScreen]), with the entries that the notice stands for there. */
+    private var signOutDrawnAtLock: Pair<LockedScreen, Set<String>>? = null
+
+    /**
+     * The notice was closed on a lock screen ([dismissSignOutNotConfirmedAtLock]): no lock screen says it again before the
+     * next unlock ([opened]) or start.
+     */
+    private var signOutClosedAtLock = false
+
+    /**
+     * The server has ended every earlier sign-in of [userId]'s account at [origin]: it confirmed the account's deletion
+     * ([EngineAccountSettings]), or it took a recovery of the account made here, with the recovery kit or with the
+     * operator's help ([CommitWatch.take], or [EngineEntry.lateOutcome] if the person had left that recovery by then).
+     * So every entry that names that account at that server goes, whatever device entry it names. Every other entry
+     * stays, one that no longer names an account included ([signOutMarksNameLess]). If they can't be removed now, they
+     * stay too.
+     */
+    internal fun signOutMarksAllEnded(origin: String, userId: String) {
+        try {
+            val now = signOutMarks()
+            val left = now.filterNot { it.userId == userId && signOutMarkSameServer(it.origin, origin) }
+            if (left.size != now.size) setSignOutMarks(left)
+            // If a sign-out of one of them is still under way, it writes nothing when it ends ([signOutMarkAfter]).
+            now.filter { it !in left }.forEach { signOutMarkChanged(it, null) }
+        } catch (_: Exception) {
+            // The entries stay at rest, and the notice is said again: the safe side.
+        }
+    }
+
+    /**
+     * This device's record of its device entry at [origin] goes, or a new device entry takes its place: for every account
+     * there if [userId] is null (the server is forgotten), otherwise for [userId]'s account only. Each entry of the sign-out's
+     * mark for such an account stays and says what it said, but it names less from now on:
+     * - If the record goes, the entry's origin and its two ids go blank. No later sign-out, sign-in, recovery or deletion
+     *   matches it then.
+     * - If the account is kept here on a new device entry ([keptDevice]), only the device entry's id goes blank; an entry that
+     *   names the new one stays as it is. No session has a blank id, so no later sign-out or sign-in matches it. A recovery
+     *   or a deletion of the account still takes it away ([signOutMarksAllEnded]).
+     *
+     * The notice's own dismiss takes away entries of both kinds. An entry that still says under way also goes if the server
+     * confirms its own sign-out ([signOutMarkAfter]). One that already says not confirmed stays then.
+     *
+     * A notice drawn before this stands for the entries as they read now, so its dismiss still takes them. If they can't be
+     * written now, they stay as they are.
+     */
+    internal fun signOutMarksNameLess(origin: String, userId: String?, keptDevice: String? = null) {
+        try {
+            val now = signOutMarks()
+            fun named(m: SignOutMark) = m.userId.isNotEmpty() && (userId == null || m.userId == userId) && m.deviceId != keptDevice &&
+                (keptDevice == null || m.deviceId.isNotEmpty()) && signOutMarkSameServer(m.origin, origin)
+            // How an entry reads from now on: it keeps its server and account if the account has a new device entry here.
+            fun form(m: SignOutMark) = if (keptDevice == null) SignOutMark(m.state, "", "", "") else SignOutMark(m.state, m.origin, m.userId, "")
+            if (now.none { named(it) }) return
+            val moved = now.filter { named(it) }.associate { it.line() to form(it).line() }
+            // Unconfirmed entries that now read the same become one line. Each entry still under way keeps its own.
+            setSignOutMarks(signOutMarksFolded(now.map { if (named(it)) form(it) else it }))
+            // If a sign-out of one of them is still under way, its end applies to the entry's new form ([signOutMarkAfter]).
+            now.filter { named(it) }.forEach { signOutMarkChanged(it, form(it)) }
+            // A notice drawn before this stands for the same entries in their new form.
+            signOutDrawnAtLock = signOutDrawnAtLock?.let { (l, d) -> l to d.map { moved[it] ?: it }.toSet() }
+            entryPart.signOutDrawnMoved(moved)
+        } catch (_: Exception) {
+            // The entries stay as they are: the notice is still said for them, and they still hold their ids.
+        }
+    }
+
+    /**
+     * The kept session [s] opened. As the server takes a sign-in on a device entry that it knows, it ends that entry's
+     * earlier sessions. So an entry not confirmed of the same account on the same device entry goes. A device link, or a
+     * sign-in that the server put on a new device entry, ended no earlier sign-in, so it takes no entry away: those only lose
+     * their device entry ([signOutMarksNameLess]). A recovery made here took them all before this ([signOutMarksAllEnded]).
+     * If they can't be removed now, they stay.
+     */
+    private fun signOutMarksSignedIn(s: io.silencelen.andvari.core.client.session.KeptSession) {
+        try {
+            val now = signOutMarks()
+            val left = now.filterNot { it.state == SIGN_OUT_UNCONFIRMED && signOutMarkIsOf(it, s) }
+            if (left.size != now.size) setSignOutMarks(left)
+        } catch (_: Exception) {
+            // The entries stay at rest, and the notice is said again: the safe side.
+        }
+    }
+
+    /**
+     * This start finished the sign-out of [s] that a stop had cut, and it came to [outcome], which is kept at rest
+     * ([signOutMarkAfter]). If its server did not confirm it, the first screen ([EngineEntry.signOutNotConfirmedLate]) or the
+     * lock screen on show can say so from now on.
+     */
+    private fun signOutFinishedAtStart(
+        outcome: io.silencelen.andvari.core.client.session.SignOutOutcome?,
+        s: io.silencelen.andvari.core.client.session.KeptSession?,
+    ) {
+        // Never null after a cut sign-out: the keeper finds one only while it has a session ([SessionKeeper.signOutUnderWayAtStart]).
+        if (s != null) signOutMarkAfter(outcome, s)
+        if (!signOutNotConfirmedOwed()) return
+        entryPart.signOutNotConfirmedLate()
+        if (phase == AppPhase.LOCKED) publish()
     }
 
     /** The server's end noted an open editor for the lock screen on show ([editorNotKept]), and no screen said it yet. */
@@ -2000,7 +2588,9 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         policies.cardVerified = { keeper.cardVerifiedNow(it) }
         policies.onPutOff = { policyWipe.waitForCard(it) }
         trust.onVerified = { policyWipe.cardVerified(it) }
-        commitWatch = CommitWatch(keeper)
+        // As the server takes a recovery's commit, it ends every earlier sign-in of the account. So once the answer to one
+        // made here is opened, every entry that names that account goes from the sign-out's mark ([signOutMarksAllEnded]).
+        commitWatch = CommitWatch(keeper) { origin, userId -> signOutMarksAllEnded(origin, userId) }
         kitRecovery = io.silencelen.andvari.core.client.recovery.WireKitRecovery(
             { clientFor(it) }, DelegatingTrust { trust }, knownDevices, commitWatch, crypto, engine.platform.wireName, engine.deviceName,
             knownIdentity = keeper::knownIdentity,
@@ -2040,15 +2630,35 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         keeper.onEnded = { reason -> scope.launch { sessionEnded(reason) } }
         val unfinished = carryUnfinishedMoves()
         kitWipedAtStart()
+        // A deletion a stop cut: the logins caught for its account after its yes are written into its mark first, before an
+        // own end or a wipe below takes them unsaid.
+        accountSettingsPart.recordLateAtStart()
         // What an end the person made left behind (a stop before its data was deleted) goes; nothing else does.
         // A wipe of the person's own act that waited behind a policy's run when the app stopped is made now.
         ownWipesAtStart()
         // A sign-out a stop cut part-way is finished: its session ends here, and the settling below takes what it left.
-        keeper.signOutUnderWayAtStart()?.let { logout -> scope.launch { runCatching { logout() } } }
+        // What comes of it is kept at rest, as for any sign-out ([signOutMarkAfter]), so if its server doesn't confirm it, its
+        // notice is owed until that notice's own dismiss. An entry that still says under way, and that this start doesn't
+        // finish, is of a sign-out whose outcome this device never learned: its notice is owed too.
+        val cutOf = keeper.session
+        val cut = keeper.signOutUnderWayAtStart()
+        signOutMarksLeftUnderWay(cutOf.takeIf { cut != null })
+        if (cut != null) {
+            // The keeper finds a cut sign-out only while it has a session, so cutOf is never null here.
+            if (cutOf != null) signOutMarkUnderWay(cutOf)
+            // The app's close cancels the logout. That is thrown on, and the entry still says under way for the next start.
+            scope.launch {
+                val o = try { cut() } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (_: Exception) { null }
+                signOutFinishedAtStart(o, cutOf)
+            }
+        }
         settleOwnEnds(atStart = true)
         settleForgettings()
         // A deletion the server confirmed and a stop cut part-way is finished by its own steps.
         accountSettingsPart.settleDeletions()
+        // A deletion's notice that the record of deletions begun still owes (the app stopped before the person closed it):
+        // said again, on the first screen or with the lock screen, until the person closes it.
+        if (deletedAtStart == null) deletedAtStart = accountSettingsPart.noticeOwed()
         // A mark of a deletion of unknown outcome that names no account holds nothing of one: it goes, so that it does not
         // hold the sweep back for good.
         accountSettingsPart.dropOutcomeMarksNamingNoAccount()
@@ -2058,16 +2668,17 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         // forbid it; the start goes on without waiting for that answer.
         policyWipe.atStart(fromStart = true)
         val kept = keeper.session
+        // A deletion finished above whose late logins are said ([deletedAtStart]): on the first screen, or with the lock screen.
         if (kept != null && kept.heldAsOperator) {
             // Held as its server's operator, across a restart: the first screen says so until the person removes it.
             phase = AppPhase.ENTRY
-            entryPart.reset(FirstRunNotice.OPERATOR_NEEDS_COMPUTER)
+            entryPart.reset(FirstRunNotice.OPERATOR_NEEDS_COMPUTER, deleted = deletedToFirstScreen())
         } else if (kept != null) {
             accountEmail = kept.emailNorm
             phase = AppPhase.LOCKED
         } else {
             phase = AppPhase.ENTRY
-            entryPart.reset(null)
+            entryPart.reset(null, deleted = deletedToFirstScreen())
         }
         publish()
         // A Settings kit's check kept on the device past its day goes now, before any unlock; one within it waits for its end.
@@ -2190,6 +2801,23 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     private fun keptNotConfirmed(): Boolean =
         phase == AppPhase.ENTRY && this::keeper.isInitialized && keeper.session?.let { it.endedByServer && it.endedUnconfirmed } == true
 
+    /**
+     * A deletion a start finished with logins caught after its yes, or with passkeys that may be left
+     * ([EngineAccountSettings.settleDeletions]), or one whose notice the record of deletions begun still owes
+     * ([EngineAccountSettings.noticeOwed]), said with the lock screen where another account is kept
+     * ([LockedScreen.accountDeleted]): it stands through every unlock and lock until the person closes it
+     * ([dismissAccountDeleted]). Where the first screen comes on show instead (at the start, or at an end of the kept
+     * account), it is handed there ([deletedToFirstScreen]) and that screen says it until its own dismiss. If the person
+     * leaves that screen and comes back to it, the notice may be missing there until the next start. A server's end that
+     * keeps the account brings the first screen's notice back here. A notice that says something came in late or may be left
+     * is kept at rest too, until the person closes it ([EngineAccountSettings.noticeClosed]), so a start after a stop or a
+     * kill says it again. One with nothing of that kind, brought back here, is in this process's memory only.
+     */
+    internal var deletedAtStart: io.silencelen.andvari.core.app.AccountDeletedNotice? = null
+
+    /** [deletedAtStart], handed to the first screen that comes on show now: the lock screen lets go of it. */
+    private fun deletedToFirstScreen(): io.silencelen.andvari.core.app.AccountDeletedNotice? = deletedAtStart.also { deletedAtStart = null }
+
     private fun lockedScreen(): LockedScreen? {
         val kept = keeper.session ?: return null
         val email = accountEmail ?: kept.emailNorm
@@ -2204,13 +2832,26 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         val notConfirmed = byServer && kept.endedUnconfirmed
         val mark = keptMark()
         val notKept = byServer && editorNotKept
+        val deleted = deletedAtStart
+        // The notice of a sign-out that its server did not confirm, while it is owed. After its Close on a lock screen, no
+        // lock screen says it before the next unlock or start ([signOutClosedAtLock]).
+        val signOutNow = if (signOutClosedAtLock) emptySet<String>() else signOutNotConfirmedNow()
+        val signOutOwed = signOutNow.isNotEmpty()
         if (shown != null && shown.prompt.email == email && sameLabel(shown.prompt.instance, label) && shown.quickUnlock == quickNow &&
             shown.signedOutByServer == byServer && shown.previousPasswordOpensCopy == previous && shown.deletionOutcomeUnknown == deletionUnknown &&
             shown.sessionNotConfirmed == notConfirmed && shown.prompt.keptMark == mark &&
-            (shown.keysAtServerLine != null) == atServer && shown.editorNotKept == notKept
+            (shown.keysAtServerLine != null) == atServer && shown.editorNotKept == notKept && shown.accountDeleted === deleted &&
+            shown.signOutNotConfirmed == signOutOwed
         ) return shown
         val line = if (atServer) io.silencelen.andvari.core.app.CopyLine.of(io.silencelen.andvari.core.app.CopyKey.UNLOCK_KEYS_AT_SERVER) else null
-        return LockedScreen(MasterPasswordPrompt(email, label, mark), quickNow, byServer, previous, deletionUnknown, notConfirmed, line, notKept).also { lockedShown = it }
+        return LockedScreen(
+            MasterPasswordPrompt(email, label, mark), quickNow, byServer, previous, deletionUnknown, notConfirmed, line, notKept, deleted,
+            signOutNotConfirmed = signOutOwed,
+        ).also {
+            lockedShown = it
+            // What the notice stands for as this screen is drawn: its Close takes away exactly those entries.
+            signOutDrawnAtLock = if (signOutOwed) it to signOutNow else null
+        }
     }
 
     /**
@@ -2231,6 +2872,42 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         if (phase != AppPhase.LOCKED || !editorNotKept) return
         val kept = keeper.session ?: return
         stores.editorEndsShown(kept.origin, kept.userId, io.silencelen.andvari.core.app.content.CloseRoad.SERVER_END)
+    }
+
+    /**
+     * [AppApi.dismissAccountDeleted]: on the lock screen on show that says [LockedScreen.accountDeleted], the notice goes
+     * from here, from the first screen where that screen still holds the same notice it handed here (so no later end carries
+     * it back), and from the record that keeps it at rest (so no later start says it again). The lock screen is published
+     * without it. If the record still owes another notice, the next start says that one. On a lock screen that says another
+     * notice, or anywhere else, nothing happens.
+     */
+    override fun dismissAccountDeleted(screen: LockedScreen) {
+        if (!onMainOrSaid("dismissAccountDeleted")) return onMainAgain { dismissAccountDeleted(screen) }
+        if (closed || phase != AppPhase.LOCKED || snapshot.locked !== screen) return
+        val notice = deletedAtStart ?: return
+        // Only the notice this screen says is closed: a close is for good, at rest too, so one not on show is never taken.
+        if (screen.accountDeleted !== notice) return
+        deletedAtStart = null
+        entryPart.letGoAccountDeleted(notice)
+        accountSettingsPart.noticeClosed(notice)
+        publish()
+    }
+
+    /**
+     * [AppApi.dismissSignOutNotConfirmedAtLock]: on the lock screen on show that says [LockedScreen.signOutNotConfirmed],
+     * the notice goes, with exactly the entries it was drawn for ([signOutDrawnAtLock], [signOutNotConfirmedClosed]). No
+     * lock screen says it again before the next unlock or start ([signOutClosedAtLock]). What
+     * [signOutNotConfirmedClosed] leaves is said on a later screen or start, and a deletion's notice beside it stays too. If
+     * the entries can't be removed now, a later screen says the notice again. On any other screen nothing happens.
+     */
+    override fun dismissSignOutNotConfirmedAtLock(screen: LockedScreen) {
+        if (!onMainOrSaid("dismissSignOutNotConfirmedAtLock")) return onMainAgain { dismissSignOutNotConfirmedAtLock(screen) }
+        if (closed || phase != AppPhase.LOCKED || snapshot.locked !== screen || !screen.signOutNotConfirmed) return
+        val drawn = signOutDrawnAtLock?.takeIf { it.first === screen }?.second ?: return
+        signOutDrawnAtLock = null
+        signOutClosedAtLock = true
+        signOutNotConfirmedClosed(drawn)
+        publish()
     }
 
     /**
@@ -2422,6 +3099,9 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
 
     /** [refreshAccountKeys]'s read, waited for (a second password change settles the first with it). */
     internal suspend fun readAccountKeys(origin: String, userId: String) {
+        // Read before the request goes: whether a Delete account is out, and how many have begun.
+        val deletionOut = accountSettingsPart.deletionUnderWay
+        val begun = accountSettingsPart.deletionsBegunSoFar
         val r = clientFor(origin).call(io.silencelen.andvari.core.model.wire.WireRoute.ACCOUNT_KEYS) {
             io.silencelen.andvari.core.model.wire.WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.AccountKeys.serializer(), it)
         }
@@ -2430,8 +3110,12 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         if (kept.origin != origin || kept.userId != userId) return
         keeper.settleWrap(userId, r.value)
         if (!r.value.recoveryConfirmed) keeper.recoveryUnconfirmed(userId)
-        // The server answered for this account: it was not deleted (design point 4).
-        accountSettingsPart.setDeletionOutcomeUnknown(origin, userId, false)
+        // The server answered for this account, so it was not deleted (design point 4). That does not hold where a Delete
+        // account was out when this request went, is out now, or began since: the server may have answered before that
+        // deletion landed. Its answer then says nothing about the deletion, and what the deletion's own outcome set stands.
+        if (!deletionOut && !accountSettingsPart.deletionUnderWay && begun == accountSettingsPart.deletionsBegunSoFar) {
+            accountSettingsPart.setDeletionOutcomeUnknown(origin, userId, false)
+        }
         publish()
     }
 
@@ -2557,9 +3241,7 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * vault stays open ([keepOffCheck] asks over the copy at rest only), nor on the lock screen after it (that vault
      * closed unstopped); after the next unlock, which opens the copy at rest again, it is asked again.
      */
-    internal suspend fun keepOffEnd(check: io.silencelen.andvari.core.app.KeepOffCheck): PlainResult {
-        // A run of the policy's wipe under way is waited for, as a sign-out waits for it.
-        if (policyWipe.lock.held) policyWipe.lock.idle()
+    internal fun keepOffEnd(check: io.silencelen.andvari.core.app.KeepOffCheck): PlainResult {
         val road = CopyRoad.StopEnd.afterKeepOffQuestion(check)
         val v = vault?.takeIf { !it.closed && it.origin == check.origin && it.userId == check.userId && it.keptAtRest }
         // What waits outside the copy goes first, as at a sign-out: nothing of it is read by the composition below.
@@ -2816,6 +3498,21 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
             return
         }
         if (phase != AppPhase.UNLOCKED) return
+        // The lock completes whatever the vault's close threw: the keeper's keys go, the phase is locked and published,
+        // and only then is that throw thrown on.
+        val fault = closedAtLock()
+        afterClose({ fault }) {
+            keeper.lock()
+            phase = AppPhase.LOCKED
+            publish()
+        }
+    }
+
+    /**
+     * The open vault and the account's screens close as a lock closes them, before the keys go; what the vault's close threw
+     * is answered (null: nothing).
+     */
+    private fun closedAtLock(): Throwable? {
         // A Settings kit at its reveal or its check is held, sealed under the account's key, for the next unlock.
         kitPart.dropAtLock()
         // A vault opened for filling without its kit: the next unlock is with the password and makes the kit.
@@ -2838,14 +3535,26 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         keepWaitingAtLock()
         // What the copy says of a stop at a jump of the server's counter outlives the lock, for the sign-out's question.
         rememberStopAtClose()
-        // The lock completes whatever the vault's close threw: the keeper's keys go, the phase is locked and published,
-        // and only then is that throw thrown on.
-        val fault = endVaultCaught(null, keepUses = true)
-        afterClose({ fault }) {
-            keeper.lock()
-            phase = AppPhase.LOCKED
-            publish()
-        }
+        return endVaultCaught(null, keepUses = true)
+    }
+
+    /**
+     * A forgetting closes the open vault of its account as a lock does, before anything that its yes covers goes. Where this
+     * device then refuses a removal ([notAllRemoved]), the account stands locked, as any lock leaves it, and what is still
+     * here to be sent waits for the person's next unlock. The lock itself is not shown: the screens follow when the
+     * forgetting ends. Where no vault is open, only the steps of an end's close run ([endVaultCaught]). What the close threw
+     * is answered (null: nothing).
+     */
+    internal fun lockedForForgetting(): Throwable? {
+        if (phase != AppPhase.UNLOCKED) return endVaultCaught(null)
+        // What the open vault says of its copy's stop holds while the forgetting takes that copy ([accountGoesFirst]).
+        val closing = vault?.takeIf { !it.closed && it.keptAtRest }?.let { StopKnown(it.origin, it.userId, it.items.stoppedAtJump) }
+        signInNotice = null
+        val fault = closedAtLock()
+        keeper.lock()
+        phase = AppPhase.LOCKED
+        closingAtRest = closing
+        return fault
     }
 
     // ---- The ask before a secret is shown, copied or (on the phones) filled: run by [ask] ----
@@ -3029,12 +3738,14 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     /**
      * What an opening's cache holds that the server does not have, as one count: the item changes waiting to be sent,
      * those the server refused that wait for a decision, and the changes parked with a vault kept in the holding area
-     * (each change counts; a held vault with none adds nothing), with [also] beside them. A sign-out of this device loses
-     * all of them.
+     * (each change counts; a held vault with none adds nothing). A sign-out of this device loses all of them.
      */
-    private fun unsentOf(q: QueuedCarry, also: List<io.silencelen.andvari.core.model.Mutation> = emptyList()): Int =
+    private fun unsentOf(q: QueuedCarry): Int = unsentRows(q).distinctBy { it.mutationId }.size
+
+    /** [q]'s rows, as they are kept. One change can stand in more than one of them; [unsentOf] counts each change once. */
+    private fun unsentRows(q: QueuedCarry): List<io.silencelen.andvari.core.model.Mutation> =
         // Each change parked with a held vault counts, not the held vault: a held vault with none adds nothing.
-        (q.pending + q.staged + q.held.flatMap { it.parked } + also).distinctBy { it.mutationId }.size
+        q.pending + q.staged + q.held.flatMap { it.parked }
 
     /** The check last handed out: the same object while what it says holds, so a confirmation of it stays valid. */
     private var checkShown: io.silencelen.andvari.core.app.SignOutCheck? = null
@@ -3043,8 +3754,19 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * A sign-out never deletes changes that were not sent without the person having been told.
      * Counted while this account's vault is open, as [holdAsOperator] counts them ([unsentOf]); an account of which
      * this device holds no cache and no kept records ([held]) has none; otherwise (locked) this device cannot tell.
+     * Before it deletes what the account's notes still have to tell ([untoldAtSignOut]), its question says so too, with the
+     * vault open or locked.
      */
-    override fun signOutCheck(): io.silencelen.andvari.core.app.SignOutCheck? {
+    override fun signOutCheck(): io.silencelen.andvari.core.app.SignOutCheck? = signOutCheckAt(atYes = false)
+
+    /**
+     * [signOutCheck]. [atYes]: this is the read for a yes to the check on show ([signOutConfirmed], and the switch's yes).
+     * The yes then also stands if the notes have less to tell by now, as long as that check named every kind that is left:
+     * the person may have left an open editor since, for example. One kind that it did not name makes a new check, so
+     * the yes is refused. The forgetting of a server reads its yes in the same way. The read in [signOutNow], after a
+     * wait for a run of the policy's wipe, is not one for a yes: there, less to tell makes a new check too.
+     */
+    internal fun signOutCheckAt(atYes: Boolean): io.silencelen.andvari.core.app.SignOutCheck? {
         if (!signOutPossible()) return null
         val kept = keeper.session ?: return null
         val v = vault?.takeIf { !it.closed && it.origin == kept.origin && it.userId == kept.userId }
@@ -3054,7 +3776,8 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         // A vault in memory beside the account's own copy at rest whose mark cannot be read now: that copy may be a stopped
         // one, so the sign-out asks as over a stop, and what the copy holds cannot be counted.
         val unread = unreadBesideMemory(kept.origin, kept.userId, v)
-        val count: Int? = if (unread) null else unsentForForgetting(kept.origin, kept.userId, byIdToo = false)
+        val waiting = if (unread) null else waitingEntries(kept.origin, kept.userId, byIdToo = false)
+        val count: Int? = waiting?.size
         // The copy stopped at a jump of the server's counter: the sign-out asks about the backup file first,
         // whatever the count.
         val restored = unread || restoredStopOf(kept.origin, kept.userId, v)
@@ -3066,27 +3789,69 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         val unopenable = unopenableCopyOf(kept.origin, kept.userId, v)
         // Locked, no keys are held: only the unlock can try the opening again.
         val unlockTries = unopenable && keeper.established == null
-        // The held copies the sign-out removes with the copy: counted too, so it asks first.
-        val heldLost = heldCopiesLost(kept.origin, kept.userId, v)
+        // The held copies the sign-out removes with the copy, and with the account's copies at the former addresses its end
+        // takes too: counted too, so it asks first.
+        val vaultsLost = heldGoingWithAccount(kept.origin, kept.userId, v)
+        val heldLost = vaultsLost?.size
+        // The account's vault is open here (in memory beside a copy at rest too): a count that cannot be told is said
+        // without a word of a lock or of unlocking.
+        val openNow = v != null
+        // The logins the phone caught for the account, counted as its sign-out takes them: at its server and at the former
+        // addresses its end takes too ([formerAddresses]); none over a copy stopped at a jump, whose sign-out keeps them
+        // ([CopyRoad.StopEnd.afterSignOutQuestion]). Every yes reads this check again right before it is let through, after
+        // a wait for the policy's run too: entries other than those counted, also at the same count, make a new check, so
+        // the yes is refused and the question is put again.
+        val former = formerAddresses(kept.origin, kept.userId)
+        val caughtThere = stores.caughtEntries(kept.origin, kept.userId, former)
+        val caught = if (restored) 0 else caughtThere?.size
+        // Over a copy stopped at a jump those logins stay, for the account's next sign-in here and each only while it is less
+        // than 30 days old ([io.silencelen.andvari.core.app.SaveQueue.ageOthers]): counted too, so the question names them as
+        // kept, and other entries than those counted make a new check.
+        val caughtKept = if (restored) caughtThere?.size else 0
+        // The passkeys the AutoFill extension made for the account that wait here, counted by their outsides only, at its
+        // server and at the same former addresses: the sign-out keeps them, over a stopped copy too, and its question says
+        // so. Other entries than those counted make a new check, so the yes is refused and the question is put again.
+        val passkeysThere = stores.passkeyEntries(kept.origin, kept.userId, former)
+        val passkeys = passkeysThere?.size
+        // What the yes covers: these very entries, and no others at the same numbers.
+        val counted = io.silencelen.andvari.core.app.CountedEntries(caughtThere, passkeysThere, vaultsLost, waiting)
+        // What the account's notes still have to tell and the sign-out deletes, by kind only, at its server and at the same
+        // former addresses, whether its vault is open here or not: the question says so and asks. A change makes a new
+        // check, which asks again if it needs a yes. At a yes, a note that only has less to tell makes none ([atYes]).
+        val untold = untoldAtSignOut(kept.origin, kept.userId, former)
         val shown = checkShown
         if (shown != null && shown.origin == kept.origin && shown.userId == kept.userId && shown.unsentChanges == count && shown.canSendFirst == canSend &&
-            shown.restoredStop == restored && shown.unopenableCopy == unopenable && shown.unlockTriesAgain == unlockTries && shown.heldCopies == heldLost
+            shown.restoredStop == restored && shown.unopenableCopy == unopenable && shown.unlockTriesAgain == unlockTries &&
+            shown.vaultOpen == openNow && shown.counted.sameAs(counted) &&
+            (shown.untold == untold || (atYes && shown.untold.containsAll(untold)))
         ) {
             return shown
         }
-        return io.silencelen.andvari.core.app.SignOutCheck(count, canSend, kept.origin, kept.userId, restored, unopenable, unlockTries, heldLost).also { checkShown = it }
+        return io.silencelen.andvari.core.app.SignOutCheck(count, canSend, kept.origin, kept.userId, restored, unopenable, unlockTries, heldLost, openNow, caught, former, passkeys, caughtKept, untold = untold, counted = counted).also { checkShown = it }
     }
+
+    /**
+     * The passkeys the AutoFill extension made that wait here for any account of the server "Forget this server" at
+     * [origin] (or at a moved server's new address) forgets, read now by their outsides only: every account's there and
+     * at [former] ([formerAddressesForForget]), each by its id. The forgetting keeps them. Null: this device cannot tell.
+     */
+    internal fun passkeysWaitingAtForget(origin: String, former: List<String>): Map<String, String>? = stores.passkeyEntries(origin, null, former, everyAccount = true)
 
     /**
      * The held copies (vaults the account no longer has, kept on this device) an own end of [userId] at [origin] removes:
      * those in the holding area of the vault [open] over the account and the vaults it keeps in place taken away, and those
      * in the account's held store ([EngineHeldStore]), each vault once. With no vault open, a copy at rest is not opened to
-     * count them: null (cannot tell) where one may be there. Null where a part cannot be read.
+     * count them: null (cannot tell) where one may be there. Null where a part cannot be read. Each is named by its address,
+     * its account and its own id ([io.silencelen.andvari.core.app.CountedEntries.vaults]), so another vault in the place of
+     * one of them is another answer at the same number.
      */
-    internal fun heldCopiesLost(origin: String, userId: String, open: EngineVault?): Int? {
+    internal fun heldCopiesLost(origin: String, userId: String, open: EngineVault?): Set<String>? {
         val ids = HashSet<String>()
         try {
             if (open != null) {
+                // A vault opened in memory only: a copy of the account may lie at rest beside it, with vaults kept in its own
+                // holding area that this opening does not see and that the account's end deletes with that copy.
+                if (!open.keptAtRest && copyMayBeBeside(origin, userId)) return null
                 val c = open.copyForRun()
                 c.heldVaults().mapTo(ids) { it.vault.vaultId }
                 ids += EngineHeldStore.takenAway(c)
@@ -3100,16 +3865,46 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         } catch (e: Exception) {
             return null
         }
-        return ids.size
+        return ids.map { "$origin|$userId|$it" }.toSet()
     }
 
-    /** What the account's deletion removes from this device, counted now: its changes not sent and its held copies. */
-    internal fun endCounts(): Pair<Int?, Int?> {
-        val kept = keeper.session ?: return null to null
+    /**
+     * Whether a copy of [userId] at [origin] may lie at rest beside a vault of it held in memory, for [heldCopiesLost]:
+     * the platform's check that the cache file, its "-wal" or its "-journal" is there ([VaultCacheFiles.copyMayBeAtRest]),
+     * never opening or making one, where anything but false (a check that fails, or one the platform does not give)
+     * counts as "may be there"; or else the record of the server's rule that the copy's removal is owed
+     * ([policyWipeOwed]), which only ever adds to that check. False where this device keeps no cache files.
+     */
+    private fun copyMayBeBeside(origin: String, userId: String): Boolean {
+        val files = engine.cacheFiles ?: return false
+        val there = runCatching { files.copyMayBeAtRest(EngineVault.cacheName(this, origin, userId)) }.getOrNull()
+        return there != false || policyWipeOwed(origin, userId)
+    }
+
+    /**
+     * The shared vaults that the open vault [v] still keeps in place and that the server's plan of a deletion names nowhere
+     * ([named]: all it names). As a rule the account lost them since the last sync, and the next one puts them under "Recently
+     * removed". Null: this device can't tell.
+     */
+    internal fun lostSinceTheSync(v: EngineVault, named: Set<String>): List<String>? =
+        try { EngineHeldStore.inPlace(v.copyForRun()).filter { it !in named } } catch (e: Exception) { null }
+
+    /**
+     * What the account's deletion removes from this device, counted now: how many changes not sent, its held copies
+     * ([heldCopiesLost]), and those changes themselves ([waitingEntries]). [named]: the vaults its page names, from the
+     * server's plan (null: no plan yet). A vault that the account lost since the last sync ([lostSinceTheSync]) goes with the
+     * account as those under "Recently removed" do, so it counts as one of them already, by the same id: the count doesn't
+     * change when that sync comes.
+     */
+    internal fun endCounts(named: Set<String>? = null): Triple<Int?, Set<String>?, Map<String, String>?> {
+        val kept = keeper.session ?: return Triple(null, null, null)
         val v = vault?.takeIf { !it.closed && it.origin == kept.origin && it.userId == kept.userId }
         val unread = unreadBesideMemory(kept.origin, kept.userId, v)
-        val unsent = if (unread) null else unsentForForgetting(kept.origin, kept.userId, byIdToo = false)
-        return unsent to heldCopiesLost(kept.origin, kept.userId, v)
+        val waiting = if (unread) null else waitingEntries(kept.origin, kept.userId, byIdToo = false)
+        val held = heldGoingWithAccount(kept.origin, kept.userId, v)
+        if (held == null || named == null || v == null) return Triple(waiting?.size, held, waiting)
+        val lost = lostSinceTheSync(v, named)?.map { "${kept.origin}|${kept.userId}|$it" }
+        return Triple(waiting?.size, lost?.let { held + it }, waiting)
     }
 
     /** For the sign-out's check: [failedOpening] holds the kept account, its copy is held here, and no vault [open] is over it. */
@@ -3221,11 +4016,16 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         // its end no longer knows the account ([knownAfterItsEnd]): they are counted there, as the earlier account's forget
         // counts them, and only there. Another account's copy held here cannot be counted ([unsentForForgetting] says
         // "cannot tell"), and a part that cannot be counted makes the whole "cannot tell", never a smaller number.
-        val count: Int? = if (othersStopped) null else {
-            val own = if (kept == null) 0 else unsentGoingWithForget(origin, kept.userId, knownAfterItsEnd(kept.userId, origin, null))
-            val others = heldAt(origin).filter { it != kept?.userId }.map { unsentForForgetting(origin, it) }
-            if (own == null || others.any { it == null }) null else own + others.sumOf { it ?: 0 }
+        val signedOut = if (othersStopped) null else signedOfTheSignedOut(origin, kept?.userId)
+        val own: Map<String, String>? = if (othersStopped) null else if (kept == null) emptyMap<String, String>()
+            else waitingUnderTie(origin, kept.userId, knownAfterItsEnd(kept.userId, origin, null))
+        val changes: Map<String, String>? = if (othersStopped) null else {
+            val others = heldAt(origin).filter { it != kept?.userId }.map { waitingEntries(origin, it) }
+            // An account that signed out here left no copy, but its signed changes to shared vaults wait for its next sign-in.
+            whole(others + listOf(own, signedOut))
         }
+        // A backup file holds the kept account's open vault: of the changes counted, only that account's, and no signed one.
+        val backupKeepsSome = changes == null || own.orEmpty().keys.any { !io.silencelen.andvari.core.app.CountedEntries.isSigned(it) }
         val onlyLock = keptStopped && open == null && !othersStopped && heldAt(origin).all { it == kept?.userId }
         // Which copies the forgetting would delete, each with whether it is stopped: a yes covers these and no others.
         // Each is read as above: the kept account's by its stop, another's (or a copy at rest beside memory) by its mark.
@@ -3238,41 +4038,66 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         // memory is stopped. The kept account's open vault then still gets its backup file.
         val ownAtRestStopped = besides != null && (copyStopRead(origin, besides) ?: true)
         val onlyOthers = othersStopped && !keptStopped && !ownAtRestStopped
-        return ForgetStop(keptStopped || othersStopped, count, keptStopped && open != null, onlyLock, copies, open != null, onlyOthers)
+        // The vaults kept under "Recently removed" that go with every copy there, for every account held there.
+        val held = heldGoingWithForget(origin, kept?.userId, open, ownAtRestStopped)
+        return ForgetStop(
+            keptStopped || othersStopped, changes, keptStopped && open != null, onlyLock, copies, open != null, onlyOthers, held,
+            signedOutChanges = !signedOut.isNullOrEmpty(), backupKeepsSome = backupKeepsSome,
+        )
+    }
+
+    /**
+     * The held copies (vaults kept under "Recently removed", with any changes parked in them) that "Forget this server" at
+     * [origin] deletes with the copies held there, counted now: those of every account held there and of the kept account
+     * [keptUser] there, each as [heldCopiesLost] counts one account's ([open], the kept account's vault open there, for
+     * that account only). Null where this device cannot tell: an account's copy is held there and its vault is not open
+     * (a copy at rest is not opened to count them: the kept account's while locked, another account's always); or
+     * [besideStopped]: the kept account's vault is held in memory beside its own copy at rest, and that copy is stopped or
+     * its mark cannot be read (the forgetting deletes it too, and its holding area is not read); or the kept account's vault
+     * is held in memory and [copyMayBeBeside] does not rule out its own copy at rest beside it; or a part cannot be read
+     * now. Where [copyMayBeBeside] rules such a copy out, the count is the vault in memory's holding area and the held
+     * store, as the sign-out counts them. One part that cannot be told makes the whole null, never a smaller number.
+     */
+    private fun heldGoingWithForget(origin: String, keptUser: String?, open: EngineVault?, besideStopped: Boolean): Set<String>? {
+        if (besideStopped) return null
+        val all = HashSet<String>()
+        for (u in (heldAt(origin) + listOfNotNull(keptUser)).distinct()) {
+            // The kept account's: with its copies at the former addresses its forgetting takes too ([heldGoingWithAccount]).
+            all += (if (u == keptUser) heldGoingWithAccount(origin, u, open) else heldCopiesLost(origin, u, null)) ?: return null
+        }
+        return all
     }
 
     /**
      * What [stopForForgetting] found at a server, as [io.silencelen.andvari.core.app.ForgetServerCheck] carries it, and
-     * [copies]: the copies held there. [keptOpen]: the kept account's vault there is open, stopped or not.
-     * [onlyOthersStopped]: [stopped] comes from another account's copy only.
+     * [copies]: the copies held there. [changes]: the changes counted, entry by entry ([waitingEntries]), and [count] how many
+     * they are; [signedOutChanges]: an account that signed out here made some of them ([signedOfTheSignedOut]);
+     * [backupKeepsSome]: some of them are the kept account's own and not signed changes to shared vaults, or this device
+     * cannot tell. [keptOpen]: the kept account's vault there is open, stopped or not.
+     * [onlyOthersStopped]: [stopped] comes from another account's copy only. [held]: the held copies the forgetting deletes
+     * there ([heldGoingWithForget]); null where this device cannot tell.
      */
     internal data class ForgetStop(
         val stopped: Boolean,
-        val count: Int?,
+        val changes: Map<String, String>?,
         val open: Boolean,
         val onlyLockHidesCount: Boolean,
         val copies: Set<HeldCopy>,
         val keptOpen: Boolean,
         val onlyOthersStopped: Boolean = false,
-    )
+        val held: Set<String>? = emptySet(),
+        val signedOutChanges: Boolean = false,
+        val backupKeepsSome: Boolean = true,
+    ) {
+        val count: Int? get() = changes?.size
+
+        /** Numbers only: never an id, and nothing of what a change holds. */
+        override fun toString(): String =
+            "ForgetStop(stopped=$stopped, changes=$count, open=$open, copies=${copies.size}, keptOpen=$keptOpen, onlyOthersStopped=$onlyOthersStopped, held=${held?.size})"
+    }
 
     /** A copy held at a server: its account's id, whether it is stopped, and the mark it got when it was last noted as held. */
     internal data class HeldCopy(val userId: String, val stopped: Boolean, val mark: Long)
-
-    /**
-     * The kept account [userId]'s changes at [origin] that "Forget this server" deletes: as the sign-out counts them
-     * ([unsentUnderTie]), plus those a lock or the server's end kept in memory for a copy held in memory only
-     * ([waitingAcrossLock]), which the forgetting drops too. Null where this device cannot tell, among them kept saves held
-     * in memory and sealed while no vault is open.
-     */
-    private fun unsentGoingWithForget(origin: String, userId: String, tied: Boolean?): Int? {
-        val counted = unsentUnderTie(origin, userId, tied) ?: return null
-        // An open vault counts its own queue and kept records; what a lock kept is taken back into it at its opening.
-        if (vault?.takeIf { !it.closed && it.origin == origin && it.userId == userId } != null) return counted
-        if (stores.holdsKeptInMemory(origin, userId)) return null
-        val across = waitingAcrossLock?.takeIf { it.origin == origin && it.userId == userId }?.let { unsentOf(it) } ?: 0
-        return counted + across
-    }
 
     /** The account [userId]'s copies at [origin] and its former addresses go by [road] ([dropHeld]): a deletion finished at a start. */
     internal fun dropHeldBy(origin: String, userId: String, road: CopyRoad) = dropHeld(origin, userId, road)
@@ -3322,6 +4147,9 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      */
     internal fun stopStaysAtRest(origin: String, userId: String) {
         stopRemembered = StopKnown(origin, userId, true)
+        // Where this copy's account is held as its server's operator, its card follows the stop ([heldStopMarked]). Nothing is
+        // drawn again where the card on show is the one the engine makes now.
+        heldStopMarked(origin, userId)
     }
 
     /** What is kept of the stop of [userId]'s copy at [origin] goes (a composition of that account, a deletion of its copy). */
@@ -3401,7 +4229,8 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     }
 
     override suspend fun signOutConfirmed(check: io.silencelen.andvari.core.app.SignOutCheck): PlainResult {
-        val now = signOutCheck() ?: return PlainResult.STALE
+        // The check is read again for this yes: it also stands if the notes have less to tell by now ([signOutCheckAt]).
+        val now = signOutCheckAt(atYes = true) ?: return PlainResult.STALE
         if (now.needsConfirmation && now !== check) return PlainResult.UNSENT_NOT_CONFIRMED
         return signOutNow(now.takeIf { it === check })
     }
@@ -3426,8 +4255,11 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     override fun forgetAfterUnknownDeletionCheck(): io.silencelen.andvari.core.app.ForgetUnknownDeletion? =
         if (closed) null else accountSettingsPart.forgetUnknownCheck()
 
-    override suspend fun forgetAfterUnknownDeletion(check: io.silencelen.andvari.core.app.ForgetUnknownDeletion): PlainResult =
-        if (closed) PlainResult.STALE else accountSettingsPart.forgetAfterUnknownDeletion(check)
+    override suspend fun forgetAfterUnknownDeletion(check: io.silencelen.andvari.core.app.ForgetUnknownDeletion): PlainResult {
+        if (closed) return PlainResult.STALE
+        policyRunOver()
+        return if (closed) PlainResult.STALE else accountSettingsPart.forgetAfterUnknownDeletion(check)
+    }
 
     /**
      * The sign-out itself, once the rule above is met (also the switch to another server's invitation). [answered]: the
@@ -3442,12 +4274,15 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
             policyWipe.lock.idle()
             if (!signOutPossible()) return PlainResult.STALE
             // What the run, or a write while it ran, changed is counted again now that the lock is free, with nothing
-            // between this count and the removal below that lets another run in: a count that changed asks again.
+            // between this count and the removal below that lets another run in. If anything changed, even if the notes only
+            // have less to tell, the question is put again, as long as it still has something to ask.
             val now = signOutCheck() ?: return PlainResult.STALE
             if (now.needsConfirmation && now !== answered) return PlainResult.UNSENT_NOT_CONFIRMED
         }
         val kept = keeper.session ?: return PlainResult.STALE
-        val road = answered?.takeIf { it === checkShown }?.let { CopyRoad.StopEnd.afterSignOutQuestion(it) } ?: CopyRoad.Other(CopyDeletion.SIGNED_OUT)
+        // Only what the check on show counted goes, also where it had nothing to ask: a login caught since then stays.
+        val road = answered?.takeIf { it === checkShown }?.let { CopyRoad.StopEnd.afterSignOutQuestion(it) }
+            ?: CopyRoad.Other(CopyDeletion.SIGNED_OUT, named = checkShown?.counted?.caughtIds)
         // As the check reads it ([restoredStopOf]): with the account's vault open, only that vault's own stop; a vault in
         // memory beside a stopped copy at rest signs out, and that copy stays at rest (its road is not its own end).
         val open = vault?.takeIf { !it.closed && it.origin == kept.origin && it.userId == kept.userId }
@@ -3469,8 +4304,17 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
             return PlainResult.UNSENT_NOT_CONFIRMED
         }
         checkShown = null
-        // Kept durably before the first deletion: a stop part-way leaves the sign-out found, and the next start finishes it.
-        keeper.signOutUnderWay()
+        keyHeldThrough(kept.origin, kept.userId, formerAddresses(kept.origin, kept.userId)) { signOutMade(kept, road) }
+        return PlainResult.DONE
+    }
+
+    /** The steps of the sign-out of [kept] by [road], once nothing refuses it any more ([signOutNow]). */
+    private suspend fun signOutMade(kept: io.silencelen.andvari.core.client.session.KeptSession, road: CopyRoad) {
+        // Kept durably before the first deletion: a stop part-way leaves the sign-out found, and the next start finishes it,
+        // with the caught logins that [road] names.
+        keeper.signOutUnderWay(road.named)
+        // So is the mark for its notice: it says under way until what comes of the sign-out is kept ([signOutMarkAfter]).
+        signOutMarkUnderWay(kept)
         // The sign-out completes whatever the vault's close threw; that throw is thrown on at its end.
         var fault: Throwable? = null
         // What the server made of the sign-out; null where no outcome came.
@@ -3483,23 +4327,34 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
                 fault = endVaultCaught(kept, road)
                 // Best effort: the session is forgotten on this device whatever the server answered.
                 outcome = keeper.signOut()
+                // Kept at rest before anything else goes on: if its server did not confirm it, its notice is owed from here
+                // on, after a restart too, until that notice's own dismiss.
+                signOutMarkAfter(outcome, kept)
                 settleOwnEnds()
             }
             accountEmail = null
             phase = AppPhase.ENTRY
-            // A kept session's sign-out its server did not confirm ended on this device only, and the first screen says
-            // so once; one the server ended, one with no session kept, or one with no outcome, says nothing.
-            entryPart.reset(FirstRunNotice.SIGN_OUT_NOT_CONFIRMED.takeIf { outcome?.unconfirmed == true })
+            // A kept session's sign-out that its server did not confirm ended on this device only, and the first screen says
+            // so until that notice's own dismiss. One the server ended, or one with no session kept, says nothing of its own;
+            // if another account's sign-out still owes its notice, that notice comes up again ([EngineEntry.reset]).
+            // A deletion's notice the lock screen still says ([deletedAtStart]) goes on to the first screen.
+            entryPart.reset(FirstRunNotice.SIGN_OUT_NOT_CONFIRMED.takeIf { outcome?.unconfirmed == true }, deleted = deletedToFirstScreen())
             publish()
             entryPart.refreshPublicSignup()
         }
-        return PlainResult.DONE
     }
 
     /** The vault opens: the session is established and its kit is saved. */
     internal fun opened() {
         if (refuseHeldOperator()) return
         keeper.session?.let { instanceFlow.unlocked(it.origin) }
+        // A sign-in again on the same device entry there ended that entry's earlier sessions ([signOutMarksSignedIn]).
+        keeper.session?.let { signOutMarksSignedIn(it) }
+        // This device's record for that account there names the kept session's device entry now. So an entry of the
+        // sign-out's mark that names another device entry of that account no longer names one ([signOutMarksNameLess]).
+        keeper.session?.let { signOutMarksNameLess(it.origin, it.userId, keptDevice = it.deviceId) }
+        // This lock screen goes: the next one says the sign-out's notice again if it is still owed.
+        signOutClosedAtLock = false
         // The notice of a kit a lock wiped is NOT taken by an opening (a quick unlock the app starts by itself could take it
         // unread): only the person's dismiss takes it, with its mark at rest ([dismissKitWiped]).
         // What was put off "until the next unlock" returns now.
@@ -3596,8 +4451,25 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         // server may have taken what it carries, so its changes cannot be called lost).
         val v = vault?.takeIf { !it.closed && it.origin == kept.origin && it.userId == kept.userId }
         if (v != null) {
-            val q = if (v.pushInFlight) null else runCatching { v.queued() }.getOrNull()
-            engine.state.set(HELD_UNSENT_KEY + kept.origin + "|" + kept.userId, q?.let { unsentOf(it).toString() })
+            // Every kind that the removal deletes ([dropKeptRecords]) and only the open vault can count, counted as a sign-out
+            // counts them ([signOutCheck]): the queue, the saves and moves kept to finish, the conflict copies waiting and the
+            // changes parked in the held store ([unsentForForgetting]). An unfinished "Move everything" is left out: its
+            // record lies outside the vault, so the card counts it each time it is made ([heldAsOperator]). The signed changes
+            // to shared vaults, kept by the account's id, are not counted either: the removal leaves them. Unknown where a
+            // part cannot be read now, or where the mark of a copy beside the vault in memory cannot be read
+            // ([unreadBesideMemory]).
+            val n = if (v.pushInFlight || unreadBesideMemory(kept.origin, kept.userId, v)) null
+            else unsentForForgetting(kept.origin, kept.userId, byIdToo = false, movesToo = false)
+            // Beside a count above 0, in the same write: whether any part of it may have lain only in this process's memory
+            // (the vault held in memory, its copy kept in memory, the platform's consent to keep data at rest off, or the
+            // account's own records held in memory). Such a part does not outlast this run of the app, so the card never says
+            // that it waits ([io.silencelen.andvari.core.app.HeldOperatorAccount.notStored]). The mark stands wherever one of
+            // these may hold a part, also where none did.
+            val notStored = n != null && n > 0 &&
+                (!v.keptAtRest || engine.cacheFiles == null || !engine.keepsAtRest() || stores.inMemory(kept.origin, kept.userId))
+            engine.state.set(HELD_UNSENT_KEY + kept.origin + "|" + kept.userId, n?.let { if (notStored) it.toString() + HELD_NOT_STORED else it.toString() })
+            // A count made anew is another card's, also at the same number: no yes to an older card holds for it.
+            heldShown = null
         }
         // Whether this phone keeps no copy of the account, decided now, before the vault closes.
         engine.state.set(HELD_NO_COPY_KEY + kept.origin + "|" + kept.userId, if (keepsNoCopy(kept.origin, kept.userId, v)) "1" else null)
@@ -3645,20 +4517,160 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         keeper.endNow(ownAct = false)?.invoke()
     }
 
+    /**
+     * The copy of [userId] at [origin] may now be marked as stopped at a jump of the server's change counter, with no yes
+     * given: a pull that was on its way when the account was held met the jump ([pullMetJump]), or the policy's run marked the
+     * copy at rest ([stopStaysAtRest]). Where that account is held as its server's operator, its card on the first screen
+     * follows, on the main thread ([EngineEntry.heldCardFollows]): over a stopped copy it names the stop and no longer says
+     * that every change has synced. A yes given to the older card is still refused as STALE.
+     */
+    internal fun heldStopMarked(origin: String, userId: String) {
+        if (closed || !this::keeper.isInitialized) return
+        scope.launch {
+            if (keeper.session?.let { it.heldAsOperator && it.origin == origin && it.userId == userId } == true) entryPart.heldCardFollows()
+        }
+    }
+
+    /**
+     * A pull of the copy at rest of [userId] at [origin] met a jump of the server's change counter, whether or not the mark of
+     * the stop landed; [lastJump] is the number of the server's last jump, which came with the answer ([ItemEngine.stopMarked]).
+     * The mark cannot land where the copy was closed while the pull was on its way: at a hold of the account as its server's
+     * operator, at a lock, or as its vault was composed again. So the copy's mark is read again. Where it says that the copy is
+     * not stopped, the copy is marked by the road the policy's run takes ([EnginePolicyWipe.jumpFirst]): through the vault open
+     * over it, where there is one, else at rest, and a held account's card then follows ([stopStaysAtRest]). That is done only
+     * while the account is still the one kept here, this device still lists its copy, and the platform does not say that the
+     * copy is gone ([VaultCacheFiles.copyMayBeAtRest]). Everywhere else only a held account's card follows ([heldStopMarked]).
+     *
+     * The jump is noted first, at once, without waiting for the lock that every wipe of a copy takes
+     * ([EnginePolicyWipe.noteJump]). The rest runs under that lock ([WipeLock.now]): at once where it is free, else as soon
+     * as its holder lets go; a copy that the holder has deleted by then takes no mark. So the mark never changes what a run
+     * of the policy's wipe sends or counts. The note can: a run reads it before it sends any change and again after its
+     * last request, before its count, and the wipe of a copy counted earlier reads it before that copy goes. A copy whose
+     * cursor lies below the noted jump stops there and stays, and nothing of it is counted or removed. The note is in
+     * memory only, and nothing clears it while this process runs. An exception from one of the checks is counted
+     * ([AppSnapshot.containedFaults]), and a held account's card follows all the same.
+     */
+    internal fun pullMetJump(origin: String, userId: String, lastJump: Long) {
+        policyWipe.noteJump(origin, userId, lastJump)
+        if (closed || !this::keeper.isInitialized) return
+        scope.launch {
+            policyWipe.lock.now {
+                if (closed) return@now
+                val marked = try {
+                    val name = EngineVault.cacheName(this@EngineAppApi, origin, userId)
+                    val kept = keeper.session?.let { it.origin == origin && it.userId == userId } == true &&
+                        (origin to userId) in held() && engine.cacheFiles?.copyMayBeAtRest(name) != false
+                    kept && copyStopRead(origin, userId) == false &&
+                        policyWipe.jumpFirst(origin, userId, lastJump) == EnginePolicyWipe.JumpFirst.STOPPED
+                } catch (_: Exception) {
+                    // Counted here: the lock drops an exception of a body that had to wait for it.
+                    faultContained()
+                    false
+                }
+                if (!marked) heldStopMarked(origin, userId)
+            }
+        }
+    }
+
     /** The account held as its server's operator on this device, as the first screen shows it; null when none is. */
     internal fun heldAsOperator(): io.silencelen.andvari.core.app.HeldOperatorAccount? {
         val kept = keeper.session?.takeIf { it.heldAsOperator } ?: return null
-        val unsent = engine.state.get(HELD_UNSENT_KEY + kept.origin + "|" + kept.userId)?.toIntOrNull()
+        // What this device has not sent: what was counted at the hold, while the vault was still open ([holdAsOperator]), and
+        // the unfinished "Move everything" runs, counted now at the account's server and at each of its former addresses.
+        // Their records lie outside the vault, and the removal deletes them at all of these ([dropHeld]). A run kept after
+        // the card was shown makes a new card, so a yes given to the older one is STALE ([removeHeldOperatorAccount]).
+        // Unknown where any of these counts cannot be read.
+        val former = formerAddresses(kept.origin, kept.userId)
+        val atHoldText = engine.state.get(HELD_UNSENT_KEY + kept.origin + "|" + kept.userId)
+        val atHold = atHoldText?.removeSuffix(HELD_NOT_STORED)?.toIntOrNull()
+        val moving = whole((listOf(kept.origin) + former).map { EngineSharedVaults.unfinishedMoveEntries(engine.state, it, kept.userId) })
+        val unsent = if (atHold == null || moving == null) null else atHold + moving.size
+        // Nothing of a held account runs, so what the hold counted stays as it was, and its written count stands for it (a
+        // count made anew makes a new card: [holdAsOperator]); each run is named by itself.
+        val changes = if (atHold == null || moving == null) null else entriesOf("run", moving) + entriesOf("hold", mapOf("" to atHoldText.orEmpty()))
         val noCopy = engine.state.get(HELD_NO_COPY_KEY + kept.origin + "|" + kept.userId) == "1"
+        // The hold marked its count ([HELD_NOT_STORED]): some of it may have lain only in the memory of the process that made
+        // the hold. Where this phone kept no copy, the card's own words already say that those changes are lost.
+        val notStored = atHold != null && atHoldText?.endsWith(HELD_NOT_STORED) == true && !noCopy
         // No card readable (a damaged pin): the address alone, marked as nobody's word but the address.
         val label = labelFor(kept.origin)
             ?: io.silencelen.andvari.core.app.InstanceLabel(kept.origin, kept.origin, io.silencelen.andvari.core.app.ServerKind.PRIVATE_SERVER, selfNamed = true)
+        // The vaults kept under "Recently removed" that the removal deletes with the account's data ([dropHeld]): in its copy,
+        // and in the store kept apart from it where the rules allow no copy. The account is never open here: a copy of it
+        // held at rest is not opened to count them. Other vaults than those counted make a new object, so a yes given to
+        // the older one is STALE ([removeHeldOperatorAccount]).
+        val vaultsLost = heldGoingWithAccount(kept.origin, kept.userId, null)
+        // The logins the phone caught for the account, counted as the removal takes them (the account's own, over a stopped
+        // copy too: [CopyRoad.StopEnd.removingTheHeldAccount]): at its server and at the former addresses its end takes too
+        // ([dropHeld]). Other entries than those counted, also at the same count, make a new object, so a yes given to
+        // the older one is STALE and nothing is deleted.
+        val caughtThere = stores.caughtEntries(kept.origin, kept.userId, former)
+        // The passkeys the AutoFill extension made for the account that wait, counted by their outsides at the same addresses,
+        // over a stopped copy too: the removal keeps them, and its question says so. Other entries than those counted
+        // make a new object, so a yes given to the older one is STALE.
+        val passkeysThere = stores.passkeyEntries(kept.origin, kept.userId, former)
+        val counted = io.silencelen.andvari.core.app.CountedEntries(caughtThere, passkeysThere, vaultsLost, changes)
+        // Whether the copy is stopped at a jump of the server's change counter, read as the removal reads it: a mark that
+        // cannot be read counts as stopped. A change since the card was shown makes a new object, so a yes given to the
+        // older one is STALE and nothing is deleted.
+        val stopped = copyStopRead(kept.origin, kept.userId) != false
+        // What the account's notes still have to tell, by kind only, read where they lie and never by opening a vault (no
+        // vault of the account opens on this phone): at its server and at the former addresses its end takes too
+        // ([dropHeld]), with the record of loss lines not yet seen or the note's mark of them. The removal is a sign-out's
+        // road, so its yes deletes that record and that mark, and its question says these lines. A change since the card was
+        // shown makes a new object, so a yes given to the older one is STALE and nothing is deleted.
+        // It also covers what that road drops from this process's memory only ([untoldAtSignOut]): an editor that a wipe or a
+        // move closed and no content took again, and the lines and notices kept for the next opening.
+        val untold = untoldOfAccount(kept.origin, kept.userId, former) + untoldAtSignOut(kept.origin, kept.userId, former)
         val shown = heldShown
-        if (shown != null && shown.email == kept.emailNorm && sameLabel(shown.instance, label) && shown.unsentChanges == unsent && shown.keptNoCopy == noCopy) return shown
-        return io.silencelen.andvari.core.app.HeldOperatorAccount(kept.emailNorm, label, unsent, noCopy).also { heldShown = it }
+        if (shown != null && shown.email == kept.emailNorm && sameLabel(shown.instance, label) && shown.unsentChanges == unsent && shown.keptNoCopy == noCopy &&
+            shown.stopped == stopped && shown.notStored == notStored && shown.untold == untold && shown.counted.sameAs(counted)
+        ) return shown
+        return io.silencelen.andvari.core.app.HeldOperatorAccount(kept.emailNorm, label, unsent, noCopy, vaultsLost?.size, kept.origin, kept.userId, caughtThere?.size, former, queuedPasskeys = passkeysThere?.size, stopped = stopped, notStored = notStored, untold = untold, counted = counted).also { heldShown = it }
     }
 
     private var heldShown: io.silencelen.andvari.core.app.HeldOperatorAccount? = null
+
+    /**
+     * The held copies (vaults kept under "Recently removed", with any changes parked in them) that an end of [userId] at
+     * [origin] deletes with its data, counted now: at [origin] and at every address the account is held at that is
+     * [origin]'s own ([heldAtOriginOnly]), as [dropHeld] and [dropForgotten] delete them, each as [heldCopiesLost] counts
+     * one account's ([open]: the account's vault open at [origin], or null). Null where this device cannot tell at one of
+     * them (a copy held there that is not open, where the platform keeps cache files; a part that cannot be read now): one
+     * part that cannot be told makes the whole null, never a smaller number. A vault kept in two copies of the account (a
+     * former address's copy beside the one at [origin]) is counted in each.
+     */
+    internal fun heldGoingWithAccount(origin: String, userId: String, open: EngineVault?): Set<String>? {
+        val at = (held().filter { it.second == userId && heldAtOriginOnly(origin, it.first) }.map { it.first } + origin).distinct()
+        val all = HashSet<String>()
+        for (o in at) all += heldCopiesLost(o, userId, open?.takeIf { o == origin }) ?: return null
+        return all
+    }
+
+    /**
+     * The addresses other than [origin] at which [userId] is held and that an end of that account at [origin] takes too
+     * ([heldAtOriginOnly]: addresses with no pin, which a followed move leaves behind). An entry of the extensions' queue
+     * that the move's carry could not file again stays under such an address
+     * ([io.silencelen.andvari.core.app.content.ContentStores.carry]) and the end deletes it there ([dropHeld]), so every
+     * count of what that end takes counts there too.
+     */
+    internal fun formerAddresses(origin: String, userId: String): List<String> =
+        held().filter { it.second == userId && it.first != origin && heldAtOriginOnly(origin, it.first) }.map { it.first }.distinct()
+
+    /**
+     * The former addresses whose caught logins "Forget this server" at [origin] takes: those of the account kept at
+     * [origin] ([formerAddresses]), whose end there is settled as the server's own ([settleOwnEnds]) and takes every
+     * account's entries filed under them. None where no session is kept there (the new address of a moved server).
+     */
+    internal fun formerAddressesForForget(origin: String): List<String> =
+        keeper.session?.takeIf { it.origin == origin }?.let { formerAddresses(origin, it.userId) }.orEmpty()
+
+    /**
+     * The logins the phone caught that "Forget this server" at [origin] (or at a moved server's new address) takes,
+     * read now: every account's there and at [former] ([formerAddressesForForget]), each by its id. Null: this device cannot
+     * tell.
+     */
+    internal fun caughtGoingWithForget(origin: String, former: List<String>): Map<String, String>? = stores.caughtEntries(origin, null, former, everyAccount = true)
 
     /**
      * The kit on show goes, except a kit of a committed change shown in the journey with the keeper's refusal
@@ -3902,16 +4914,24 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      *
      * The binding is the keeper's own answer ([SessionKeeper.addressBinding], facts only): the offer is made only where
      * the account stands as the keeper's forgetting would remove it (not kept here, or kept here locked).
+     *
+     * [begunOf]: the account an offer was made for before. Where its forgetting was begun and not finished, no record ties
+     * the address to it any more, and the offer is made all the same, of what is left of it: the next yes finishes that
+     * forgetting ([forgetEarlierHeld]) and covers what this reading counts.
      */
-    internal fun earlierOffer(origin: String, email: String, on: Any, confirming: Boolean, served: String): io.silencelen.andvari.core.app.EarlierAccountKnown? {
+    internal fun earlierOffer(
+        origin: String, email: String, on: Any, confirming: Boolean, served: String, begunOf: String? = null,
+    ): io.silencelen.andvari.core.app.EarlierAccountKnown? {
         val norm = io.silencelen.andvari.core.trust.TrustGrammar.emailNorm(email) ?: return null
         // A session record the secure store cannot read now may be that account's: no offer, as where the kept session is.
         if (keeper.sessionRecordUnreadable()) return null
-        val binding = keeper.addressBinding(origin, norm) ?: return null
-        if (binding.here != io.silencelen.andvari.core.client.session.BoundAccountHere.NOT_KEPT &&
+        val binding = keeper.addressBinding(origin, norm)
+        val begun = if (binding != null || begunOf == null || keeper.session?.userId == begunOf) null
+            else forgettingMarks().firstOrNull { it.origin == origin && it.emailNorm == norm && it.userId == begunOf }
+        if (binding != null && binding.here != io.silencelen.andvari.core.client.session.BoundAccountHere.NOT_KEPT &&
             binding.here != io.silencelen.andvari.core.client.session.BoundAccountHere.KEPT_LOCKED
         ) return null
-        val bound = binding.userId.takeIf { it.isNotEmpty() } ?: return null
+        val bound = (begun?.userId ?: binding?.userId)?.takeIf { it.isNotEmpty() } ?: return null
         // Only for ANOTHER account than the one the server served: the same account under another
         // key is the identity fault, and nothing is forgotten for it.
         if (bound == served) return null
@@ -3926,43 +4946,97 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         // The forgetting also removes that account's signed changes to shared vaults that were never sent (a sign-out keeps
         // them), kept by its id: where the sweep at its end no longer knows the account ([knownAfterItsEnd]). They are counted
         // as the forgetting after a deletion of unknown outcome counts them, by the same records; where a copy is held here
-        // and not open, nothing can be told.
-        val unsent: Int? = if (heldCopy) null else unsentUnderTie(origin, bound, knownAfterItsEnd(bound, origin, norm))
+        // and not open, nothing can be told. A forgetting that was begun takes them by the tie its mark keeps.
+        val tied = if (begun == null) knownAfterItsEnd(bound, origin, norm) else begun.tied ?: keptElsewhere(bound, origin, norm)
+        val waiting = if (heldCopy) null else waitingUnderTie(origin, bound, tied)
+        val unsent: Int? = waiting?.size
         val label = labelFor(origin)
             ?: io.silencelen.andvari.core.app.InstanceLabel(origin, origin, io.silencelen.andvari.core.app.ServerKind.PRIVATE_SERVER, selfNamed = true)
         // A copy it holds there stopped at a jump of the server's change counter: the forgetting is that stop's own end, and
         // the confirmation says that the copy goes with the saves the server may no longer have.
         // A mark that cannot be read may be a stop's: the confirmation says so, as it does over a stop.
         val stopped = held().any { it.second == bound && heldAtOriginOnly(origin, it.first) && (copyStopRead(it.first, bound) ?: true) }
-        return io.silencelen.andvari.core.app.EarlierAccountKnown(email.trim(), label, copy || heldCopy, unsent, confirming, origin, norm, bound, on, served, stopped)
+        // The vaults kept under "Recently removed" that the forgetting deletes with that account's data ([dropForgotten]): at
+        // this server and at every former address of it held here, in a copy and in the store kept apart from one. That
+        // account is never open here: where a copy of it is held, on a platform with cache files, nothing can be told. Other
+        // vaults than those the confirmation counted show it again, and nothing is forgotten (EngineEntry.forgetEarlierAccount).
+        val vaultsLost = heldGoingWithAccount(origin, bound, null)
+        // The logins the phone caught for that account, counted as the forgetting takes them (that account's own, over a
+        // stopped copy too: [CopyRoad.StopEnd.forgettingTheEarlierAccount]): at this server and at every former address of it
+        // held here ([dropForgotten]); after a forgetting that was begun, at those its mark names. Other entries than those
+        // the confirmation counted, also at the same count, show it again, and nothing is forgotten
+        // (EngineEntry.forgetEarlierAccount).
+        val former = begun?.at?.filter { it != origin && heldAtOriginOnly(origin, it) } ?: formerAddresses(origin, bound)
+        val caughtThere = stores.caughtEntries(origin, bound, former)
+        // The passkeys the iPhone's AutoFill extension made for that account that wait, counted by their outsides only: at
+        // this server and at every former address of it held here, over a stopped copy too. The forgetting keeps them, and
+        // the confirmation says so. Other entries than those it counted show it again, and nothing is forgotten
+        // (EngineEntry.forgetEarlierAccount).
+        val passkeysThere = stores.passkeyEntries(origin, bound, former)
+        val counted = io.silencelen.andvari.core.app.CountedEntries(caughtThere, passkeysThere, vaultsLost, waiting)
+        // What that account's notes still have to tell, by kind only (it is never open here): the forgetting deletes
+        // them ([dropForgotten], at this server and at every former address of it held here), so the confirmation says
+        // so. A change since it was shown shows it again, and nothing is forgotten (EngineEntry.forgetEarlierAccount).
+        val untold = untoldOfAccount(origin, bound, former)
+        return io.silencelen.andvari.core.app.EarlierAccountKnown(email.trim(), label, copy || heldCopy, unsent, confirming, origin, norm, bound, on, served, stopped, vaultsLost?.size, caughtThere?.size, former, passkeysThere?.size, untold, counted)
     }
 
     /**
      * The person's second confirmation of the forgetting for [emailNorm] at [origin]: the keeper's call, which sends nothing,
      * and after "forgotten" everything this layer holds of that account goes, whatever the keeper reported about a copy
      * ([dropForgotten]). [email] is kept for the one notice at the next take under the address. [earlierUserId]: the account
-     * the confirmation named; the keeper forgets that one or none ([SessionKeeper.forgetEarlierAccount]).
+     * the confirmation named; the keeper forgets that one or none ([SessionKeeper.forgetEarlierAccount]). [compared]: what the
+     * confirmation counted was compared with a reading made now; false where no reading could be made: then nothing is noted,
+     * nothing of that account goes, and the answer says why ([whyNotForgotten]).
      */
     internal suspend fun forgetEarlier(
         origin: String, emailNorm: String, email: String, earlierUserId: String,
-        road: CopyRoad = forgottenAccountRoad(),
+        road: CopyRoad = forgottenAccountRoad(), compared: Boolean = true,
     ): io.silencelen.andvari.core.client.session.ForgetEarlier = working {
         // A session record the secure store holds and cannot read now may be that very account's: nothing is forgotten, and
         // no mark is written or taken (as where the kept session names the account).
         if (keeper.sessionRecordUnreadable()) return@working io.silencelen.andvari.core.client.session.ForgetEarlier.OpenForThatAccount
+        if (!compared) return@working whyNotForgotten(origin, emailNorm, earlierUserId)
+        keyHeldThrough(origin, earlierUserId, formerAddresses(origin, earlierUserId)) { forgetEarlierHeld(origin, emailNorm, email, earlierUserId, road) }
+    }
+
+    /**
+     * Why the account [earlierUserId] isn't forgotten where nothing could be read to compare the person's confirmation with: the
+     * keeper's own reason, as its checks stand now. Where it has none, that this device couldn't read its own records
+     * ([io.silencelen.andvari.core.client.session.ForgetEarlier.NotRead]); or, where a forgetting of that account had begun
+     * before, that not all of it could be removed ([io.silencelen.andvari.core.client.session.ForgetEarlier.NotRemoved]), since
+     * some of it may be gone already. This yes notes nothing, and nothing goes by it.
+     */
+    private fun whyNotForgotten(origin: String, emailNorm: String, earlierUserId: String): io.silencelen.andvari.core.client.session.ForgetEarlier {
+        val why = keeper.forgetEarlierAccount(origin, emailNorm, earlierUserId) { false }
+        // A forgetting that was begun can have removed the address's record: the keeper then finds nothing to forget.
+        val none = why == io.silencelen.andvari.core.client.session.ForgetEarlier.NothingToForget
+        if (!none && why != io.silencelen.andvari.core.client.session.ForgetEarlier.NotRemoved) return why
+        val begun = forgettingMarks().any { it.origin == origin && it.emailNorm == emailNorm && it.userId == earlierUserId }
+        return if (begun) io.silencelen.andvari.core.client.session.ForgetEarlier.NotRemoved else if (none) why else io.silencelen.andvari.core.client.session.ForgetEarlier.NotRead
+    }
+
+    /** The steps of [forgetEarlier], with that account's key held back. */
+    private fun forgetEarlierHeld(
+        origin: String, emailNorm: String, email: String, earlierUserId: String, road: CopyRoad,
+    ): io.silencelen.andvari.core.client.session.ForgetEarlier {
         // A forgetting begun before and not finished (the keeper forgot, the deletion stopped part-way): finished now, and
         // answered as what it is. Never "nothing to forget": the keeper's record of the address is already gone.
         forgettingMarks().firstOrNull { it.origin == origin && it.emailNorm == emailNorm }?.let { m ->
             if (boundUser(origin, emailNorm) != m.userId && keeper.session?.userId != m.userId) {
                 val tied = m.tied ?: keptElsewhere(m.userId, origin, emailNorm)
+                // What the confirmation counted goes first here too. Refused, the mark stays, and a start finishes the rest.
+                if (m.userId == earlierUserId && !accountGoesFirst(origin, m.userId, m.at, road, signedToo = !tied)) {
+                    return io.silencelen.andvari.core.client.session.ForgetEarlier.NotRemoved
+                }
                 keeper.finishForgetting(origin, m.userId, knownElsewhere = tied)
                 // The person's confirmation is of [earlierUserId]: its copy goes by that end, another's as a record's.
-                dropForgotten(origin, emailNorm, m.userId, m.at, tied = tied, road = if (m.userId == earlierUserId) road else forgottenAccountRoad())
+                dropForgotten(origin, emailNorm, m.userId, m.at, tied = tied, road = if (m.userId == earlierUserId) road else forgottenAccountRoad(m.caught))
                 setForgettingMarks(forgettingMarks().filterNot { it.origin == origin && it.emailNorm == emailNorm })
                 if (m.userId == earlierUserId) {
                     remembering["$origin|$emailNorm"] = email
                     sweepAccounts()
-                    return@working io.silencelen.andvari.core.client.session.ForgetEarlier.Forgotten(m.userId, copyRemoved = false)
+                    return io.silencelen.andvari.core.client.session.ForgetEarlier.Forgotten(m.userId, copyRemoved = false)
                 }
                 // The confirmation named another account, taken under the address since the cut: the earlier forgetting is
                 // finished without a word, and the account the person confirmed is forgotten below.
@@ -3978,19 +5052,38 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         // the sweep's own rule knows the account apart from what this forgetting removes ([keptElsewhere]).
         val tied = bound != null && keptElsewhere(bound, origin, emailNorm)
         val others = forgettingMarks().filterNot { it.origin == origin && it.emailNorm == emailNorm }
-        // The mark keeps that reading: a finish after a cut reads the tie again only for a mark an earlier build wrote.
-        if (bound != null) setForgettingMarks(others + ForgettingMark(origin, emailNorm, bound, at, tied))
-        val r = keeper.forgetEarlierAccount(origin, emailNorm, earlierUserId, knownElsewhere = tied)
+        // The mark keeps that reading: a finish after a cut reads the tie again only for a mark an earlier build wrote. It
+        // also keeps the ids of the caught logins the confirmation counted, for its own account; for another account none,
+        // since no question counted any of that account's.
+        fun namedOf(userId: String): Set<String>? = if (userId == earlierUserId) road.named else emptySet()
+        // Whether the confirmation counted the account's signed changes ([earlierOffer]): read before the mark, like the tie.
+        val signedToo = bound != null && knownAfterItsEnd(bound, origin, emailNorm) == false
+        if (bound != null && runCatching { setForgettingMarks(others + ForgettingMark(origin, emailNorm, bound, at, tied, namedOf(bound))) }.isFailure) {
+            return io.silencelen.andvari.core.client.session.ForgetEarlier.NotRemoved
+        }
+        // What the confirmation counted goes after the keeper's own checks, and before the keeper removes anything.
+        val r = unlessRefused<io.silencelen.andvari.core.client.session.ForgetEarlier>(earlierUserId, io.silencelen.andvari.core.client.session.ForgetEarlier.NotRemoved) {
+            keeper.forgetEarlierAccount(origin, emailNorm, earlierUserId, knownElsewhere = tied, caught = road.named) {
+                accountGoesFirst(origin, earlierUserId, at, road, signedToo)
+            }
+        }
         if (r is io.silencelen.andvari.core.client.session.ForgetEarlier.Forgotten) {
             val tiedForgotten = if (r.forgottenUserId == bound) tied else keptElsewhere(r.forgottenUserId, origin, emailNorm)
-            if (r.forgottenUserId != bound) setForgettingMarks(others + ForgettingMark(origin, emailNorm, r.forgottenUserId, at, tiedForgotten))
-            dropForgotten(origin, emailNorm, r.forgottenUserId, at, tied = tiedForgotten, road = if (r.forgottenUserId == earlierUserId) road else forgottenAccountRoad())
+            if (r.forgottenUserId != bound) {
+                setForgettingMarks(others + ForgettingMark(origin, emailNorm, r.forgottenUserId, at, tiedForgotten, namedOf(r.forgottenUserId)))
+            }
+            dropForgotten(
+                origin, emailNorm, r.forgottenUserId, at, tied = tiedForgotten,
+                road = if (r.forgottenUserId == earlierUserId) road else forgottenAccountRoad(namedOf(r.forgottenUserId)),
+            )
             remembering["$origin|$emailNorm"] = email
         }
-        // Forgotten and deleted, or nothing forgotten: the mark goes.
-        setForgettingMarks(forgettingMarks().filterNot { it.origin == origin && it.emailNorm == emailNorm })
+        // Forgotten and deleted, or nothing forgotten: the mark goes. Where this device refused a removal, it may refuse this
+        // write too. A mark left standing then names an account still tied to its address, and a start takes it away.
+        val unmarked = runCatching { setForgettingMarks(forgettingMarks().filterNot { it.origin == origin && it.emailNorm == emailNorm }) }
+        if (r !is io.silencelen.andvari.core.client.session.ForgetEarlier.NotRemoved) unmarked.getOrThrow()
         if (r is io.silencelen.andvari.core.client.session.ForgetEarlier.Forgotten) sweepAccounts()
-        r
+        return r
     }
 
     /** The user id the keeper ties to [emailNorm] at [origin] ([earlierOffer]'s read of the keeper's record); null for none. */
@@ -4000,10 +5093,13 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     /**
      * A forgetting begun: the address at [origin], the account [userId] the keeper ties to it, the origins it was held at,
      * and whether something at another server tied the account ([tied], read before anything was removed; null for a mark
-     * an earlier build wrote without it). Written as `[origin, address, userId, "tie:yes"|"tie:no", held origins…]`: an
-     * origin never starts with `tie:`.
+     * an earlier build wrote without it). [caught]: the ids of the caught logins its question counted; null where it could
+     * not tell, or an earlier build wrote the mark, and then every one of the account's goes. Written as `[origin, address,
+     * userId, "tie:yes"|"tie:no", "caught:" ids, held origins…]`: an origin never starts with `tie:` or `caught:`.
      */
-    internal class ForgettingMark(val origin: String, val emailNorm: String, val userId: String, val at: List<String>, val tied: Boolean?)
+    internal class ForgettingMark(
+        val origin: String, val emailNorm: String, val userId: String, val at: List<String>, val tied: Boolean?, val caught: Set<String>? = null,
+    )
 
     /**
      * The forgettings begun and not finished ([FORGETTING_KEY]): the entries that read ([forgettingEntries]); a text that is
@@ -4016,7 +5112,8 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         engine.state.set(FORGETTING_KEY, marks.takeIf { it.isNotEmpty() }?.let { m ->
             kotlinx.serialization.json.JsonArray(m.map { k ->
                 val tie = k.tied?.let { listOf(TIE_MARK + if (it) "yes" else "no") }.orEmpty()
-                kotlinx.serialization.json.JsonArray((listOf(k.origin, k.emailNorm, k.userId) + tie + k.at).map { kotlinx.serialization.json.JsonPrimitive(it) })
+                val named = listOfNotNull(io.silencelen.andvari.core.app.CaughtNamed.field(k.caught))
+                kotlinx.serialization.json.JsonArray((listOf(k.origin, k.emailNorm, k.userId) + tie + named + k.at).map { kotlinx.serialization.json.JsonPrimitive(it) })
             }).toString()
         })
     }
@@ -4041,7 +5138,7 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
                 // A cut after the address's record went can leave the keeper's identity record of that account: it goes now.
                 val tied = m.tied ?: keptElsewhere(m.userId, m.origin, m.emailNorm)
                 keeper.finishForgetting(m.origin, m.userId, knownElsewhere = tied)
-                dropForgotten(m.origin, m.emailNorm, m.userId, m.at, tied = tied)
+                dropForgotten(m.origin, m.emailNorm, m.userId, m.at, tied = tied, road = forgottenAccountRoad(m.caught))
             }
             setForgettingMarks(forgettingMarks().filterNot { it.origin == m.origin && it.emailNorm == m.emailNorm })
         }
@@ -4058,7 +5155,8 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * does not name as keyed by the origin alone or by an address: the contacts it confirmed and its one-tap mark, its
      * link and code records, a link bundle's vault checkpoints, its quick-unlock offer, its recovery requests. [at0]: the
      * origins it was held at when the forgetting began (a deletion finished later no longer finds them in the held list).
-     * Run again over what is left, it deletes the rest: a deletion stopped part-way is finished by running it again.
+     * Run again over what is left, it deletes the rest: a deletion stopped part-way is finished by running it again. At the
+     * person's own confirmation, what that counted as lost has gone before this ([accountGoesFirst]).
      *
      * Both a forgetting of an earlier account and a deletion that [origin] confirmed ([deletion], [dropDeletedAccountOnly])
      * are that server's word alone, and read one tie. What is kept for the account at another server this device still
@@ -4184,31 +5282,38 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * kept records, the wrapped key), as at a sign-out, and nothing is sent. STALE for an [account] no longer on show.
      * A copy stopped at a jump of the server's change counter (or whose mark cannot be read, so may be stopped) goes too,
      * by a stop's own end ([CopyRoad.StopEnd.removingTheHeldAccount]): the confirmation said that the copy is deleted.
-     * Where the copy stays at rest (its file could not be deleted), FAILED: the account stays held, its card on show
-     * unchanged, the copy held with what is known of its stop, and the removal can be tried again; what goes outside the
-     * file at a deletion (the kept records) has gone, as at a sign-out whose file could not be deleted. A deletion that
-     * waits behind the policy's run is made when the run lets go, and the removal answers DONE.
+     * Where the copy stays at rest (its file could not be deleted), FAILED: the account stays held, its card stays on show,
+     * the copy is held with what is known of its stop, and the removal can be tried again. What goes outside the file at a
+     * deletion (the kept records) has gone, as at a sign-out whose file could not be deleted. If the card counted any of
+     * that, it is counted again: at once over a stopped copy ([stopStaysAtRest]), else when the first screen is built again
+     * or a yes is refused as STALE. A run of the policy's wipe under way is waited for before the card is read for this yes
+     * ([policyRunOver], by [EngineEntry.removeHeldOperatorAccount]), so the deletion never waits behind one.
      */
     internal fun removeHeldOperatorAccount(account: io.silencelen.andvari.core.app.HeldOperatorAccount): PlainResult {
         val kept = keeper.session?.takeIf { it.heldAsOperator } ?: return PlainResult.STALE
         if (heldAsOperator() !== account) return PlainResult.STALE
         val (o, u) = kept.origin to kept.userId
         val stopped = copyStopRead(o, u)
-        val road = if (stopped != false) CopyRoad.StopEnd.removingTheHeldAccount(account) else CopyRoad.Other(CopyDeletion.SIGNED_OUT)
-        // The copy goes first, while the account is still held: a copy that stays leaves the account as it was.
-        if (dropHeld(o, u, road) == false) {
-            noteHeld(o, u)
-            if (stopped == true) stopStaysAtRest(o, u)
-            publish()
-            return PlainResult.FAILED
+        val road = if (stopped != false) CopyRoad.StopEnd.removingTheHeldAccount(account)
+            else CopyRoad.Other(CopyDeletion.SIGNED_OUT, named = account.counted.caughtIds)
+        keyHeldThrough(o, u, formerAddresses(o, u)) {
+            // The copy goes first, while the account is still held: a copy that stays leaves the account as it was.
+            if (dropHeld(o, u, road) == false) {
+                noteHeld(o, u)
+                if (stopped == true) stopStaysAtRest(o, u)
+                publish()
+                return PlainResult.FAILED
+            }
+            if (!keeper.removeHeldOperator(road.named)) return PlainResult.STALE
         }
-        if (!keeper.removeHeldOperator()) return PlainResult.STALE
         engine.state.set(HELD_UNSENT_KEY + kept.origin + "|" + kept.userId, null)
         engine.state.set(HELD_NO_COPY_KEY + kept.origin + "|" + kept.userId, null)
         settleOwnEnds()
         heldShown = null
         phase = AppPhase.ENTRY
-        entryPart.reset(null)
+        // The lines that can each be the only word on what they say stay after the card's Remove, each until its own dismiss:
+        // the notice of a sign-out that was not confirmed, the deletion's notice and the editor's line.
+        entryPart.reset(entryPart.signOutNotConfirmedHeld(), deleted = entryPart.accountDeletedHeld(), editorNotKept = entryPart.editorNotKeptHeld())
         publish()
         entryPart.refreshPublicSignup()
         return PlainResult.DONE
@@ -4232,6 +5337,9 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     private fun sessionEnded(reason: SessionEndReason) {
         // Off the main thread the whole end is made again on main, from its start.
         if (!onMainOrSaid("sessionEnded")) return onMainAgain { sessionEnded(reason) }
+        // A deletion's notice the person has not closed yet goes on to the screen this end shows: the lock screen's
+        // ([deletedAtStart]), or the first screen's while it stands. Read first, before anything below publishes.
+        val deletedHeld = deletedAtStart ?: entryPart.accountDeletedHeld().takeIf { phase == AppPhase.ENTRY }
         val keepKit = dropKitButCommitted()
         endAccountFlows()
         val kept = keeper.session
@@ -4254,6 +5362,7 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
                 } else {
                     entryPart.drop()
                     phase = AppPhase.LOCKED
+                    deletedAtStart = deletedHeld
                     if (noted) editorNotKept = true
                     publish()
                 }
@@ -4261,15 +5370,20 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
             return
         }
         // A Forget this server that ran before this end landed left its line of an editor not kept on the first screen
-        // ([editorAtForget]): it stays only where the first screen still stood as this end came. A line the person left
-        // the first screen with (a vault reached again since) is not said by a later end.
+        // ([editorAtForget]). The line stays if that screen still stood as this end came. Its record at rest has the first
+        // screen that this end shows say it too, wherever the person was ([EngineEntry.reset]), until its own dismiss. Only a
+        // line that could not be kept at rest goes once the person has left the first screen.
         val lineHeld = phase == AppPhase.ENTRY && entryPart.editorNotKeptHeld()
         val fault = endVaultCaught(lastKept.takeIf { keeper.session == null }, CopyDeletion.forSessionEnd(reason)?.let { CopyRoad.Other(it) })
         afterClose({ fault }) {
             accountEmail = null
             phase = AppPhase.ENTRY
+            // The notice moves to the first screen, which says it until its own dismiss. If the person leaves that screen and
+            // comes back to it, the notice may be missing there until the next start.
+            deletedAtStart = null
             entryPart.reset(
                 if (reason == SessionEndReason.REFRESH_REFUSED) FirstRunNotice.SIGNED_OUT_BY_SERVER else null,
+                deleted = deletedHeld,
                 editorNotKept = lineHeld,
             )
             publish()
@@ -4309,27 +5423,33 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         sessionGoneCaught(why, deleted, road)?.let { throw it }
     }
 
-    /** [sessionGone], every step of it, answering what the vault's close threw (null: nothing) instead of throwing it. */
+    /**
+     * [sessionGone], every step of it, answering what the vault's close threw (null: nothing) instead of throwing it. [server]:
+     * where a server is forgotten, that server. The session kept last may have been at another server (a sign-in that the
+     * person left may have ended it): nothing of its account goes then.
+     */
     internal fun sessionGoneCaught(
         why: CopyDeletion = CopyDeletion.FORGOT_SERVER, deleted: io.silencelen.andvari.core.app.AccountDeletedNotice? = null,
-        road: CopyRoad = CopyRoad.Other(why),
+        road: CopyRoad = CopyRoad.Other(why), server: String? = null,
     ): Throwable? {
         // Off the main thread the whole end is made again on main, from its start; what its close throws there is
         // contained by the engine's scope, as a fault of work started there.
         if (!onMainOrSaid("sessionGone")) {
-            onMainAgain { sessionGoneCaught(why, deleted, road)?.let { throw it } }
+            onMainAgain { sessionGoneCaught(why, deleted, road, server)?.let { throw it } }
             return null
         }
         dropKitButCommitted()
         endAccountFlows()
         // The end completes whatever the vault's close threw; the caller throws it on.
-        val fault = endVaultCaught(lastKept.takeIf { keeper.session == null }, road)
+        val fault = endVaultCaught(lastKept.takeIf { keeper.session == null && (server == null || it?.origin == server) }, road)
         try {
             settleOwnEnds()
             accountEmail = null
             phase = AppPhase.ENTRY
-            // An editor the forgetting dropped with work not saved yet ([editorAtForget]) is said there, then forgotten here.
-            entryPart.reset(null, deleted, editorNotKept = editorGoneAtForget)
+            // An editor the forgetting dropped with work not saved yet ([editorAtForget]) is said there, and its note in memory
+            // goes. Its record at rest has each later first screen say the line, until the line's own dismiss.
+            // With no notice of its own, the first screen says the one the lock screen still says ([deletedAtStart]).
+            entryPart.reset(null, deleted ?: deletedToFirstScreen(), editorNotKept = editorGoneAtForget)
             editorGoneAtForget = false
             publish()
         } catch (t: Throwable) {
@@ -4468,11 +5588,55 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         /** The account's chosen name, per origin and user id, kept from its registration on this device. */
         const val NAME_KEY = "ovh.name|"
 
-        /** How many changes this device had not sent when its account was held as the operator, per `origin|userId`. */
+        /**
+         * How many changes this device had not sent when its account was held as the operator, per `origin|userId`. An
+         * unfinished "Move everything" is not in it: the card adds those itself ([heldAsOperator]).
+         */
         const val HELD_UNSENT_KEY = "ovh.heldop.unsent|"
 
         /** Beside [HELD_UNSENT_KEY]: "1" where the phone kept no copy of the account it holds as the operator's. */
         const val HELD_NO_COPY_KEY = "ovh.heldop.nocopy|"
+
+        /**
+         * "1" while the first screen owes the line that Forget this server didn't keep an open editor's work
+         * ([io.silencelen.andvari.core.app.EntryScreen.FirstRun.editorNotKeptAtForget]). The Forget writes it as it notes the
+         * editor ([editorAtForget]), before the close drops that work, and only the line's own dismiss removes it
+         * ([editorNotKeptClosed]). It names no account and no server, and holds no secret.
+         */
+        const val EDITOR_NOT_KEPT_KEY = "ovh.app.forgeteditor"
+
+        /**
+         * The marks of the person's own sign-outs of a kept session, one entry on each line: what it says, then the session's
+         * origin, its account's user id and the id of this device's entry there, joined by "|". No screen shows them, and an
+         * entry holds no secret. An entry says [SIGN_OUT_UNDER_WAY] from just after the sign-out's first durable step until
+         * what comes of it is kept. Then it says [SIGN_OUT_UNCONFIRMED] if the server did not confirm it, or if this device
+         * never learned the outcome; otherwise it goes ([signOutMarkAfter]). The notice's own dismiss takes away every
+         * entry it stood for ([signOutNotConfirmedClosed]). Apart from that, an unconfirmed entry goes only once the server
+         * has ended that sign-in: with a later sign-out of the same account on the same device entry that the server
+         * confirms, with a recovery or a deletion of the account that is made here and that the server confirms
+         * ([signOutMarksAllEnded]), or, as the vault opens, with a sign-in again to the account on the same device entry
+         * ([signOutMarksSignedIn]). If this device's own record of that device entry goes first, the entry stays, but its
+         * origin and its ids are blank from then on, so only the notice's own dismiss takes an unconfirmed one away. If a
+         * new device entry takes that one's place, only the device entry's id goes blank, and a recovery or a deletion of
+         * the account still takes the entry ([signOutMarksNameLess]).
+         */
+        const val SIGN_OUT_MARK_KEY = "ovh.app.signoutmark"
+
+        /** What an entry of [SIGN_OUT_MARK_KEY] says while that sign-out is under way and what comes of it isn't known here. */
+        const val SIGN_OUT_UNDER_WAY = "underway"
+
+        /** What an entry of [SIGN_OUT_MARK_KEY] says while the notice is owed for that sign-out, which was not confirmed. */
+        const val SIGN_OUT_UNCONFIRMED = "unconfirmed"
+
+        /** The line break between two entries of [SIGN_OUT_MARK_KEY], as in the keeper's record of own ends. */
+        private val SIGN_OUT_MARK_LINE: String = Char(0x0A).toString()
+
+        /**
+         * After the number of a [HELD_UNSENT_KEY] value, in the same write: some of what the hold counted may have lain only in
+         * the memory of the process that made the hold ([holdAsOperator], [heldAsOperator]). Written only after a number
+         * above 0. An earlier build reads such a value as no number, so its card says that this phone can't tell.
+         */
+        const val HELD_NOT_STORED = ",notStored"
 
         /**
          * The engine's records kept by user id (`<prefix><userId>` or `<prefix><userId>|…`) that a forgetting leaves to this
@@ -4552,6 +5716,15 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         const val HELD_KEY = "ovh.content.held"
 
         /**
+         * The reasons of an own end whose record is written before the end's first deletion: a sign-out, "Forget this
+         * server", and the forgetting of one account. Only what a forgetting's question counted goes before that record
+         * ([countedGoesFirst], [accountGoesFirst]). A start that finds one of these reasons, with no session of that account
+         * kept at that server any more, finishes that end, whatever the held list says by then ([settleOwnEnds]).
+         */
+        private val MARKED_BEFORE_THEIR_DELETIONS =
+            setOf(SessionKeeper.OWN_END_SIGNING_OUT, SessionKeeper.OWN_END_FORGOTTEN, SessionKeeper.OWN_END_FORGOTTEN_ACCOUNT)
+
+        /**
          * A copy left behind by a followed move whose wipe is owed, so its own run sends what waits: it is only marked,
          * never read again to be sent ([leaveBehind]).
          */
@@ -4583,8 +5756,11 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
                 val f = (e as? kotlinx.serialization.json.JsonArray)?.map { (it as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: return@entry null }
                 if (f == null || f.size < 3 || !io.silencelen.andvari.core.trust.TrustGrammar.isUuid(f[2])) null else {
                     val tie = f.getOrNull(3)?.takeIf { it.startsWith(TIE_MARK) }
-                    ForgettingMark(f[0], f[1], f[2], f.drop(if (tie != null) 4 else 3),
-                        when (tie) { TIE_MARK + "yes" -> true; TIE_MARK + "no" -> false; null -> null; else -> true })
+                    val afterTie = if (tie != null) 4 else 3
+                    val named = f.getOrNull(afterTie)?.takeIf { io.silencelen.andvari.core.app.CaughtNamed.isField(it) }
+                    ForgettingMark(f[0], f[1], f[2], f.drop(if (named != null) afterTie + 1 else afterTie),
+                        when (tie) { TIE_MARK + "yes" -> true; TIE_MARK + "no" -> false; null -> null; else -> true },
+                        io.silencelen.andvari.core.app.CaughtNamed.ids(named))
                 }
             }
         }
@@ -4620,12 +5796,15 @@ class EngineDesktopAppApi(engine: AppEngine) : EngineAppApi(engine), io.silencel
         val workUnread = if (locked) keptWorkAtRest(origin, userId, copyToo = !stopped) else stores.workUnreadable(origin, userId)
         if (!stopped && !workUnread) return null
         // What goes with a stopped copy as the sign-out counts it.
-        val count = if (stopped) unsentForForgetting(origin, userId, byIdToo = false, heldStoreGoes = false) else null
+        val waiting = if (stopped) waitingEntries(origin, userId, byIdToo = false, heldStoreGoes = false) else null
+        val count = waiting?.size
+        // What the yes covers: these very changes, and no others at the same number. The caught logins and the passkeys stay.
+        val counted = io.silencelen.andvari.core.app.CountedEntries(emptyMap(), emptyMap(), emptySet(), waiting)
         keepOffShown?.takeIf {
             it.origin == origin && it.userId == userId && it.locked == locked && it.unsentChanges == count &&
-                it.stoppedAtJump == stopped && it.workUnread == workUnread
+                it.stoppedAtJump == stopped && it.workUnread == workUnread && it.counted.sameAs(counted)
         }?.let { return it }
-        return io.silencelen.andvari.core.app.KeepOffCheck(origin, userId, locked, count, stoppedAtJump = stopped, workUnread = workUnread)
+        return io.silencelen.andvari.core.app.KeepOffCheck(origin, userId, locked, count, stoppedAtJump = stopped, workUnread = workUnread, counted = counted)
             .also { keepOffShown = it }
     }
 
@@ -4645,6 +5824,9 @@ class EngineDesktopAppApi(engine: AppEngine) : EngineAppApi(engine), io.silencel
     override fun keepOffAskedCopy(check: io.silencelen.andvari.core.app.KeepOffCheck): String? = EngineVault.cacheName(this, check.origin, check.userId)
 
     override suspend fun keepOffConfirmed(check: io.silencelen.andvari.core.app.KeepOffCheck): PlainResult {
+        // The end of a stopped copy waits for a run of the policy's wipe under way, as a sign-out waits for it: the question
+        // is read again after that wait, and nothing comes between that reading and the end.
+        if (check.stoppedAtJump) policyRunOver()
         if (keepOffCheck() !== check) return PlainResult.STALE
         keepOffShown = null
         // No stopped copy: nothing of the stopped copy's end, and the app's switch-off goes on as without a question.

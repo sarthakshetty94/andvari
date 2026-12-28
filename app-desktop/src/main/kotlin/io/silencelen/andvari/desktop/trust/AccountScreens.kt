@@ -53,7 +53,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -67,6 +66,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.font.FontFamily
@@ -87,6 +87,8 @@ import io.silencelen.andvari.desktop.Wordmark
  * origin this computer holds (section 4.4), takes the master password, and nothing else is sent. The desktop has no quick unlock.
  * Under a fork the unlock still opens what this computer holds, read-only (§4.4 "a fork stops
  * traffic, not reading"); a damaged pin record blocks it, and the ways on are signing out and forgetting the server.
+ * Above all of it stands the notice that a server didn't confirm a sign-out on this computer
+ * ([LockedScreen.signOutNotConfirmed]).
  */
 @Composable
 internal fun LockScreen(model: TrustModel, s: AppSnapshot, locked: LockedScreen) {
@@ -99,12 +101,22 @@ internal fun LockScreen(model: TrustModel, s: AppSnapshot, locked: LockedScreen)
     }
     // The line after five wrong answers is heard once for each time it comes up ([heardOnce]): not again when the
     // session's end moves it onto the end's card, unless it held the focus as it moved, and never while the password
-    // field holds the focus with text typed.
+    // field holds the focus with text typed. While the notice above the mark stands, this line leaves the focus alone: the
+    // notice can take it by itself.
     var fieldFocused by remember { mutableStateOf(false) }
-    val heard = remember { HeardLines { fieldFocused && password.isNotEmpty() } }
+    val noticeStands by rememberUpdatedState(locked.signOutNotConfirmed)
+    val heard = remember { HeardLines(outside = { noticeStands }) { fieldFocused && password.isNotEmpty() } }
     val askWords = askNoticeLine(s.askNotice)?.shown()
     SideEffect { if (askWords == null) heard.words = null }
     CompositionLocalProvider(LocalHeardLines provides heard) { AuthColumn(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        // That a server didn't confirm an earlier sign-out on this computer: the notice stands above everything of this
+        // account's own, the mark included, for as long as the shared code hands it.
+        if (locked.signOutNotConfirmed) {
+            OnlyTelling(model, UiText.ph(Placeholder.NOTICE_SIGN_OUT_NOT_CONFIRMED), typing = { fieldFocused }) {
+                model.act { dismissSignOutNotConfirmedAtLock(locked) }
+            }
+            Gap(24)
+        }
         Sigil()
         // Room above the two lines, so they stand as a block of their own and not as part of the mark's lockup.
         Gap(20)

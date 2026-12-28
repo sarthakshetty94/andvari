@@ -42,8 +42,9 @@ import java.time.Instant
  * rollback journal (`-journal`) it finds beside a database to it when the file is opened, and nothing in either ties it
  * to that database file: a put-back snapshot with the replaced database's write-ahead file beside it is corrupted for
  * good by its first opening. So the command refuses before it opens anything when a `-wal`, a `-shm` or a `-journal` lies
- * there, names the files it found, and, where the database's header does not say write-ahead mode or a `-journal` is
- * among them (a put-back nightly snapshot is in rollback mode), gives one way out that is right whatever left them: move
+ * there. It looks again once it has opened the database, before that connection's first read, and refuses then too. It
+ * names the files it found, and, where the database's header does not say write-ahead mode or a `-journal` is among them
+ * (a put-back nightly snapshot is in rollback mode), gives one way out that is right whatever left them: move
  * them out of the folder and keep them, copy the backup's file into place again, run the command again. (A journal of a
  * stopped run of this command is the put-back file's own; the same act of moving it out would damage that file, unless
  * the backup's file is copied into place again.) Where the header says write-ahead mode and no `-journal` lies there, the
@@ -53,15 +54,17 @@ import java.time.Instant
  * into place again. The server's start and every other command of the tool refuse a `-wal` beside a database whose header
  * does not say write-ahead mode with the same words ([Db.refuseForeignWriteAhead]).
  *
- * **The put-back file is checked before anything changes it**. After those refusals the
- * command runs SQLite's integrity check, the one the snapshot command runs on a new snapshot ([IntegrityCheck]), on the
- * put-back file opened read only and immutable, which leaves its folder byte for byte as it was. A file that is empty, is
- * no database, cannot be read or names a fault is refused with nothing changed and the way back: the backup's file copied
- * into place again, the newest snapshot that passes the check. A sound file whose marker is not this build's (another
- * program's database, or one of another build) is refused in the same opening, with the same way back, before anything
- * opens it for writing. No flag, setting or variable skips the check. Once the
- * exclusive lock below is held, the file must still be the one the check read (the same file, length and time), or the run
- * stops before its first change.
+ * **The put-back file is checked before anything changes it**. After those refusals the command reads the file's schema
+ * and refuses a file that holds anything [SchemaGuard] does not let pass. Then it runs SQLite's integrity check, the one
+ * the snapshot command runs on a new snapshot ([IntegrityCheck]). Both open the put-back file read only and immutable,
+ * which leaves its folder byte for byte as it was. A file that is empty, is no database, is damaged or fails the check is
+ * refused with nothing changed and the way back: the backup's file copied into place again, the newest snapshot that
+ * passes the check. A file that cannot be read for another reason is refused with nothing changed, and that reason is
+ * said without the way back. A sound file whose marker is not this build's (another program's database, or one of
+ * another build) is refused in the check's own opening, with the same way back, before anything opens it for writing. No
+ * flag, setting or variable skips either check. Once the exclusive lock below is held, the file must still be the one
+ * the checks read (the same file, length and time), and its schema, read once more, must still pass, or the run stops
+ * before its first change.
  *
  * **The server must be stopped.** The command opens the database in SQLite's exclusive locking mode with no wait and
  * begins an exclusive transaction: a process holding the file open is refused at once (SQLite's "busy" or "locked"),
@@ -227,6 +230,25 @@ object RestoredStart {
         false
     }
 
+    /**
+     * For tests only. Where a test of this module sets it, [run] calls it with the run's own connection to the put-back
+     * file: after the file's schema was read ([SchemaGuard.foreign]) and its integrity checked, after the lock, and before
+     * the run's first write, so that a test can make one of those writes, or the COMMIT, fail. The test makes only
+     * temporary objects there (temporary tables, and temporary triggers on the file's tables), which live in that
+     * connection's own temporary schema, never in the file, and end with the connection. Null, and so of no effect, unless
+     * a test sets it: nothing sets it from the settings, the environment, the command line or a file.
+     */
+    @Volatile
+    internal var beforeWrites: ((Connection) -> Unit)? = null
+
+    /**
+     * For tests only. [run] calls it after its second look for files beside the put-back file and before its connection's
+     * first read, so that a test can put a file there in that instant. It does nothing unless a test of this module sets
+     * it: nothing sets it from the settings, the environment, the command line or a file.
+     */
+    @Volatile
+    internal var afterSecondLook: (() -> Unit)? = null
+
     fun run(config: Config, clock: Clock, out: PrintStream) {
         // Before anything is looked at or opened: a path that is not plain is refused (Db.isPlainPath).
         Db.plainPathRefusal(config.dbPath)?.let { throw HostCli.Refused(it) }
@@ -236,32 +258,88 @@ object RestoredStart {
         // file and uses the files beside it, so the command looks there, and works on that file from here on.
         val file = Db.resolved(given) ?: throw HostCli.Refused(HostCli.cannotOpen(config.dbPath, Db.UNRESOLVED_LINKS))
         if (file.exists() && !file.isFile) throw HostCli.Refused(noDatabase)
-        // Before anything opens the file: SQLite would apply what lies beside it. Said also where the file is missing, so
-        // that files left beside a missing database are named before a backup's file is put back beside them.
-        val found = LEFTOVERS.filter { File(file.path + it).exists() }.map { file.name + it }
-        if (found.isNotEmpty()) {
+        // The refusal where the leftover files [found] lie beside the file: before anything opens it, and once more after
+        // the run has opened it, before that connection's first read.
+        fun beside(found: List<String>): HostCli.Refused {
             val link = Db.linkOf(given, file)
-            throw HostCli.Refused(
+            return HostCli.Refused(
                 if ("${file.name}-journal" !in found && headerSaysWriteAhead(file)) ranOnBeside(file.name, found, link)
                 else leftoverBeside(file.name, found, link),
             )
         }
+        // Before anything opens the file: SQLite would apply what lies beside it. Said also where the file is missing, so
+        // that files left beside a missing database are named before a backup's file is put back beside them.
+        val found = LEFTOVERS.filter { File(file.path + it).exists() }.map { file.name + it }
+        if (found.isNotEmpty()) throw beside(found)
         if (!file.isFile) throw HostCli.Refused(noDatabase)
+        // The file that the two checks below read is the file the run later locks: its identity is taken before the first.
+        val checked = Identity.of(file)
+        // Before anything else reads the put-back file: its schema, read only and as the file lies ([SchemaGuard.foreign]).
+        // What the rules of [SchemaGuard] do not let pass is refused here, before any statement of the run can meet it. The
+        // integrity check reads every table of the file, so it comes after. The server's start reads by the same rules, so
+        // what it takes passes here too. A file whose schema SQLite cannot read is refused in words of its own: the
+        // integrity check has not run on it.
+        val foreign = try {
+            SchemaGuard.foreign(file)
+        } catch (e: SQLException) {
+            val said = cut(e.message ?: e.toString())
+            val wayBack = "nothing was changed: do not start the server; ${copyBack(file)}; the backup to take is the newest " +
+                "snapshot that passes `PRAGMA integrity_check`"
+            throw HostCli.Refused(
+                when (e.errorCode and 0xff) {
+                    SQLITE_NOTADB -> "${file.path} is not an SQLite database ($said); $wayBack"
+                    SQLITE_CORRUPT -> "the database ${file.path} could not be read: SQLite could not read its schema ($said); $wayBack"
+                    else -> "could not open the database ${file.path} to read its schema ($said); nothing was changed"
+                },
+            )
+        }
+        // The refusal of a file whose schema holds [found]: at the first read, and once more on the connection the run
+        // writes with ([underLock]). There, the schema has passed the first read, so what is found has come since. SQLite
+        // may write a write-ahead file that came beside the database into it when that connection closes: the line says so.
+        fun holdsForeign(found: List<String>, underLock: Boolean = false): HostCli.Refused {
+            val holds = "holds something that this version of andvari doesn't know, or knows in another form " +
+                "(${cut(found.joinToString("; "))})"
+            return HostCli.Refused(
+                if (underLock) {
+                    "the database ${file.path} now $holds, and it didn't when this run first read it: another process " +
+                        "has changed it since, or put a write-ahead file beside it. This run changed nothing in it, but " +
+                        "such a file may have been written into it as andvari closed it: do not start the server; make " +
+                        "sure that nothing else writes to this folder; ${copyBack(file)}"
+                } else {
+                    "the database ${file.path} $holds; nothing was changed: do not start the server; if a newer version " +
+                        "of andvari made this database, run `andvari admin restored` with that version; if you or a tool " +
+                        "you use did this, undo it in a copy and put that copy in place; otherwise someone else changed " +
+                        "this database: ${copyBack(file)}; the backup to take is the newest snapshot without it, from a " +
+                        "place that only you can change"
+                },
+            )
+        }
+        if (foreign.isNotEmpty()) throw holdsForeign(foreign)
         // SQLite's integrity check, the one the snapshot command runs on a new snapshot, on the put-back file before
         // anything changes it, opened so that nothing in its folder changes; a file that fails is refused as it lies.
-        val checked = Identity.of(file)
         checkFailure(file, IntegrityCheck.onFileAsItIs(file))?.let { throw HostCli.Refused(it) }
         betweenCheckAndLock()
         val seen = Seen.of(file)
 
         val c = try {
             // Opened by its URI ([Db.address]), as the integrity check opens it: the file the links led to, whose own name
-            // may hold a `?` or end in a space, so the file checked is the file opened.
-            DriverManager.getConnection(Db.address(file.path), Db.byUri())
+            // may hold a `?` or end in a space, so the file checked is the file opened; SQLite's `trusted_schema` is off on it.
+            SchemaGuard.distrusted(DriverManager.getConnection(Db.address(file.path), Db.byUri()))
         } catch (e: SQLException) {
             throw HostCli.Refused(openFailed(e, file, seen))
         }
+        // The second look: a file that has come beside the put-back file since the first is refused in the same words. It
+        // comes after the opening and before this connection's first read (the settings below; `PRAGMA synchronous` is the
+        // first of them that reads the file). SQLite looks for a write-ahead file or a journal only at that read, so nothing
+        // of such a file has been read, and closing this connection writes nothing of it into the put-back file.
+        val cameSince = LEFTOVERS.filter { File(file.path + it).exists() }.map { file.name + it }
+        if (cameSince.isNotEmpty()) {
+            runCatching { c.close() }
+            throw beside(cameSince)
+        }
         val (nowMs, done) = try {
+            // For tests only ([afterSecondLook]); it does nothing in any run of the product.
+            afterSecondLook?.invoke()
             val failure = try {
                 // The first statement that reads the file takes its lock in this mode: refused at once when another
                 // process has the file open.
@@ -282,7 +360,7 @@ object RestoredStart {
                 runCatching { c.close() }
                 throw HostCli.Refused(openFailed(failure, file, seen))
             }
-            // The lock is held from here to the commit. The file it holds must be the one the check read: the same file,
+            // The lock is held from here to the commit. The file it holds must be the one the checks read: the same file,
             // of the same length and time, or the run stops before its first change.
             if (Identity.of(file) != checked) {
                 runCatching { c.createStatement().use { it.execute("ROLLBACK") } }
@@ -292,6 +370,26 @@ object RestoredStart {
                         "replaced it); this run changed nothing in it: run `andvari admin restored` again",
                 )
             }
+            // The schema once more, by the same rules, as this connection reads it, under the lock and before the first
+            // write. Another process can put a write-ahead file beside the put-back file between the second look and the
+            // first read above. SQLite then reads that file too, and leaves the put-back file as it is, so the identity
+            // above still holds. What such a file brings into the schema is refused here. SQLite may write it into the
+            // put-back file when this connection closes: the refusal says so.
+            val again = try {
+                SchemaGuard.foreignAtOpening(c)
+            } catch (e: SQLException) {
+                runCatching { c.createStatement().use { it.execute("ROLLBACK") } }
+                runCatching { c.close() }
+                throw HostCli.Refused(openFailed(e, file, seen))
+            }
+            if (again.isNotEmpty()) {
+                runCatching { c.createStatement().use { it.execute("ROLLBACK") } }
+                runCatching { c.close() }
+                throw holdsForeign(again, underLock = true)
+            }
+            // For tests only ([beforeWrites]; null in every run of the product): the run's own connection, locked, before
+            // its first write.
+            beforeWrites?.invoke(c)
             // The one reading of the host's clock for this run, under the lock: the number is worked out from it, and the
             // run prints it.
             val nowMs = clock.now()

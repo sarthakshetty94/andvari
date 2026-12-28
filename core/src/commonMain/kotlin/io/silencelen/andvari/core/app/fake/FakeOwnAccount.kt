@@ -118,10 +118,18 @@ internal class FakeOwnAccount(private val app: FakeAppApi) : InstanceApi, Device
     }
 
     override suspend fun forgetServerAtNewAddress(card: InstanceCardState.Moved): PlainResult {
+        // As the engine: logins caught there that the forgetting takes go only after the person confirmed the check.
+        if (forgetServerAtNewAddressCheck(card)?.needsConfirmation == true) return PlainResult.UNSENT_NOT_CONFIRMED
+        return forgetServerAtNewAddressNow(card)
+    }
+
+    /** The forgetting at the new address itself, once the rule above is met. */
+    private suspend fun forgetServerAtNewAddressNow(card: InstanceCardState.Moved): PlainResult {
         if (serverOf(card) == null || !card.alreadyPinnedThere) return PlainResult.STALE
         app.pause()
         app.injected<PlainResult>()?.let { return it }
         if (serverOf(card) == null) return PlainResult.STALE
+        if (app.script.forgettingRefused) return app.notAllRemoved(ofItsServer = false)
         // The server this device knows at the new address goes from this device: its pin, with any block, and its data.
         val there = app.servers[card.toOrigin]
         if (there != null) {
@@ -172,6 +180,7 @@ internal class FakeOwnAccount(private val app: FakeAppApi) : InstanceApi, Device
         app.injected<PlainResult>()?.let { return it }
         if (onShow().none { it === instance }) return PlainResult.STALE
         val server = app.servers[instance.label.origin] ?: return PlainResult.STALE
+        if (app.script.forgettingRefused) return app.notAllRemoved(ofItsServer = app.sessionServer === server)
         // The namespace's pin, with its fork or damage mark, and its data go from this device; the server is told nothing.
         app.dropNamespace(server)
         when {
@@ -217,11 +226,26 @@ internal class FakeOwnAccount(private val app: FakeAppApi) : InstanceApi, Device
         val onlyLock = keptStopped && app.phase != AppPhase.UNLOCKED && !anotherHeld
         val keptOpen = here && app.phase == AppPhase.UNLOCKED
         val onlyOthers = othersStopped && !keptStopped
+        // As the engine: the held copies the forgetting also removes ([FakeScript.heldCopiesAtForget]), at the kept
+        // account's server; this stand-in keeps none at another.
+        val held = if (here) app.script.heldAtForget else 0
+        // As the engine: the logins caught that the forgetting takes, every account's at that server
+        // ([FakeScript.caughtQueue]), counted whether the kept account is there or not, and the passkeys made that wait, every
+        // account's there ([FakeScript.passkeyQueue]), counted by their outsides, which the forgetting keeps. Other entries
+        // than those counted, also at the same count, make a new check.
+        val counted = app.script.countedOf(origin, null, everyAccount = true)
+        // As the engine: what the notes of the accounts there still have to tell ([FakeScript.untoldAtForgetServer]);
+        // the check asks while they stand, and another set makes a new check.
+        val untold = app.script.untoldOf(app.script.untoldAtForgetServer)
         val s = forgetShown
         if (s != null && s.origin == origin && s.restoredStop == stopped && s.unsentChanges == count && s.open == open &&
-            s.onlyLockHidesCount == onlyLock && s.keptOpen == keptOpen && s.onlyOthersStopped == onlyOthers
+            s.onlyLockHidesCount == onlyLock && s.keptOpen == keptOpen && s.onlyOthersStopped == onlyOthers && s.heldCopies == held &&
+            s.counted.sameAs(counted) && s.untold == untold
         ) return s
-        return io.silencelen.andvari.core.app.ForgetServerCheck(origin, stopped, count, open, onlyLock, keptOpen, onlyOthers).also { forgetShown = it }
+        return io.silencelen.andvari.core.app.ForgetServerCheck(
+            origin, stopped, count, open, onlyLock, keptOpen, onlyOthers, held, counted.caught?.size, queuedPasskeys = counted.passkeys?.size, untold = untold,
+            counted = counted,
+        ).also { forgetShown = it }
     }
 
     /** As the engine: only the check on show, for a server on show, lets a stopped copy there go. */
@@ -237,13 +261,21 @@ internal class FakeOwnAccount(private val app: FakeAppApi) : InstanceApi, Device
 
     /**
      * As the engine's check for the server at the new address. This stand-in keeps no copy of an account at a server other
-     * than the session's, so nothing is held there to count or stopped there, and the forgetting needs no confirmation.
+     * than the session's, so nothing is held there to count or stopped there. The logins caught there that the forgetting
+     * takes ([FakeScript.caughtQueue], every account's) and the passkeys made that wait there ([FakeScript.passkeyQueue],
+     * every account's, which the forgetting keeps) are counted as the engine counts them, and only they, with what the
+     * notes there still have to tell ([FakeScript.untoldAtForgetServer]), make it ask. Other entries than those counted, also
+     * at the same count, make a new check.
      */
     override fun forgetServerAtNewAddressCheck(card: InstanceCardState.Moved): io.silencelen.andvari.core.app.ForgetServerCheck? {
         if (serverOf(card) == null || !card.alreadyPinnedThere) return null
+        val counted = app.script.countedOf(card.toOrigin, null, everyAccount = true)
+        val untold = app.script.untoldOf(app.script.untoldAtForgetServer)
         val s = forgetThereShown
-        if (s != null && s.origin == card.toOrigin) return s
-        return io.silencelen.andvari.core.app.ForgetServerCheck(card.toOrigin, false, 0, false).also { forgetThereShown = it }
+        if (s != null && s.origin == card.toOrigin && s.counted.sameAs(counted) && s.untold == untold) return s
+        return io.silencelen.andvari.core.app.ForgetServerCheck(
+            card.toOrigin, false, 0, false, caughtLogins = counted.caught?.size, queuedPasskeys = counted.passkeys?.size, untold = untold, counted = counted,
+        ).also { forgetThereShown = it }
     }
 
     /** As the engine: only the check on show, for a moved card on show, is a yes. */
@@ -252,7 +284,7 @@ internal class FakeOwnAccount(private val app: FakeAppApi) : InstanceApi, Device
             ?: return PlainResult.STALE
         if (forgetServerAtNewAddressCheck(card) !== check) return PlainResult.STALE
         forgetThereShown = null
-        return forgetServerAtNewAddress(card)
+        return forgetServerAtNewAddressNow(card)
     }
 
     // ---- devices ----
@@ -736,6 +768,15 @@ internal class FakeOwnAccount(private val app: FakeAppApi) : InstanceApi, Device
 
     override suspend fun deleteAccount(screen: DeletionScreen, typedEmail: String, password: String, code: String?): DeletionResult = app.act { s ->
         if (app.snapshot.account?.deletion !== screen) return DeletionResult.STALE
+        // As the engine: the caught logins and the passkeys that wait for the account ([FakeScript.caughtQueue],
+        // [FakeScript.passkeyQueue]) are read again at the yes, and so is what the notes the deletion takes still have to tell
+        // ([FakeScript.untoldAtDeletion]). Where they are not the very entries the question counted, also at the same count, or
+        // the notes have something else to tell, the question is put again with what holds now, and nothing is sent.
+        val counted = app.script.countedOf(s.server.origin, s.account.userId)
+        if (!screen.counted.sameAs(counted) || screen.untold != app.script.untoldOf(app.script.untoldAtDeletion)) {
+            app.publish()
+            return DeletionResult.STALE
+        }
         val account = s.account
         // The server's order: the typed address, the code (before the password, so the route is no password oracle), the password.
         if (FakeText.emailNorm(typedEmail) != account.email) return DeletionResult.EMAIL_MISMATCH
@@ -775,8 +816,47 @@ internal class FakeOwnAccount(private val app: FakeAppApi) : InstanceApi, Device
         erase(account)
         // As the engine: the server is forgotten with the account only where this device keeps nothing of another account there.
         val forgetServer = !app.script.anotherAccountKnownAtServer
-        gone(account, io.silencelen.andvari.core.app.AccountDeletedNotice(account.email, app.label(s.server), serverForgotten = forgetServer), forgetServer)
+        // As the engine's finish: every caught login that still waits for the account goes with it.
+        removeQueuedCaught(s.server.origin, account.userId)
+        // As the engine's finish: the account's passkeys that wait go; where their store cannot be read at the end, or one
+        // of them is still found there, the notice says some may still be on this device.
+        val passkeysLeft = removeQueuedPasskeys(s.server.origin, account.userId) != 0
+        gone(
+            account,
+            io.silencelen.andvari.core.app.AccountDeletedNotice(account.email, app.label(s.server), serverForgotten = forgetServer, passkeysMayBeLeft = passkeysLeft),
+            forgetServer,
+        )
         DeletionResult.DONE
+    }
+
+    /** As the engine's finish: [userId]'s entries of [FakeScript.caughtQueue] at [origin], told by their outside, are removed. */
+    private fun removeQueuedCaught(origin: String, userId: String) {
+        val store = app.script.caughtQueue
+        for (id in io.silencelen.andvari.core.app.CaughtLoginsCount.idsWaiting(store, origin, userId) ?: return) runCatching { store.remove(id) }
+    }
+
+    /**
+     * As the engine's removal at a deletion's end: [userId]'s entries of [FakeScript.passkeyQueue] at [origin], told by
+     * their outside, are removed in two rounds (one may land late). Answers how many of them a read after that still
+     * finds: 0 where none; null where a listing cannot be read (where the first cannot, nothing is removed).
+     */
+    private fun removeQueuedPasskeys(origin: String, userId: String): Int? {
+        val store = app.script.passkeyQueue
+        val at = io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(origin)
+        fun ids(): Set<String>? {
+            val entries = try {
+                (store as? io.silencelen.andvari.core.app.content.StrictSaveQueueStore)?.entriesOrThrow() ?: store.entries()
+            } catch (e: Exception) {
+                return null
+            }
+            return entries.filterValues { bytes ->
+                io.silencelen.andvari.core.app.PasskeyQueue.outside(bytes)?.let { it.origin == at && it.userId == userId } == true
+            }.keys
+        }
+        repeat(2) {
+            for (id in ids() ?: return null) runCatching { store.remove(id) }
+        }
+        return ids()?.size
     }
 
     /** The server's side of a deletion: the account and the vaults only it holds go. */

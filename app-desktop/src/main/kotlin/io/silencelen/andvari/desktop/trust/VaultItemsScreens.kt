@@ -35,7 +35,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -1776,8 +1775,9 @@ private fun ItemEditor(model: TrustModel, c: VaultContent, state: ContentState, 
             title = { Say(UiText.ph(Placeholder.EDITOR_DISCARD_TITLE), style = MaterialTheme.typography.titleLarge) },
             text = { Say(Placeholder.EDITOR_DISCARD_BODY) },
             dismissButton = { DialogButton(UiText.ph(Placeholder.EDITOR_KEEP_EDITING)) { discard = false; model.keepEditing() } },
-            // Leave throws the typing away: it takes the press that gives something up, in the danger colour.
-            confirmButton = { GiveUpPress(UiText.ph(Placeholder.EDITOR_DISCARD)) { discard = false; onDone(); model.leaveAfterQuestion() } },
+            // Leave throws the typing away: it takes the press that gives something up, in the danger colour. Where a road
+            // that would close this editor brought the question up, Leave waits ([Held]); after Cancel or Esc it doesn't.
+            confirmButton = { Held(held) { GiveUpPress(UiText.ph(Placeholder.EDITOR_DISCARD)) { discard = false; onDone(); model.leaveAfterQuestion() } } },
         )
     }
     Say(itemEditorTitle(e.itemId, kind), style = MaterialTheme.typography.headlineMedium)

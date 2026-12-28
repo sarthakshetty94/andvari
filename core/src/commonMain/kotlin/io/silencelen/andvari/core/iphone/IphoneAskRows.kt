@@ -3,9 +3,11 @@ package io.silencelen.andvari.core.iphone
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.AppSnapshot
 import io.silencelen.andvari.core.app.CopyKey
+import io.silencelen.andvari.core.app.CopyLine
 import io.silencelen.andvari.core.app.EarlierAccountKnown
 import io.silencelen.andvari.core.app.EntryScreen
 import io.silencelen.andvari.core.app.ExportKind
+import io.silencelen.andvari.core.app.ForgetServerCheck
 import io.silencelen.andvari.core.app.InstanceCardState
 import io.silencelen.andvari.core.app.InstanceSnapshot
 import io.silencelen.andvari.core.app.KeptWayOut
@@ -20,8 +22,8 @@ internal object IphoneAskRows {
     const val ASKED = "asked"
 
     /**
-     * A line that says what the yes of an open question would lose, on the question's [step]. The [first] such line of a
-     * step is where a screen reader's focus goes when the step comes up on the page on show
+     * A line that says what the yes of an open question would lose, or what waits here and stays, on the question's
+     * [step]. The [first] such line of a step is where a screen reader's focus goes when the step comes up on the page on show
      * ([IphoneRow.Line.focusKey]); the others are said after it ([IphoneRow.Line.announceKey], [lossSaid]). So a person
      * who does not see the question hears what it would lose, and a second double-tap on the spot of the press that
      * opened the step does not answer it.
@@ -30,19 +32,20 @@ internal object IphoneAskRows {
         IphoneRow.Line(id, words, look, announceKey = lossSaid(step, words), focusKey = if (first) step else null)
 
     /**
-     * The announce key of [words] that say what the yes of an open question would lose, on the question's [step]: they
-     * are said when the question opens, again at its next step, and again when they change while it stands (another count).
+     * The announce key of the [words] of a [lossLine] on the question's [step]: they are said when the question opens,
+     * again at its next step, and again when they change while it stands (another count).
      */
     fun lossSaid(step: String, words: IphoneText): String = "$step: ${words.shown()}"
 
     /**
      * The lines of [words] on their ask's [step], ids `$id.line.0` on, in the plain look: those that say what the yes
-     * would lose ([IphoneAskWords.losses]) as [lossLine]s, the first of them the step's first unless a loss line already
-     * stands above ([led]); the others (what sending first answered, the working mark) as plain lines.
+     * would lose, what stays and what andvari still has to tell ([IphoneAskWords.told]) as [lossLine]s, the first of them
+     * the step's first unless a loss line already stands above ([led]); the others (what sending first answered, the
+     * working mark) as plain lines.
      */
     fun wordLines(id: String, words: IphoneAskWords, step: String, led: Boolean = false): List<IphoneRow.Line> =
         words.lines.mapIndexed { i, line ->
-            if (i < words.losses) lossLine("$id.line.$i", line, IphoneLineLook.PLAIN, step, first = i == 0 && !led)
+            if (i < words.told) lossLine("$id.line.$i", line, IphoneLineLook.PLAIN, step, first = i == 0 && !led)
             else IphoneRow.Line("$id.line.$i", line, IphoneLineLook.PLAIN)
         }
 
@@ -57,9 +60,10 @@ internal object IphoneAskRows {
      * first; where the words have one, the press that tries the opening again. The yes signs out or moves to the second
      * step ([IphoneActions.confirmSignOutAsk]); it is enabled only while [enabled] and no send or try is under way. Its
      * id names the step it stands on, so that a tap kept from one step finds no row of its id on the next. A new tap on
-     * the second step's yes asks nothing until that step has been on show for its hold
-     * ([IphoneTrustModel.SIGN_OUT_SECOND_YES_HOLD_MS]); the yes stays enabled meanwhile. The no closes the question and is
-     * always enabled; it says [dismiss] at every step, else the engine's cancel word. Every id starts with [id].
+     * the second step's yes, or on a first step's that signs out over a line about what autofill left, asks nothing until
+     * that step or that line has been on show for the hold ([IphoneTrustModel.SIGN_OUT_SECOND_YES_HOLD_MS]); the yes stays
+     * enabled meanwhile. The no closes the question and is always enabled; it says [dismiss] at every step, else the
+     * engine's cancel word. Every id starts with [id].
      *
      * Drawn with the vault open ([settings], the state of the content Settings is drawn for), on the first step over a
      * check that asks about the backup file of a stopped copy ([io.silencelen.andvari.core.app.SignOutCheck.restoredLine]):
@@ -158,11 +162,12 @@ internal object IphoneAskRows {
      * The offer to forget an earlier account on this phone ([EarlierAccountKnown]), as the rows drawn under a refused
      * screen's line, every id under [id]: nothing for no offer and outside the entry phase. In order: a gap; at the first
      * step the offer's title, then one line each for the refusal, the two possibilities and how to tell; at the second
-     * step the confirmation's title and one line for each line it carries; then the step's own press (the offer's, which
-     * asks for the second step, [IphoneActions.askToForgetEarlierAccount]; or the confirmation's, which forgets once its
-     * hold is over, [IphoneActions.forgetEarlierAccount]) and cancel ([IphoneActions.keepEarlierAccount]). The two
-     * presses weigh the same and are enabled only while [s] is not busy. The step's press has an id of its own at each
-     * step, so that a tap kept from one step finds no row of its id on the other.
+     * step the confirmation's title and one line for each line it carries, those about caught logins and waiting passkeys
+     * among them ([EarlierAccountKnown.confirmLinesWith]); then the step's own press (the offer's, which asks for the second step,
+     * [IphoneActions.askToForgetEarlierAccount]; or the confirmation's, which forgets once its hold is over,
+     * [IphoneActions.forgetEarlierAccount]) and cancel ([IphoneActions.keepEarlierAccount]). The two presses weigh the
+     * same and are enabled only while [s] is not busy. The step's press has an id of its own at each step, so that a
+     * tap kept from one step finds no row of its id on the other.
      */
     fun earlierAccount(offer: EarlierAccountKnown?, s: AppSnapshot, id: String, form: IphoneForm, actions: IphoneActions): List<IphoneRow> {
         if (offer == null || s.phase != AppPhase.ENTRY) return emptyList()
@@ -173,7 +178,9 @@ internal object IphoneAskRows {
         val confirmLabel = offer.confirmLabel
         if (offer.confirming && confirmTitle != null && confirmLabel != null) {
             rows += IphoneRow.Title("$id.title", IphoneText.of(confirmTitle), true, false)
-            offer.confirmLines.forEachIndexed { i, line -> rows += lossLine("$id.line.${i + 1}", IphoneText.of(line), IphoneLineLook.PLAIN, "second", first = i == 0) }
+            offer.confirmLinesWith(offer.caughtLogins).forEachIndexed { i, line ->
+                rows += lossLine("$id.line.${i + 1}", IphoneText.of(line), IphoneLineLook.PLAIN, "second", first = i == 0)
+            }
             rows += form.press("$id.confirm", IphoneText.of(confirmLabel), null, IphonePressStyle.SECOND, enabled, false, emptyList()) { _, run ->
                 actions.forgetEarlierAccount()
                 run.done()
@@ -195,11 +202,20 @@ internal object IphoneAskRows {
     }
 
     /**
+     * What forgetting the server that [check] is about loses, in the engine's order: the question about a backup file,
+     * the changes not sent, the vaults kept under Recently removed and the logins autofill caught; then the passkeys from
+     * autofill that stay here. Last, what andvari still has to tell about the accounts there, except what the open vault
+     * tells itself ([ForgetServerCheck.notedLines]).
+     */
+    private fun forgetLines(check: ForgetServerCheck?): List<CopyLine> =
+        if (check == null) emptyList()
+        else listOfNotNull(check.restoredLine, check.countLine, check.heldLine, check.caughtLine(check.caughtLogins), check.passkeysLine) + check.notedLines
+
+    /**
      * "Forget this server" for [instance], as rows, every id under [id]. While its question is closed (or open for another
      * instance): one press of the second style that opens it ([IphoneActions.askToForgetServer]), which forgets nothing.
-     * While it is open: the title; the server's name where it has one, else its address; the address, monospaced; the
-     * check's lines in the engine's order ([io.silencelen.andvari.core.app.ForgetServerCheck.restoredLine], then
-     * [io.silencelen.andvari.core.app.ForgetServerCheck.countLine]) in the error look; the yes, for the very state drawn
+     * While it is open: the title; the server's name where it has one, else its address; the address, monospaced; what
+     * the forgetting loses ([forgetLines]) in the plain look; the yes, for the very state drawn
      * ([IphoneActions.forgetServer]); and cancel ([IphoneActions.cancelForgetServer]). Where the check offers a backup
      * file: drawn with the vault open ([settings], the state of the content the page is drawn for: Settings, or the
      * vault's own page for a stopped or damaged server's card), the press "Export an encrypted backup" stands under the
@@ -238,8 +254,8 @@ internal object IphoneAskRows {
         rows += IphoneEntryRows.instanceRows(id, instance.label).filter { it.id == "$id.origin" }
         val check = asked.check
         val backupBeside = settings != null && check != null && check.backupOffered
-        listOfNotNull(check?.restoredLine, check?.countLine).forEachIndexed { i, line ->
-            rows += lossLine("$id.line.${i + 1}", IphoneText.of(line), IphoneLineLook.ERROR, ASKED, first = i == 0)
+        forgetLines(check).forEachIndexed { i, line ->
+            rows += lossLine("$id.line.${i + 1}", IphoneText.of(line), IphoneLineLook.PLAIN, ASKED, first = i == 0)
             if (i == 0 && backupBeside && settings != null) {
                 val backupEnabled = IphoneVaultRows.backupEnabled(s.busy, settings)
                 rows += form.press("$id.backup", IphoneSentences.placeholder(IphonePlaceholder.EXPORT_BACKUP), null, IphonePressStyle.SECOND, backupEnabled, false, emptyList()) { _, run ->
@@ -266,10 +282,9 @@ internal object IphoneAskRows {
      * the one this device pins at [InstanceCardState.Moved.toOrigin], not the one whose card is on show. While its
      * question is closed (or open for another card): one press of the second style that opens it
      * ([IphoneActions.askToForgetOtherServer]), which forgets nothing. While it is open: the title; the new address,
-     * monospaced; the lines of the engine's check for the server there, the one the question carries, in the engine's
-     * order ([io.silencelen.andvari.core.app.ForgetServerCheck.restoredLine], then
-     * [io.silencelen.andvari.core.app.ForgetServerCheck.countLine]) in the error look, as "Forget this server" draws its
-     * own; the yes, for the very state drawn ([IphoneActions.forgetOtherServer]); and cancel
+     * monospaced; what the forgetting of the server there loses ([forgetLines], for the check the question carries) in the
+     * plain look, as "Forget this server" draws its own; the yes, for the very state drawn
+     * ([IphoneActions.forgetOtherServer]); and cancel
      * ([IphoneActions.cancelForgetOtherServer]). No backup press stands here: a backup is made of the copy open in the
      * session, never of a copy held at the other server. Every press is enabled only while [s] is not busy, and, drawn
      * with the vault open ([content], the state of the content the vault's own page is drawn for), while that content is
@@ -299,9 +314,8 @@ internal object IphoneAskRows {
         val rows = ArrayList<IphoneRow>()
         rows += IphoneRow.Title("$id.title", what, true, false)
         rows += IphoneRow.Line("$id.origin", IphoneText.Plain(card.toOrigin), IphoneLineLook.MONO)
-        val check = asked.check
-        listOfNotNull(check?.restoredLine, check?.countLine).forEachIndexed { i, line ->
-            rows += lossLine("$id.line.${i + 1}", IphoneText.of(line), IphoneLineLook.ERROR, ASKED, first = i == 0)
+        forgetLines(asked.check).forEachIndexed { i, line ->
+            rows += lossLine("$id.line.${i + 1}", IphoneText.of(line), IphoneLineLook.PLAIN, ASKED, first = i == 0)
         }
         rows += form.press("$id.yes", what, null, IphonePressStyle.DANGER, enabled, false, emptyList()) { _, run ->
             actions.forgetOtherServer(asked) { run.done() }

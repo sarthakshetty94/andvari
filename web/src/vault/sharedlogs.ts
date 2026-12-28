@@ -33,6 +33,8 @@ export interface SharedLogParts {
   readonly signing: KeyPairBytes;
   /** Borrowed: the account's ML-KEM-768 pair, which opens grants sealed to this account; without it none opens here. */
   readonly kem?: MlKemKeyPair;
+  /** The account's own address: a contact who goes by it is not shown by that name (contactbook.ts). */
+  readonly address?: string;
 }
 
 /** The 32 bytes of a lowercase 64-digit hex text, or null when [hex] is not one. */
@@ -95,7 +97,7 @@ export class SharedLogSession {
     this.me = parts.userId;
     this.accountState = new AccountStateStore(parts.userId, parts.uvk, wire, storage);
     this.currency = new ContactCurrency(storage, parts.userId);
-    this.contacts = new ContactBook(this.accountState, this.currency, clock);
+    this.contacts = new ContactBook(this.accountState, this.currency, clock, parts.address);
     const host: LogHost = {
       grantRow: (vaultId) => this.rows.get(vaultId) ?? null,
       isCurrentContact: (userId, key) => this.contacts.currentFor(userId, key) !== null,

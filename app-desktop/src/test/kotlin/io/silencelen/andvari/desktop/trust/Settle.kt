@@ -29,7 +29,9 @@ internal object Settle {
     /**
      * Waits for the screen to settle after a change: first [windowThread], then [render] and read [texts] until [ready]
      * holds of them, for at most [SETTLE_MS], failing with what was drawn if it never does; then up to 20 more renders
-     * while [busy] says the scene still has work waiting.
+     * while [busy] says the scene still has work waiting. A change that the drawing itself makes, for example the end of
+     * a menu's closing, can also reach the scene through the window's thread. Until that thread has told the scene,
+     * [busy] says that no work is waiting. So [windowThread] comes before each look at it, too.
      */
     fun screen(what: String, render: () -> Unit, texts: () -> List<String>, busy: () -> Boolean, ready: (List<String>) -> Boolean) {
         val giveUpAt = System.nanoTime() + SETTLE_MS * 1_000_000L
@@ -42,6 +44,10 @@ internal object Settle {
             Thread.sleep(5)
         }
         var frames = 0
-        while (busy() && frames++ < 20) render()
+        while (true) {
+            windowThread(what)
+            if (!busy() || frames++ == 20) break
+            render()
+        }
     }
 }

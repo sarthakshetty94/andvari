@@ -169,12 +169,15 @@ class Janitor(private val s: Services) {
                         c.exec("DELETE FROM item_versions WHERE itemId=?", itemId)
                         c.exec("DELETE FROM item_version_files WHERE itemId=?", itemId)
                         c.exec("DELETE FROM item_version_sizes WHERE itemId=?", itemId)
+                        c.exec("DELETE FROM item_version_marks WHERE itemId=?", itemId)
                         c.exec("DELETE FROM items WHERE itemId=?", itemId)
                     }
                 }
                 gone.size.toLong()
             }
         }
+        // An `item_unheld_deletes` mark goes after 30 days, as a tombstone does (spec 03 section 5.1).
+        step("unheld delete marks") { prune("item_unheld_deletes", "deletedAt<?", purgeMs - ITEM_TOMBSTONE_RETENTION_MS) }
         // A "Delete forever" mark is not pruned with the changes: the fence guards only a pull, so a push from behind it, or
         // a grant that comes back, would put the item back once its mark was gone. The mark goes with its vault's purge.
         step("changes fence") { pruneChanges(purgeMs) }

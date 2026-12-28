@@ -17,6 +17,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -397,7 +398,16 @@ internal fun Second(text: UiText, enabled: Boolean = true, onClick: () -> Unit) 
 
 @Composable
 internal fun Quieter(text: UiText, enabled: Boolean = true, onClick: () -> Unit) {
-    TextButton(onClick = onClick, enabled = enabled) { Say(text) }
+    val told = toldBeside(text)
+    if (told == null) {
+        TextButton(onClick = onClick, enabled = enabled) { Say(text) }
+    } else {
+        // A button of its own for each thing told here: a finger that went down on the one before leaves this one alone.
+        key(told) {
+            val end = rememberSteadyPress(told)
+            TextButton(onClick = { end.press(onClick) }, enabled = enabled, modifier = end.place) { Say(text) }
+        }
+    }
 }
 
 /**

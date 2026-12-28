@@ -325,11 +325,17 @@ internal class ContentSaves(
         private set
 
     /**
-     * Publish the key, read the queue and (with [apply]) save what may be saved by itself. With [allowed] false (the
-     * policy forbids keeping data on this device) no key is published and the queue and the list are emptied.
+     * Publish the key, read the queue and (where [mayApply] says so) save what may be saved by itself. With [allowed]
+     * false (the policy forbids keeping data on this device) no key is published and the queue and the list are emptied.
      * A queue or a list that cannot be read changes nothing ([QueueRead.UNREADABLE]): what is listed stays as it was.
+     *
+     * [mayApply] is asked once, after the queue was read, under the lock that every operation of this class takes ([op]), so
+     * a read that waited for that lock decides with what it read. Nobody else takes that lock: the extensions file their
+     * logins and a deletion counts them without it. Where [mayApply] says yes, every entry this read saves was in the queue
+     * before the caller's reason to hold back began (the hold of the account's key for its deletion, which comes before
+     * the deletion's count). Where it says no or throws, nothing is saved by itself, and the entries are listed as before.
      */
-    suspend fun sync(origin: String, allowed: Boolean, apply: Boolean): QueueRead = op(QueueRead.NOT_DONE, QueueRead.UNREADABLE) {
+    suspend fun sync(origin: String, allowed: Boolean, mayApply: () -> Boolean): QueueRead = op(QueueRead.NOT_DONE, QueueRead.UNREADABLE) {
         if (!allowed) {
             dropAll()
             return@op QueueRead.READ
@@ -406,7 +412,8 @@ internal class ContentSaves(
             pending[id] = Pending(login, personalTarget(vault, login), reason)
         }
         if (held.retainAll(pending.keys)) storeApplied(Persist.VERIFIED)
-        if (apply) applyAll()
+        // Asked only now, after the read, under the lock ([sync]).
+        if (runCatching { mayApply() }.getOrDefault(false)) applyAll()
         if (unreadable) QueueRead.ENTRIES_REMOVED else QueueRead.READ
     }
 

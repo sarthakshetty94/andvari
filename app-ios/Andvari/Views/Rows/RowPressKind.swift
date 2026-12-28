@@ -127,6 +127,7 @@ private enum RowPressIds {
         RowPressIdPattern(head: "vault.move.", tail: ".close"),
         RowPressIdPattern(head: "vault.above.prompts.connection.", tail: ".drop"),
         RowPressIdPattern(head: "firstRun.", tail: ".dismiss"),
+        RowPressIdPattern(head: "lock.", tail: ".dismiss"),
         RowPressIdPattern(head: "frame.kitWiped.dismiss."),
         RowPressIdPattern(head: "frame.policyWipe.dismiss."),
         RowPressIdPattern(head: "vault.linkNotUsed.dismiss."),

@@ -402,7 +402,9 @@ extension UITestCase {
                 _ = waitUntil(20) { browser.textFields["TabBarItemTitle"].exists || browser.buttons["TabBarItemTitle"].exists || browser.otherElements["TabBarItemTitle"].exists }
             }
             XCUIDevice.shared.system.open(URL(string: url)!)
-            if waitUntil(15, shown) { break }
+            // On a slow simulator a page can take more than 15 s to show. Typing its address loads it again, even where
+            // the first load is still going on, so the first load gets more time than that.
+            if waitUntil(30, shown) { break }
             closeSafariTips()
             let address = browser.textFields["TabBarItemTitle"]
             if self.safelyHittable(address) {
@@ -446,8 +448,30 @@ extension UITestCase {
         return false
     }
 
-    /// Type into a field of the page, closing what Safari offers for it first.
+    /// Type into a field of the test site's page, after closing what Safari offers for it. Then look at the field: where
+    /// the text is not in it, empty it and type once more, and fail the test where the text is still not there. (In one
+    /// run the page was sent without the password that had just been typed.) Never for a field of andvari's own.
     func typeInPage(_ text: String, field: XCUIElement, heading: String) {
+        giveKeyboard(toPageField: field, heading: heading)
+        field.typeText(text)
+        if waitUntil(3, { self.pageField(field, holds: text) }) { return }
+        print("typeInPage: the page's \(field.label) field does not hold what was typed, so it is typed once more")
+        giveKeyboard(toPageField: field, heading: heading)
+        // The page's fields start empty, so as many deletes as the text is long clear whatever the first try left there.
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count) + text)
+        if waitUntil(3, { self.pageField(field, holds: text) }) { return }
+        dumpEverything("not-typed")
+        XCTFail("the text is not in the page's \(field.label) field, though it was typed there twice")
+    }
+
+    /// Whether [field] of the page holds [text]. Of a password field, only whether it holds anything at all.
+    private func pageField(_ field: XCUIElement, holds text: String) -> Bool {
+        let value = (field.value as? String) ?? ""
+        return field.elementType == .secureTextField ? !value.isEmpty && value != field.placeholderValue : value == text
+    }
+
+    /// Give the keyboard to [field] of the page. The test fails where the field never takes it.
+    private func giveKeyboard(toPageField field: XCUIElement, heading: String) {
         // A keyboard on screen may belong to the field before, and closing Safari's offer can hand the focus back
         // to it: type only once this field itself has the keyboard.
         for _ in 0..<4 where !hasKeyboardFocus(field) {
@@ -463,7 +487,6 @@ extension UITestCase {
             dumpEverything("no-focus")
             XCTFail("the page's \(field.label) field never took the keyboard")
         }
-        field.typeText(text)
     }
 
     /// Submit a login on the test site and answer iOS's offer to save it with andvari. False when no offer came.
@@ -515,8 +538,8 @@ extension UITestCase {
     /// Open andvari's popup on the page Safari shows and look at the phone until [done], answering Safari's
     /// per-site questions on the way. The popup asks for Face ID by itself once it has painted. [reach] is how
     /// Safari's page menu is reached while a page field has the keyboard. Safari's own offer to fill a password is waited
-    /// for up to 4 s and closed; a page with no password field never raises it, so its caller passes [fillOffer] false
-    /// and only an offer already there is closed.
+    /// for up to 4 s and closed; a page with no password field never raises it, so its caller passes [fillOffer] false.
+    /// Either way, an offer that is there already is closed, and so is one that comes later, while no keyboard is up.
     @discardableResult
     func openPopup(until done: @escaping () -> Bool, timeout: TimeInterval = 45, showFace: Bool = true, reach: PopupReach = .keyboardDone, fillOffer: Bool = true) -> Bool {
         closePopup()
@@ -530,7 +553,14 @@ extension UITestCase {
             self.closeSafariTips()
             return menu.exists && self.safelyHittable(menu)
         }
-        if safari.keyboards.firstMatch.exists {
+        // Closes that offer when it comes after the wait above. It stands where the keyboard would, and covers the page
+        // menu's button as the keyboard does.
+        let closeLateOffer: () -> Void = {
+            if self.fillOfferButton.exists { self.closeFillOffer() }
+        }
+        // Brings Safari's page menu back in reach while a page field has the keyboard, the way [reach] says. False if
+        // the keyboard's Done failed.
+        func getPastKeyboard() -> Bool {
             switch reach {
             case .keyboardDone:
                 // The keyboard's bar has a Done of its own, and the keyboard can hide Safari's toolbar.
@@ -549,7 +579,20 @@ extension UITestCase {
             case .addressBar:
                 break
             }
+            return true
         }
+        var keyboardUp = safari.keyboards.firstMatch.exists
+        if !keyboardUp {
+            // Safari can put the cursor into a page's first field a moment after the page has loaded. Its keyboard then
+            // comes after the look above and covers the page menu's button, so the wait for the button looks for a
+            // keyboard as well.
+            _ = waitUntil(10) {
+                closeLateOffer()
+                keyboardUp = self.safari.keyboards.firstMatch.exists
+                return keyboardUp || menuInReach()
+            }
+        }
+        if keyboardUp && !getPastKeyboard() { return false }
         if !waitUntil(10, menuInReach) {
             dumpTree(safari, as: "no-page-menu")
             XCTFail("Safari's page menu button is not reachable")
@@ -561,10 +604,14 @@ extension UITestCase {
         // was the tree before it, with no menu and not one cell, and Safari was idle again about a second after it,
         // while the same press on the next try opened the menu in under three. So while Safari shows no cell at all
         // and the button still stands, it is pressed again, at most twice. A menu that opens without andvari still
-        // fails below.
+        // fails below. A keyboard or an offer that came just as the button was pressed is dealt with first, as before.
         let anyCell = safari.cells.firstMatch
+        let menuInReachAgain: () -> Bool = {
+            closeLateOffer()
+            return menuInReach() || (self.safari.keyboards.firstMatch.exists && getPastKeyboard() && menuInReach())
+        }
         var presses = 1
-        for _ in 0..<2 where !waitUntil(4, { self.onScreen(anyCell) }) && menuInReach() {
+        for _ in 0..<2 where !waitUntil(4, { self.onScreen(anyCell) }) && menuInReachAgain() {
             menu.tap()
             presses += 1
         }

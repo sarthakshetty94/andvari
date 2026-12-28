@@ -228,6 +228,23 @@ interface AppApi {
     fun editorNotKeptShown()
 
     /**
+     * The person closed the notice [LockedScreen.accountDeleted] on the lock screen on show: it goes, and so does its entry
+     * in the record that keeps it at rest, so no later screen or start says it again. If that record still owes another
+     * deletion's notice, the next start says that one. A call on any other screen, or on a lock screen that does not say
+     * the notice, does nothing. Additive.
+     */
+    fun dismissAccountDeleted(screen: LockedScreen)
+
+    /**
+     * The person closed the notice [LockedScreen.signOutNotConfirmed] on the lock screen on show: it goes, and so do the
+     * marks at rest that it stood for when it was drawn, those of every account, so no later screen or start says it again
+     * for them. A sign-out that became unconfirmed after that is still owed, for a later screen or start, with the one
+     * exception that [FirstRunNotice.SIGN_OUT_NOT_CONFIRMED] names. A deletion's notice beside it stays. A call on any other
+     * screen, or on a lock screen that does not say it, does nothing. Additive.
+     */
+    fun dismissSignOutNotConfirmedAtLock(screen: LockedScreen)
+
+    /**
      * The app let go an editor that a policy's removal of the copy, or a followed move, closed under it: it did not open
      * that editor's draft again on the content that followed. The iPhone never opens it again, and calls this whenever an
      * editor stood; Android opens it again on a content composed in its place, and calls this only where no content
@@ -352,7 +369,9 @@ interface AppApi {
      * The person confirmed [check] ([ForgetUnknownDeletion.confirmLine] was on show): the account is forgotten on this
      * device (its session, keys, identity record and copy; the server's pin stays), the end of its session is sent to its
      * server, and the app is at the first screen. STALE when [check] is no longer what
-     * [forgetAfterUnknownDeletionCheck] says. Never called without the person's own confirmation. Additive.
+     * [forgetAfterUnknownDeletionCheck] says. What the confirmation counted as lost goes first. Where this device cannot
+     * remove all of it, the answer is [PlainResult.NOT_ALL_REMOVED]: the account stays here, and a vault that was open is
+     * locked. Never called without the person's own confirmation. Additive.
      */
     suspend fun forgetAfterUnknownDeletion(check: ForgetUnknownDeletion): PlainResult
 
@@ -747,6 +766,28 @@ class LockedScreen internal constructor(
      * takes it away with the account's other notes of editors. Additive.
      */
     val editorNotKept: Boolean = false,
+    /**
+     * A deletion this device finished at its start (a stop had cut it), or one whose notice the person had not closed when
+     * the app stopped, while another account is kept here, where logins or passkeys from autofill came in after the
+     * person's yes and went with it, where this device cannot tell whether logins did, or where passkeys may be left: say
+     * its [AccountDeletedNotice.lines], in their order, with the lock screen and one Close ([AppApi.dismissAccountDeleted]).
+     * It stands until the person closes it: an unlock leaves it for the next lock screen. Where the kept account's end
+     * leaves the first screen on show, that screen says it ([EntryScreen.FirstRun.accountDeleted]) until its own dismiss.
+     * If the person leaves that screen and comes back to it, the notice may be missing there until the next start. Its
+     * words are kept at rest until the person closes it, so a start after a stop or a kill says it again. A notice that the
+     * first screen still held when the server ended the kept account's session comes here too. If that one says nothing
+     * came in late and nothing may be left, it is in this run's memory only. Null otherwise. Additive.
+     */
+    val accountDeleted: AccountDeletedNotice? = null,
+    /**
+     * The notice that one or more sign-outs on this device were not confirmed by their server is still owed
+     * ([FirstRunNotice.SIGN_OUT_NOT_CONFIRMED]), while an account is kept here. Say it in that notice's words, with the lock
+     * screen and one Close ([AppApi.dismissSignOutNotConfirmedAtLock]), beside [accountDeleted] where both stand. An unlock
+     * leaves it for the next lock screen, and a start says it again, until the person closes it or this device knows that
+     * the server has ended each of those sign-ins. After a Close, no lock screen says it before the next unlock or start.
+     * It names no account, no server and no time, and gives no number. Additive.
+     */
+    val signOutNotConfirmed: Boolean = false,
 ) {
     /**
      * The line for the session's end, drawn in place of the app's own "signed out by its server" where it is not null:
@@ -943,6 +984,15 @@ enum class PlainResult(override val trouble: Trouble? = null, override val sente
      * confirm with [AppApi.signOutConfirmed]. Additive.
      */
     UNSENT_NOT_CONFIRMED(sentence = CopyKey.UNSENT_NOT_CONFIRMED),
+
+    /**
+     * "Forget this server" (also at a moved server's new address), or the forgetting after a deletion with no answer
+     * ([AppApi.forgetAfterUnknownDeletion]): this device could not remove all that the question counted as lost, or could not
+     * note the end itself (a full disk, for example, or a file that another program holds). Some of it may be gone; the server
+     * and the account stay on this device. A vault open there is locked, so nothing more of it is sent before the next
+     * unlock. Additive.
+     */
+    NOT_ALL_REMOVED(sentence = CopyKey.FORGET_NOT_ALL_REMOVED),
     ;
 
     override val done: Boolean get() = this == DONE
@@ -990,13 +1040,96 @@ class SignOutCheck internal constructor(
      * sign-out removes from this device, counted now; null where this device cannot tell. Additive.
      */
     val heldCopies: Int? = 0,
+    /**
+     * The account's vault is open here while this check is asked. Where [unsentChanges] cannot be told, [line] then says
+     * that this device cannot tell, with no word of a lock or of unlocking ([CopyKey.SIGN_OUT_UNSENT_UNKNOWN_OPEN],
+     * [CopyKey.RESTORED_UNSENT_UNKNOWN_OPEN]). False, the default, keeps the words said while locked. Additive.
+     */
+    val vaultOpen: Boolean = false,
+    /**
+     * How many logins the phone caught for this account wait, as the engine counted them for this check (this account at
+     * this server, as the sign-out takes them): the count its question says. Null where it cannot tell. A count that
+     * changes makes a new check, so a yes given to this one is refused once another count waits.
+     */
+    internal val caughtLogins: Int? = 0,
+    /**
+     * The addresses other than [origin] the account was held at before a followed move, whose caught logins its sign-out
+     * takes too: [caughtLoginsWaiting] counts them there as well. Filled by the engine.
+     */
+    internal val formerOrigins: List<String> = emptyList(),
+    /**
+     * How many passkeys the iPhone's AutoFill extension made for this account wait here, as the engine counted them for
+     * this check by their outsides only: this account's at this server and at [formerOrigins], over a stopped copy too.
+     * The sign-out keeps them, and its question says so ([passkeysLine]). Null where this device cannot tell. A count
+     * that changes makes a new check, so a yes given to this one is refused once another count waits.
+     */
+    internal val queuedPasskeys: Int? = 0,
+    /**
+     * How many logins the phone caught for this account wait beside a copy stopped at a jump of the server's counter
+     * ([restoredStop]), as the engine counted them for this check: the sign-out keeps them ([caughtKeptLine]); 0 otherwise.
+     * Null where it cannot tell. A count that changes makes a new check, so a yes given to this one is refused.
+     */
+    internal val caughtKept: Int? = 0,
+    /**
+     * What the account's notes here still have to tell and this sign-out deletes, by kind only: the lines of [notedLines].
+     * It covers the notes at the account's server and at [formerOrigins], whether its vault is open here or not. Only what
+     * the sign-out deletes counts: work in an editor that is open, or that a lock or another close ended before it was saved;
+     * how a save of the weak-password offer ended; messages about changes that the person may not have seen; a backup that
+     * wasn't saved, or whose end nobody knows, or that is still being made; and that only the app's memory held changes or
+     * deletions when it ended. What stays for the account's next sign-in here doesn't count. A note that can't be read counts
+     * by a kind of its own ([io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind.UNKNOWN]). If any of this changes, the next read
+     * makes a new check, and a yes to this one is refused. One exception: if the notes only have less to tell by the
+     * time of the yes, and no newer check was handed out, the yes still stands. If the sign-out then has to wait for a
+     * run of the policy's wipe, the check is read once more after the wait. If it changed in any way and still needs a yes,
+     * the question is put again. The fake makes no such exception.
+     */
+    internal val untold: Set<io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind> = emptySet(),
+    /**
+     * The very entries behind [caughtLogins], [caughtKept], [queuedPasskeys] and [heldCopies], from the same reading. Another
+     * entry in the place of one of them makes a new check, also at the same number, so a yes given to this one is refused.
+     */
+    internal val counted: CountedEntries = CountedEntries.NOT_READ,
 ) {
     /**
-     * The act needs the person's second confirmation of this check: changes would be lost, or held copies, or this device
-     * cannot tell, or the copy is stopped at a jump of the server's counter ([restoredStop]: its saves may be what the
-     * server no longer has), or the copy cannot be opened ([unopenableCopy]).
+     * More than caught logins would go, or this device cannot tell: changes would be lost, or held copies, or the copy is
+     * stopped at a jump of the server's counter ([restoredStop]: its saves may be what the server no longer has), or the
+     * copy cannot be opened ([unopenableCopy]). An app that asks in two steps takes the second step only here; where only
+     * caught logins go, passkeys wait ([queuedPasskeys]) or the notes have lines ([notedLines]), its one question says so
+     * and its yes is [AppApi.signOutConfirmed] of this check. Additive.
      */
-    val needsConfirmation: Boolean get() = unsentChanges != 0 || heldCopies != 0 || restoredStop || unopenableCopy
+    val losesMoreThanCaughtLogins: Boolean get() = unsentChanges != 0 || heldCopies != 0 || restoredStop || unopenableCopy
+
+    /**
+     * The act needs the person's confirmation of this check: more than caught logins would go
+     * ([losesMoreThanCaughtLogins]), or logins the phone caught wait, or this device cannot tell ([caughtLoginsWouldGo]),
+     * or passkeys the AutoFill extension made wait, or this device cannot tell ([queuedPasskeysWait]), or the sign-out
+     * deletes something the account's notes still have to tell ([notedLines]).
+     */
+    val needsConfirmation: Boolean get() = losesMoreThanCaughtLogins || caughtLoginsWouldGo() || queuedPasskeysWait() || untold.isNotEmpty()
+
+    /**
+     * Passkeys the AutoFill extension made for this account wait here ([queuedPasskeys]), or this device cannot tell. The
+     * sign-out keeps them, but it is never taken without a yes to a check that said so, and that yes holds only while the
+     * very passkeys this check counted wait right before the sign-out ([counted]): one made after the question was put makes
+     * another check, the yes is refused, and the question is put again with what waits then.
+     */
+    private fun queuedPasskeysWait(): Boolean = queuedPasskeys != 0
+
+    /**
+     * The line of the passkeys that wait ([queuedPasskeys]): one, how many ({0}), or that this device cannot tell, each
+     * saying that they stay on this device; null at 0. Drawn right after the caught logins' line. Additive.
+     */
+    val passkeysLine: CopyLine?
+        get() = QueuedPasskeysCount.line(queuedPasskeys, CopyKey.SIGN_OUT_PASSKEYS_KEPT_ONE, CopyKey.SIGN_OUT_PASSKEYS_KEPT_MANY, CopyKey.SIGN_OUT_PASSKEYS_UNKNOWN)
+
+    /**
+     * Logins the phone caught for this account wait ([caughtLogins]), or this device cannot tell: the sign-out deletes
+     * them. So it is never taken without a yes to a check that counted them, and that yes holds only while the very logins
+     * this check counted wait right before the deletion ([counted]): one caught after the question was put makes another
+     * check, also where it takes the place of one that waited, the yes is refused, nothing is deleted, and the question is
+     * put again with what waits then.
+     */
+    private fun caughtLoginsWouldGo(): Boolean = caughtLogins != 0
 
     /**
      * How many logins the phone caught for this account wait in [store], counted by what each entry's outside names (this
@@ -1009,11 +1142,21 @@ class SignOutCheck internal constructor(
         } catch (e: Exception) {
             return null
         }
-        val here = io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(origin)
+        // At this server and at the former addresses the sign-out takes them from too ([formerOrigins]).
+        val at = (formerOrigins + origin).map { io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(it) }.toSet()
         return entries.values.count { bytes ->
-            io.silencelen.andvari.core.app.content.QueueEntries.decode(bytes)?.let { it.userId == userId && it.origin == here } == true
+            io.silencelen.andvari.core.app.content.QueueEntries.decode(bytes)?.let { it.userId == userId && it.origin in at } == true
         }
     }
+
+    /**
+     * Where [restoredStop]: the logins the phone caught for this account that the sign-out keeps beside the stopped copy
+     * ([caughtKept]): one, how many ({0}), or that this device cannot tell, each saying that they stay on this device and
+     * until when andvari can save them; null at 0 and where the copy is not stopped. Drawn where the caught logins' lost
+     * line stands over a copy that is not stopped, never beside one. Additive.
+     */
+    val caughtKeptLine: CopyLine?
+        get() = if (!restoredStop) null else CaughtLoginsCount.keptLine(caughtKept, CopyKey.SIGN_OUT_CAUGHT_LOGINS_KEPT_ONE, CopyKey.SIGN_OUT_CAUGHT_LOGINS_KEPT_MANY, CopyKey.SIGN_OUT_CAUGHT_LOGINS_KEPT_UNKNOWN)
 
     /**
      * Where [restoredStop]: [CopyKey.RESTORED_KEEP_SAVES], the question about a backup file, shown before [line]; null
@@ -1023,7 +1166,8 @@ class SignOutCheck internal constructor(
 
     /**
      * Where [unopenableCopy]: [CopyKey.SIGN_OUT_COPY_UNOPENABLE], which says that the copy cannot be opened, that no
-     * backup file can be made, and that the changes not sent go with it; null otherwise. Additive.
+     * backup file can be made, and that the sign-out deletes the copy and any vaults kept under Recently removed, with
+     * the changes in them; null otherwise. Additive.
      */
     val unopenableLine: CopyLine? get() = if (unopenableCopy) CopyLine.of(CopyKey.SIGN_OUT_COPY_UNOPENABLE) else null
 
@@ -1035,12 +1179,19 @@ class SignOutCheck internal constructor(
 
     /**
      * The line of that confirmation; null when nothing waits. Over a copy stopped at a jump of the server's counter
-     * ([restoredStop]) it counts what goes with the copy, or says that it cannot count while locked.
-     * Null where [unopenableCopy]: [unopenableLine] says it there, and no unlock makes a backup file.
+     * ([restoredStop]) it counts what goes with the copy, or says that it cannot count. Where the count cannot be told,
+     * the words follow [vaultOpen]: while locked they say so and lead to the unlock; while open they say only that this
+     * device cannot tell. Null where [unopenableCopy]: [unopenableLine] says it there, and no unlock makes a backup file.
      */
     val line: CopyLine?
         get() = if (unopenableCopy) null else when (unsentChanges) {
-            null -> CopyLine.of(if (restoredStop) CopyKey.RESTORED_UNSENT_UNKNOWN else CopyKey.SIGN_OUT_UNSENT_UNKNOWN)
+            null -> CopyLine.of(
+                when {
+                    restoredStop -> if (vaultOpen) CopyKey.RESTORED_UNSENT_UNKNOWN_OPEN else CopyKey.RESTORED_UNSENT_UNKNOWN
+                    vaultOpen -> CopyKey.SIGN_OUT_UNSENT_UNKNOWN_OPEN
+                    else -> CopyKey.SIGN_OUT_UNSENT_UNKNOWN
+                },
+            )
             0 -> null
             1 -> if (restoredStop) CopyLine.of(CopyKey.RESTORED_UNSENT_ONE) else CopyLine.of(CopyKey.SIGN_OUT_UNSENT_LOST_ONE, "1")
             else -> if (restoredStop) CopyLine.of(CopyKey.RESTORED_UNSENT_MANY, unsentChanges.toString()) else CopyLine.of(CopyKey.SIGN_OUT_UNSENT_LOST, unsentChanges.toString())
@@ -1059,6 +1210,13 @@ class SignOutCheck internal constructor(
             1 -> CopyLine.of(CopyKey.SIGN_OUT_HELD_LOST_ONE, "1")
             else -> CopyLine.of(CopyKey.SIGN_OUT_HELD_LOST, n.toString())
         }
+
+    /**
+     * The lines for what the account's notes still have to tell and this sign-out deletes ([untold]), with the vault open or
+     * locked: one for each kind, in a fixed order, then [CopyKey.UNTOLD_GOES]. They give no name and no number. Empty if
+     * there is nothing to say. Drawn last, after the lines about what is lost and what stays. Additive.
+     */
+    val notedLines: List<CopyLine> get() = io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind.lines(untold)
 
     /** The button for [AppApi.sendBeforeSignOut], where [canSendFirst]. */
     val sendFirstLabel: CopyLine? get() = if (canSendFirst) CopyLine.of(CopyKey.SIGN_OUT_SEND_FIRST) else null
@@ -1092,6 +1250,8 @@ class KeepOffCheck internal constructor(
      * read; while locked, any record of it at rest, since none can be read then. Additive.
      */
     val workUnread: Boolean = false,
+    /** The very changes [unsentChanges] counted: the yes covers these and no others ([CountedEntries.sameAs]). */
+    internal val counted: CountedEntries = CountedEntries.NOT_READ,
 ) {
     /**
      * The question to show before the switch goes off. With [stoppedAtJump]: [CopyKey.RESTORED_KEEP_OFF_LOCKED] while
@@ -1121,18 +1281,21 @@ class KeepOffCheck internal constructor(
 
     /**
      * Last: what goes with the copy, as the sign-out's check of a stopped copy says it ([SignOutCheck.line]), or that it
-     * cannot be counted while locked; null where nothing goes, and without [stoppedAtJump]. Additive.
+     * cannot be counted, in the words of the vault's state ([locked]); null where nothing goes, and without
+     * [stoppedAtJump]. Additive.
      */
-    val countLine: CopyLine? get() = if (stoppedAtJump) stoppedCopyCountLine(unsentChanges) else null
+    val countLine: CopyLine? get() = if (stoppedAtJump) stoppedCopyCountLine(unsentChanges, vaultOpen = !locked) else null
 }
 
 /**
  * The line that counts what goes with a copy stopped at a jump of the server's counter, as [SignOutCheck.line] gives it
- * there: the count ([CopyKey.RESTORED_UNSENT_ONE], [CopyKey.RESTORED_UNSENT_MANY]), or [CopyKey.RESTORED_UNSENT_UNKNOWN]
- * where it cannot be counted (null); none where nothing goes. For [KeepOffCheck] and [ForgetServerCheck].
+ * there: the count ([CopyKey.RESTORED_UNSENT_ONE], [CopyKey.RESTORED_UNSENT_MANY]); where it cannot be counted (null),
+ * [CopyKey.RESTORED_UNSENT_UNKNOWN] while the vault is locked and [CopyKey.RESTORED_UNSENT_UNKNOWN_OPEN] where it is open
+ * ([vaultOpen]; false, the default, keeps the words said while locked); none where nothing goes. For [KeepOffCheck] and
+ * [ForgetServerCheck].
  */
-internal fun stoppedCopyCountLine(unsentChanges: Int?): CopyLine? = when (unsentChanges) {
-    null -> CopyLine.of(CopyKey.RESTORED_UNSENT_UNKNOWN)
+internal fun stoppedCopyCountLine(unsentChanges: Int?, vaultOpen: Boolean = false): CopyLine? = when (unsentChanges) {
+    null -> CopyLine.of(if (vaultOpen) CopyKey.RESTORED_UNSENT_UNKNOWN_OPEN else CopyKey.RESTORED_UNSENT_UNKNOWN)
     0 -> null
     1 -> CopyLine.of(CopyKey.RESTORED_UNSENT_ONE)
     else -> CopyLine.of(CopyKey.RESTORED_UNSENT_MANY, unsentChanges.toString())

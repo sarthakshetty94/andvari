@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,7 +28,6 @@ import androidx.compose.material3.MenuDefaults
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -615,7 +613,7 @@ private fun MembersView(model: TrustModel, s: AppSnapshot, account: AccountSnaps
     }
     offering?.let { m ->
         val q = ownershipOfferQuestion(personLine(m.who).shown(), screen.vault.name)
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { offering = null },
             title = { Say(q.title) },
             text = { Say(q.body) },

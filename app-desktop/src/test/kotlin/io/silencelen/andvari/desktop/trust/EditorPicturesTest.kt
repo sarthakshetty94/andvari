@@ -109,7 +109,7 @@ class EditorPicturesTest {
          * The window's own queue: what its effects start runs after the frame is drawn, as on the window's event thread,
          * so a dialog's field is laid out before the dialog asks for the focus.
          */
-        private val queued = ArrayDeque<Runnable>()
+        private val queued = java.util.concurrent.ConcurrentLinkedDeque<Runnable>()
         private val events = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) {
                 queued.addLast(block)

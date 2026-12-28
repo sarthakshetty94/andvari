@@ -564,7 +564,7 @@ test("a card update's save says the copy line on its own result, with the saved 
     const f = rig.file(cardId, RECEIPT_NAME, RECEIPT);
     rig.faulty.set(f.id, 500);
     rig.write(cardId, { type: "card", name: "Travel card (renamed elsewhere)", card, attachments: [f] } as Doc);
-    const answer = await rig.w.page({ type: "resolvePendingCardSave", action: "save" }, 6, OTHER_SITE);
+    const answer = await rig.w.page({ type: "resolvePendingCardSave", action: "save", seq: caught.pending.seq }, 6, OTHER_SITE);
     await settle(80);
     assert.equal(answer?.ok, true, `the update lands: ${JSON.stringify(answer)}`);
     assert.deepEqual(answer.copyToast, { state: "waits", inMemoryOnly: false }, "its own answer says the copy waits");

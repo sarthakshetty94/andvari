@@ -93,6 +93,14 @@ class UnsavedForgetAfterSignOutTest {
             caches.remove(fileName)
             return true
         }
+        /** As a platform's check of its files: a copy may be at rest where a file of that name was made and not deleted since. */
+        override fun copyMayBeAtRest(fileName: String): Boolean? = fileName in caches
+        /** As a platform reads the mark of a stop: a name with no file reads false, and no file is opened or made for it. */
+        override fun stopMarked(fileName: String, userId: String): Boolean? =
+            if (fileName in caches) super.stopMarked(fileName, userId) else false
+        /** As a platform reads the changes that wait in a file: a name with no file reads false, and no file is opened or made for it. */
+        override fun holdsUnsent(fileName: String, userId: String): Boolean? =
+            if (fileName in caches) super.holdsUnsent(fileName, userId) else false
     }
 
     /** The platform's files of the content's kept records, shared by every process of one device. */
@@ -374,8 +382,12 @@ class UnsavedForgetAfterSignOutTest {
         assertEquals(PlainResult.DONE, if (check.needsConfirmation) a.signOutConfirmed(check) else a.signOut(), "$bed: signed out")
     }
 
-    /** The server's card on the first screens, reached the way a person reaches it there. */
-    private suspend fun forgetTheServer(w: World, bed: String) {
+    /**
+     * The server's card on the first screens, reached the way a person reaches it there. [asks]: the record's lines are still
+     * to tell, so the forgetting asks first and the yes forgets; false where no line names the record, so the forgetting leaves
+     * it, has nothing to ask, and the plain call forgets.
+     */
+    private suspend fun forgetTheServer(w: World, bed: String, asks: Boolean = true) {
         val a = w.app
         val card = a.snapshot.instance ?: run {
             a.entry.openSignIn(a.at())
@@ -384,7 +396,14 @@ class UnsavedForgetAfterSignOutTest {
             (a.snapshot.entry as? EntryScreen.TrustGate)?.let { assertEquals(ServerResult.DONE, a.entry.confirmTrustGate(it)) }
             assertNotNull(a.snapshot.instance, "$bed: a card to forget, on ${a.snapshot.entry}")
         }
-        assertEquals(PlainResult.DONE, a.instance.forgetServer(card), "$bed: forgotten")
+        val check = assertNotNull(a.instance.forgetServerCheck(card), "$bed: a check")
+        if (asks) {
+            assertTrue(check.needsConfirmation, "$bed: the record's lines are still to tell, so the forgetting asks first")
+            assertEquals(PlainResult.DONE, a.instance.forgetServerConfirmed(check), "$bed: forgotten")
+        } else {
+            assertFalse(check.needsConfirmation, "$bed: no line names the record, so the forgetting has nothing to ask")
+            assertEquals(PlainResult.DONE, a.instance.forgetServer(card), "$bed: forgotten")
+        }
     }
 
     /** The record of what a lock overtook of [userId] at [w]'s server on the device's disk; null: none (or no disk). */
@@ -584,7 +603,7 @@ class UnsavedForgetAfterSignOutTest {
         signOut(w.app, "iphone")
         w.device.state.failKey = null
         assertNotNull(record(w, w.aliceId), "the record outlasts the sign-out")
-        forgetTheServer(w, "iphone")
+        forgetTheServer(w, "iphone", asks = false)
         assertNotNull(record(w, w.aliceId), "no line names it, so Forget this server leaves it")
         assertEquals(SignInAnswer.DONE, signIn(w, alice), "signs in again")
         assertEquals(listOf("import 200/201"), lines(w.app), "and is told the line")

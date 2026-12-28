@@ -2896,6 +2896,15 @@ class StoredVaultLogs(
             state.set("ovh.log|$userId|$ADOPTED_PART", null)
         }
 
+        /**
+         * What names the one signed change that the record [text] holds: its signed entry and all that is sent beside it. The
+         * record's other fields, for example those on how its sending went, don't count: a change that this device tries again
+         * stays the same change. Where the record does not read, its bytes.
+         */
+        internal fun heldMark(text: String?): String =
+            text?.let { t -> runCatching { WireJson.json.decodeFromString(Pending.serializer(), t) }.getOrNull() }
+                ?.let { "entry:${it.frame}|${it.grant}|${it.wrappedVk}|${it.metaBlob}|${it.itemsAtMost}" } ?: "bytes:$text"
+
         /** The one spelling of the key of every per-vault record this engine keeps for account [me] (`k`, [storedHead]). */
         internal fun recordKey(me: String, vaultId: String, part: String): String = "ovh.log|$me|$vaultId|$part"
 

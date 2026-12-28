@@ -234,6 +234,14 @@ class FakeScript internal constructor(private val app: FakeAppApi) {
      */
     var forgetFailsOnce: Boolean = false
 
+    /**
+     * This device refuses to remove what a forgetting's question counted: "Forget this server" (also at a moved server's new
+     * address) and the forgetting after a deletion with no answer say so, as the engine's do
+     * ([io.silencelen.andvari.core.app.PlainResult.NOT_ALL_REMOVED]). Nothing is forgotten, and the vault open at that server
+     * is locked. The earlier account's forgetting plays its own such answer with [forgetAnswer].
+     */
+    var forgettingRefused: Boolean = false
+
     /** The next registration is refused with `400 escrow_wrong_form`. */
     var escrowWrongForm: Boolean = false
 
@@ -581,9 +589,18 @@ class FakeScript internal constructor(private val app: FakeAppApi) {
     /**
      * [heldAsOperator]'s account: its address, its server's name and address, and the changes not sent (null: not known);
      * [keptNoCopy]: this phone keeps no copy of it, its server's rules allowing none on devices
-     * ([io.silencelen.andvari.core.app.HeldOperatorAccount.keptNoCopy]).
+     * ([io.silencelen.andvari.core.app.HeldOperatorAccount.keptNoCopy]); [userId]: the account's id, whose caught logins in
+     * [caughtQueue] its card counts (null: the card cannot tell while any login waits); [notStored]: some of the changes
+     * counted may have lain only in memory when the phone stopped using the account, as the engine marks its count
+     * ([io.silencelen.andvari.core.app.HeldOperatorAccount.notStored]): the card's line for them, and the question's "can't tell".
+     * [untold]: what the account's notes still have to tell, by the keys of their kinds (UNTOLD_DELETION, UNTOLD_NOT_SAVED,
+     * UNTOLD_UNFINISHED, UNTOLD_NEW_PASSWORD, UNTOLD_MESSAGES, UNTOLD_UNKNOWN; any other key is left out), as the engine
+     * reads them: the removal's question says them ([io.silencelen.andvari.core.app.HeldOperatorAccount.notedLines]).
      */
-    class HeldOperator(val email: String, val serverName: String, val origin: String, val unsentChanges: Int?, val keptNoCopy: Boolean = false)
+    class HeldOperator(
+        val email: String, val serverName: String, val origin: String, val unsentChanges: Int?, val keptNoCopy: Boolean = false,
+        val userId: String? = null, val notStored: Boolean = false, val untold: Set<io.silencelen.andvari.core.app.CopyKey> = emptySet(),
+    )
 
     /** The owner has no space left for another vault. */
     var noSpaceForVaults: Boolean = false
@@ -870,6 +887,45 @@ class FakeScript internal constructor(private val app: FakeAppApi) {
     fun sessionEndedByServer() = app.endedByServer()
 
     /**
+     * A deletion of another account that this device finished at its start, said as the engine says it: [email]'s
+     * notice, with the [late] logins autofill caught after the yes that went with it (0: none; null: this device cannot
+     * tell), the [latePasskeys] passkeys from autofill that came in after the yes and went with it (0: none) and,
+     * where [passkeysMayBeLeft], the line that passkeys from autofill may still be on this device. With an
+     * account kept here, its lock screen says it ([io.silencelen.andvari.core.app.LockedScreen.accountDeleted]) through
+     * every unlock and lock until [io.silencelen.andvari.core.app.AppApi.dismissAccountDeleted], and an end of that
+     * account hands it to the first screen; with nobody signed in, the first screen says it
+     * ([io.silencelen.andvari.core.app.EntryScreen.FirstRun.accountDeleted]) until
+     * [io.silencelen.andvari.core.app.EntryApi.dismissAccountDeletedNotice]. Starts the app where it has not started.
+     */
+    fun accountDeletedAtStart(email: String, late: Int?, latePasskeys: Int, passkeysMayBeLeft: Boolean) = app.accountDeletedAtStart(email, late, latePasskeys, passkeysMayBeLeft)
+
+    /**
+     * As after Forget this server over an open editor whose work wasn't saved: the first screen says
+     * [io.silencelen.andvari.core.app.EntryScreen.FirstRun.editorNotKeptAtForget] beside whatever it says now, until
+     * [io.silencelen.andvari.core.app.EntryApi.dismissEditorNotKept]. To have the deletion's notice beside it, call
+     * [accountDeletedAtStart] first: that one starts the first screen again, without this line.
+     */
+    fun editorNotKeptAtForget() = app.editorLineAtForget()
+
+    /**
+     * As after the person's own sign-out of a kept session that its server did not confirm: the first screen says
+     * [io.silencelen.andvari.core.app.FirstRunNotice.SIGN_OUT_NOT_CONFIRMED] in place of its notice, beside every other
+     * line it says now, until [io.silencelen.andvari.core.app.EntryApi.dismissSignOutNotConfirmed] (the stand-in keeps it
+     * in memory only). To have the deletion's notice beside it, call [accountDeletedAtStart] first: that one starts the
+     * first screen again, without this notice.
+     */
+    fun signOutNotConfirmedOnFirstScreen() = app.signOutNoticeAtFirstScreen()
+
+    /**
+     * As after the person's own sign-out of a kept session that its server did not confirm, with an account kept here:
+     * every lock screen says [io.silencelen.andvari.core.app.LockedScreen.signOutNotConfirmed], beside every other line it
+     * says, until [io.silencelen.andvari.core.app.AppApi.dismissSignOutNotConfirmedAtLock] (the stand-in keeps it in
+     * memory only, apart from [signOutNotConfirmedOnFirstScreen]). With [accountDeletedAtStart] at a lock screen, in either
+     * order, the lock screen says both notices.
+     */
+    fun signOutNotConfirmedOnLockScreen() = app.signOutNoticeAtLockScreen()
+
+    /**
      * The open account's copy stops at a jump of the server's change counter, as the engine's does after a restore of the
      * server from an earlier backup: its content is read-only and sends nothing, the account's snapshot carries
      * [io.silencelen.andvari.core.app.AccountSnapshot.restoredStop], the sign-out's check asks about the backup file
@@ -892,6 +948,98 @@ class FakeScript internal constructor(private val app: FakeAppApi) {
 
     /** [openingFails]'s switch. */
     internal var openingFailsOn = false
+        private set
+
+    /**
+     * The phone's save queue, where autofill files the logins it caught: each check whose end deletes them counts them
+     * here as the engine counts them (the sign-out, the forgetting after a deletion whose outcome is not known, the earlier
+     * account's forgetting and the held account's removal: that account's own; "Forget this server", here or at a new
+     * address: every account's there). A login filed after a check was handed out makes a new check, and so does one filed in
+     * the place of another at the same count: a yes given to the older one is refused as the engine refuses it. Empty until
+     * set; a queue that cannot be read counts as "cannot tell".
+     */
+    var caughtQueue: io.silencelen.andvari.core.app.SaveQueueStore = io.silencelen.andvari.core.app.SaveQueueStore.None
+
+    /**
+     * The store where the iPhone's AutoFill extension keeps the passkeys it made while andvari was locked, beside
+     * [caughtQueue]: the checks count them here as the engine counts them, by each entry's outside only (the sign-out: that
+     * account's own; "Forget this server", here or at a new address: every account's there). A passkey filed after a check
+     * was handed out makes a new check, and so does one in the place of another at the same count: a yes given to the older
+     * one is refused as the engine refuses it. Empty until set; a store whose listing cannot be read counts as "cannot tell".
+     */
+    var passkeyQueue: io.silencelen.andvari.core.app.SaveQueueStore = io.silencelen.andvari.core.app.SaveQueueStore.None
+
+    /**
+     * As the engine: the very entries of [caughtQueue] and [passkeyQueue] that a question about [userId] at [origin] counts
+     * (with [everyAccount], every account's there). Of the vaults kept under Recently removed ([heldCopiesAtForget],
+     * [heldCopiesAtSignOut]) and of the changes that wait, this stand-in has only the numbers, which each question compares by
+     * itself.
+     */
+    internal fun countedOf(origin: String?, userId: String?, everyAccount: Boolean = false): io.silencelen.andvari.core.app.CountedEntries =
+        io.silencelen.andvari.core.app.CountedEntries(
+            io.silencelen.andvari.core.app.CaughtLoginsCount.entriesWaiting(caughtQueue, origin, userId, everyAccount),
+            io.silencelen.andvari.core.app.QueuedPasskeysCount.entriesWaiting(passkeyQueue, origin, userId, everyAccount),
+            emptySet(),
+            emptyMap(),
+        )
+
+    /**
+     * What the notes of the accounts that "Forget this server" deletes still have to tell (here or at a new address),
+     * whether the account's vault is open here or not, given as the keys of their lines (UNTOLD_DELETION, UNTOLD_NOT_SAVED,
+     * UNTOLD_UNFINISHED, UNTOLD_NEW_PASSWORD, UNTOLD_MESSAGES, UNTOLD_UNKNOWN; any other key is left out): the check
+     * carries them as the engine's does ([io.silencelen.andvari.core.app.ForgetServerCheck.notedLines]) and asks while
+     * they stand. A change after a check was handed out makes a new check, so a yes given to the older one is refused.
+     * Empty until set.
+     */
+    var untoldAtForgetServer: Set<io.silencelen.andvari.core.app.CopyKey> = emptySet()
+
+    /**
+     * As [untoldAtForgetServer], for the forgetting after a deletion that got no answer
+     * ([io.silencelen.andvari.core.app.ForgetUnknownDeletion.notedLines]).
+     */
+    var untoldAtForgetAfterDeletion: Set<io.silencelen.andvari.core.app.CopyKey> = emptySet()
+
+    /**
+     * As [untoldAtForgetServer], for the question of Delete account, whose yes takes those notes
+     * ([io.silencelen.andvari.core.app.DeletionScreen.notedLines]).
+     */
+    var untoldAtDeletion: Set<io.silencelen.andvari.core.app.CopyKey> = emptySet()
+
+    /**
+     * As [untoldAtForgetServer], for the confirmation of forgetting the earlier account
+     * ([io.silencelen.andvari.core.app.EarlierAccountKnown.notedLines]).
+     */
+    var untoldOfEarlierAccount: Set<io.silencelen.andvari.core.app.CopyKey> = emptySet()
+
+    /**
+     * As [untoldAtForgetServer], for every question of a sign-out of the account, with its vault open or locked, the
+     * switch's included: what the account's notes still have to tell and the sign-out deletes
+     * ([io.silencelen.andvari.core.app.SignOutCheck.notedLines]). Empty until set.
+     */
+    var untoldAtSignOut: Set<io.silencelen.andvari.core.app.CopyKey> = emptySet()
+
+    /** The kinds [keys] name, as the checks carry them: a key that names no kind is left out. */
+    internal fun untoldOf(keys: Set<io.silencelen.andvari.core.app.CopyKey>): Set<io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind> =
+        io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind.entries.filter { it.key in keys }.toSet()
+
+    /**
+     * The held copies (vaults kept under Recently removed) the check of "Forget this server" counts from now on at the kept
+     * account's server, as the engine counts them there for every account held at it
+     * ([io.silencelen.andvari.core.app.ForgetServerCheck.heldCopies]); null: this device cannot tell, as where a copy held
+     * there is not open. 0 until set. The same one count feeds the other questions that delete them: forgetting the account
+     * after a deletion whose outcome is not known ([io.silencelen.andvari.core.app.ForgetUnknownDeletion.heldCopies]),
+     * forgetting the earlier account ([io.silencelen.andvari.core.app.EarlierAccountKnown.heldCopies]) and removing the
+     * account held as its server's operator ([io.silencelen.andvari.core.app.HeldOperatorAccount.heldCopies]).
+     */
+    fun heldCopiesAtForget(count: Int?) {
+        heldAtForget = count
+        // The held operator account's card on show takes the count now. The engine counts again when it builds the first
+        // screen, when it marks a stop itself, and after a removal refused as STALE.
+        app.entryFlow.heldCountChanged()
+    }
+
+    /** [heldCopiesAtForget]'s count. */
+    internal var heldAtForget: Int? = 0
         private set
 
     /**
@@ -969,7 +1117,10 @@ class FakeScript internal constructor(private val app: FakeAppApi) {
         if (app.takesSetupLinks) return
         // As the engine: what was not sent is counted while the vault is open (not while locked), and a server whose rules
         // allow no copy on devices left this phone none.
-        heldAsOperator = HeldOperator(s.account.email, s.server.name, s.server.origin, unsentChanges = app.unsentAtHold(), keptNoCopy = !s.server.offlineCacheAllowed)
+        heldAsOperator = HeldOperator(
+            s.account.email, s.server.name, s.server.origin, unsentChanges = app.unsentAtHold(), keptNoCopy = !s.server.offlineCacheAllowed,
+            userId = s.account.userId,
+        )
         app.endSession(io.silencelen.andvari.core.app.FirstRunNotice.OPERATOR_NEEDS_COMPUTER, keepsStoppedCopy = true)
     }
 

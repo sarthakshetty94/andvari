@@ -11,7 +11,7 @@
 //
 // Two other saves leave the same record. A version that the server marked, whoever made it, when a save here takes its mark
 // off or replaces it: the version under it is owed a copy as well. And a new login whose Save was pressed while
-// andvari was locked: it replaced nothing, but whether it landed says whether that Save is settled (heldsaves.ts).
+// andvari was locked: it replaced nothing, but found landed, it is that Save's answer (heldsaves.ts).
 //
 // The record holds ids, a revision, those sums, whether the server marked it, and at most the random mark of such a
 // Save: no name, no password, nothing else of the item. No browser API here: background.ts wires it.
@@ -35,7 +35,7 @@ export interface SentSave {
    *  keeps the envelope that reached it first, so any one of them may be the item. */
   readonly sums: readonly string[];
   /** The random mark of the Save pressed while locked that this save came from, while that Save is still counted: found
-   *  landed, the save settles it. */
+   *  landed, the save is its answer. */
   readonly counted?: string;
   /** A save that the server marked, made on another device as a rule: the version under it is owed a copy. No question asked
    *  here goes on from it, and the lines about that copy speak of no save made here. */

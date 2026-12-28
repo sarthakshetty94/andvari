@@ -151,6 +151,10 @@ class FakeClosedContentTest {
 
     /** The stand-in's source with one answer held until [release]: a request out when the content closes. */
     private class Held(val f: FakeContentSource) : ContentSource by f {
+        // What a kept copy's notices read and clear goes to the fake source, never to a default.
+        override fun takeHeldFilesUntold(vaultId: String) = f.takeHeldFilesUntold(vaultId)
+        override fun heldFilesUntold() = f.heldFilesUntold()
+        override fun heldFilesTold(vaultId: String, told: io.silencelen.andvari.core.client.items.HeldRescue) = f.heldFilesTold(vaultId, told)
         private var gate: CompletableDeferred<Unit>? = null
         fun holdNext() {
             gate = CompletableDeferred()

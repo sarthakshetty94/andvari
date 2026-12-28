@@ -1,10 +1,10 @@
 package io.silencelen.andvari.app.trust
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -274,14 +274,22 @@ internal fun WaitingNoticeView(model: TrustModel, s: AppSnapshot, n: WaitingNoti
     val undo = waitingUndoOf(n)
     var asking by remember(n.noticeId) { mutableStateOf(false) }
     ButtonRow {
-        undo?.let { u -> Quieter(waitingUndoLabel(u), enabled = !s.busy) { if (u.asks) asking = true else undoWaiting(model, u) } }
-        Quieter(UiText.ph(Placeholder.DISMISS), enabled = !s.busy) { dismissWaitingNotice(model, n) }
+        undo?.let { u -> ToldOnce(n) { Quieter(waitingUndoLabel(u), enabled = !s.busy) { if (u.asks) asking = true else undoWaiting(model, u) } } }
+        ToldOnce(n) { Quieter(UiText.ph(Placeholder.DISMISS), enabled = !s.busy) { dismissWaitingNotice(model, n) } }
     }
     if (asking && undo != null) {
+        // A tap brings the question up, and a second tap can land on its button at once. So the button waits until it has stood
+        // for a second, and waits again whenever the notice says something else.
+        val sure = rememberSteadyPress(n)
         AlertDialog(
             onDismissRequest = { asking = false },
             text = { Column { for (line in waitingUndoQuestion(undo)) Say(line) } },
-            confirmButton = { TextButton(onClick = { asking = false; undoWaiting(model, undo) }) { Say(waitingUndoLabel(undo)) } },
+            // A new button whenever the notice says something else, so a finger that went down on the old one presses nothing.
+            confirmButton = {
+                key(n) {
+                    TextButton(onClick = { sure.press { asking = false; undoWaiting(model, undo) } }, modifier = sure.place) { Say(waitingUndoLabel(undo)) }
+                }
+            },
             dismissButton = { TextButton(onClick = { asking = false }) { Say(CopyKey.CANCEL) } },
         )
     }

@@ -2260,7 +2260,9 @@ class Commands(private val c: Ctx) {
     /**
      * `account delete` (the account-deletion design §3, §11; design §3.11): the plan and the blockers first; then the
      * typed confirmation of the account's address, at the terminal, or without one as `--confirm-email <address>` (the
-     * request's own `confirmEmail` field); then the code when the account has two-step sign-in, and the password. A lost
+     * request's own `confirmEmail` field); then the code when the account has two-step sign-in, and the password. The yes
+     * stands for the vaults that the plan named. The plan is read again right before the deletion is signed: where the
+     * vaults it takes or leaves aren't those any more, nothing more of it is signed or sent, and the tool says why. A lost
      * answer is "cannot tell yet", never "deleted". Deleted, nothing of the account is left in this device's home.
      */
     private suspend fun deleteAccount() {
@@ -2269,7 +2271,7 @@ class Commands(private val c: Ctx) {
             s.sync()
             val email = s.held.emailNorm
             val del = s.deletion { }
-            val p = del.preview() ?: throw CliError("the server did not answer, so there is no plan to show: nothing was deleted")
+            val p = del.preview() ?: throw CliError("the server did not answer, or answered with an error, so there is no plan to show: nothing was deleted")
             val name = host.trust.pinFor(origin)?.name ?: origin
             fun vaults(ids: List<String>) = if (ids.isEmpty()) "none" else ids.joinToString { id -> s.vaultName(id)?.let { "“$it” ($id)" } ?: id }
             say("Deleting $email on “$name” ($origin) removes, for good:")
@@ -2297,7 +2299,7 @@ class Commands(private val c: Ctx) {
                 var rounds = 0
                 while (true) {
                     // The engine wipes the password it is handed: each round has its own copy.
-                    outcome = del.delete(typed, password.copyOf(), totp)
+                    outcome = del.delete(typed, password.copyOf(), totp, named = p)
                     if (outcome !is DeletionOutcome.LogStale || ++rounds >= 3) break
                 }
             } finally {
@@ -2330,6 +2332,9 @@ class Commands(private val c: Ctx) {
         return when (o) {
             is DeletionOutcome.Blocked ->
                 CliError.lines(listOf("the account cannot be deleted yet:") + o.blockers.map { "  - " + blockerText(s, it) } + "Nothing was deleted")
+            is DeletionOutcome.VaultsChanged ->
+                if (!o.now.canProceed) deletionRefused(s, DeletionOutcome.Blocked(o.now.blockers))
+                else CliError("your vaults changed after the list above was made: nothing was deleted. Run the command again to see what it removes and leaves now")
             is DeletionOutcome.LogStale ->
                 CliError("your shared vaults kept changing while the deletion was being signed: nothing was deleted. Try again")
             DeletionOutcome.FutureHead -> CliError("One of your shared vaults reports a time far in the future. Try again later. Nothing was signed or sent")
@@ -2338,7 +2343,7 @@ class Commands(private val c: Ctx) {
             DeletionOutcome.BadTotp -> CliError("that two-step code is wrong or was already used: nothing was deleted")
             DeletionOutcome.WrongPassword -> CliError("wrong master password: nothing was sent, nothing was deleted")
             DeletionOutcome.EmailMismatch -> CliError("the address typed is not this account's: nothing was sent")
-            DeletionOutcome.Unreachable -> CliError("the server did not answer before anything was sent: nothing was deleted")
+            DeletionOutcome.Unreachable -> CliError("the server did not answer, or answered with an error: nothing was deleted this time. Try again")
             DeletionOutcome.ReauthRefused -> CliError("this device may not send the password to $origin now: nothing was sent")
             DeletionOutcome.Unknown -> CliError(
                 "cannot tell yet whether ${s.held.emailNorm} was deleted: the server's answer did not arrive, and it may have deleted the account. " +

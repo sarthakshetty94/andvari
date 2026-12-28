@@ -48,7 +48,8 @@ interface TokenSource {
  * "The stop is enforced where the client dials").
  *
  * Every answer is read up to its route's cap in [ResponseCaps], by length and without one, before a Trust Gate as
- * after it; over the cap it is `Refused(0, `[BODY_OVER_LIMIT]`)` and the bytes read are zeroed.
+ * after it; over the cap it is `Refused(0, `[BODY_OVER_LIMIT]`)` and the bytes read are zeroed. A download's refusal
+ * over its cap goes by its status instead ([refusalOverCap]).
  */
 class KtorWireClient internal constructor(
     override val origin: String,
@@ -98,7 +99,10 @@ class KtorWireClient internal constructor(
     /**
      * The download with a cap ([WireClient.fetchBytes]): streamed, so a success body over [maxBytes] is never buffered
      * past [maxBytes] + 1 bytes, and a `Content-Length` over it is refused before any body byte is read. Null: the
-     * route's cap ([ResponseCaps]). Same path checks, bearer and single refresh as every other call.
+     * route's cap ([ResponseCaps]). Same path checks, bearer and single refresh as every other call. A refusal whose body
+     * is over its own cap ([ResponseCaps.ofRefusal]) is never [BODY_OVER_LIMIT], which a caller reads as the size of the
+     * body it asked for ([refusalOverCap]). Nor is a file's download whose success names another type than raw bytes
+     * ([namesOtherThanBytes]): something in front of the server answered it, so it is no answer, whatever its size.
      */
     override suspend fun fetchBytes(
         route: WireRoute,
@@ -110,7 +114,12 @@ class KtorWireClient internal constructor(
         val cap = (maxBytes ?: ResponseCaps.of(route)).coerceIn(0L, MAX_CAP)
         return exchange(route, pathParams, query, null, authenticated, cap) { got ->
             when {
+                got.status !in 200..299 && got.body == null -> refusalOverCap(got)
                 got.status !in 200..299 -> interpret(got) { error("a refusal has no success body") }
+                route == WireRoute.ATTACHMENT_GET && namesOtherThanBytes(got.contentType) -> {
+                    got.wipe()
+                    WireResult.NoAnswer(NoAnswerKind.UNDECODABLE)
+                }
                 got.body == null -> bodyOverLimit(got.cap)
                 else -> WireResult.Ok(got.body, got.status)
             }
@@ -118,10 +127,27 @@ class KtorWireClient internal constructor(
     }
 
     /**
-     * One answer as read: its [status], its body read to [cap] ([body] null when the body was over it: nothing of it
-     * is kept), and the `Retry-After` header.
+     * Whether [contentType], a success's `Content-Type`, names another type than raw bytes (a blank one does) once its
+     * parameters are set aside. The server sends a file as `application/octet-stream`, so another type is a page from
+     * something in front of it. A missing header names nothing: then the size check stands.
      */
-    private class Got(val status: Int, val body: ByteArray?, val cap: Long, val retryAfter: String?) {
+    private fun namesOtherThanBytes(contentType: String?): Boolean =
+        contentType != null && !contentType.substringBefore(';').trim().equals("application/octet-stream", ignoreCase = true)
+
+    /**
+     * A refusal whose body was too big to read ([ResponseCaps.ofRefusal]): never the server's own envelope, so a page from
+     * something in front of it. A 429 is still a wait, as [interpret] reads one; any other is no answer, as a page under
+     * the cap is, never the size of a body.
+     */
+    private fun <T> refusalOverCap(got: Got): WireResult<T> =
+        if (got.status == 429) WireResult.Refused(429, WireError(WireErrors.RATE_LIMITED, ""), RetryAfter.seconds(got.retryAfter))
+        else WireResult.NoAnswer(if (got.status >= 500) NoAnswerKind.SERVER_ERROR else NoAnswerKind.UNDECODABLE)
+
+    /**
+     * One answer as read: its [status], its body read to [cap] ([body] null when the body was over it: nothing of it
+     * is kept), and the `Retry-After` and `Content-Type` headers.
+     */
+    private class Got(val status: Int, val body: ByteArray?, val cap: Long, val retryAfter: String?, val contentType: String? = null) {
         fun wipe() { body?.fill(0) }
     }
 
@@ -229,7 +255,7 @@ class KtorWireClient internal constructor(
         }.execute { resp ->
             val status = resp.status.value
             val bodyCap = if (status in 200..299) cap else ResponseCaps.ofRefusal(route)
-            Got(status, readCapped(resp, bodyCap), bodyCap, resp.headers["Retry-After"])
+            Got(status, readCapped(resp, bodyCap), bodyCap, resp.headers["Retry-After"], resp.headers["Content-Type"])
         }
     } catch (e: CancellationException) {
         throw e

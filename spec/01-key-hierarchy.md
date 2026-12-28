@@ -2875,8 +2875,9 @@ eTLD+1 authority autofill matching uses. It carries **no password material** and
 is rebuilt from the decrypted items on every session persist. Its function is the
 locked capture path: a submitted credential whose (site, username) pair is in the
 set is a re-login to something already held — recorded as a *quiet* pending (no
-banner) and resolved by the unlock-time dedupe (unchanged → dropped silently;
-changed → the Update offer). An unknown pair keeps the "unlock to save" banner.
+banner) and resolved by the unlock-time dedupe (unchanged → dropped silently, once the
+vault has been read after the capture; changed → the Update offer). An unknown pair
+keeps the "unlock to save" banner.
 Honest disclosure bound, accepted by design: a reader of the locked compartment
 can test *guessed* (site, username) pairs for membership — strictly less than the
 plaintext locked-minted pendings the same compartment already holds. Sealed like
@@ -2898,26 +2899,62 @@ locked pending are additionally throttled to one per `REOFFER_MIN_GAP_MS`
 **A Save pressed while locked is landed or told.** Pressing Save on such a banner is
 kept for the unlock, and the bounds above do not change for it. So that the person hears
 of a login that is lost before the unlock, the press is counted first, in the extension's
-own IndexedDB, in one record per account and server: **a number, and a random mark of the
-line that tells it**. No site, no username, no password and no time is in it. The count
-goes down when that Save is settled: it landed, the vault already held the login, the
-person said Not now, or the person locked or signed out after the popup had shown how many
-logins that deletes. What is counted and no longer held was lost, whatever lost it (the
-bound, a closed tab, a newer login in the same tab, another account's unlock, a stopped
-worker, a closed browser). The popup of that account's open vault says the number until
-the person dismisses the line; no page, no locked popup and no other account is told it.
-A login that cannot wait for the unlock (it belongs to no known account, or the count
-could not be written) is dropped at the press, and the page says that it was not saved. The
+own IndexedDB, in one record per account and server: **a random mark for that Save, and with it
+the key of any other address whose vault holds its login**. No site, no username, no password
+and no time is in it. The mark goes when that Save is settled: it landed, the vault already
+held the login, the person said Not now, or the person locked or signed out after the popup had
+counted the login among those that this deletes. When the site sends a login again and Save is
+pressed on it again while locked, once the earlier Save may have gone out, that press has a mark
+of its own, and the earlier mark goes: another device may have deleted the login since that Save
+landed, so what becomes of it doesn't answer the new press. That the vault holds the login
+answers a press only where the vault was read after it. So an unlock that found the login in a
+vault it had read before the press, or before the site sent the login, reads the vault once more,
+and asks the page where that read doesn't come. With the vault open, a press on a login that the
+vault held when it was last read makes such a read first, and says that it failed where the read
+doesn't come. (Where a Save landed after the vault was read, its answer does count for a press
+made before that read.) A Save whose mark stands and whose login is no longer held was lost,
+whatever lost it (the bound, a closed tab, a newer login in the same tab,
+another account's unlock, a stopped worker, a closed browser). The popup of that account's open
+vault says how many were lost until the person dismisses the line; no page, no locked popup and
+no other account is told it. A login that cannot wait for the unlock (it belongs to no known
+account, or its mark could not be written) is dropped at the press, and the page says that it
+was not saved. The
 record goes with the account's others when the account or the server is forgotten here;
 "Remove data for this server" leaves it, as it leaves the logins it counts in their tabs.
 A held login also belongs to the server in force when it was caught: while andvari is locked
-at another server it is neither offered nor counted, and a followed move takes it along. The
-same account can open at another address too (its server's new one, typed by hand, or a copy
-of that server): the login is then saved or offered there too, and a lock there counts it among
-the logins it says it deletes; but only the vault at its own server settles its count.
+at another server it is neither offered nor counted.
 Where no account is known and the page has no Save press of its own (its engine cannot confirm
 that nothing covers it), the login is not held at all: only the toolbar would speak of it, and
 no unlock could save it. (On Safari it is held for the app, which saves it.)
+
+**Its mark when the server's address changes.** A followed move takes the login along, and its
+mark too. The marks go in the step that changes the address, by the queue that every write of a
+mark goes through, so a Save pressed meanwhile is counted at one address or the other. A mark
+that could not go stays at the old address, and is still told at the new one.
+
+The same account can open at another address too: its server's new one, typed by hand, or a copy
+of that server. The login is then saved or offered there as well. It is only offered where the
+vault at its own address took an earlier Save of it, and the answer came after the site had sent
+the login again. Its mark stays at the address
+where Save was pressed, because that address's own vault may still lack the login. The mark
+names the other address once the login was saved there, or once it is to be saved or offered
+there and that vault already holds it. From then on the login isn't told there. A login that
+only waits in a tab at the other address names nothing. Nor does one that the site sent again at
+its own address while its save to the other one was on its way.
+
+So the other address can tell a login as lost although its vault holds it by then: another device
+saved it there meanwhile, the site sent it again there and that one was saved, or the site sent
+it again at its own address before its save was answered. Where the answer to a save was lost,
+and before the next pull another device changed the item or deleted the login that the save had
+made, the Save is settled only at the login's own address. That vault took the version, and the
+item's history or the deletion holds it for as long as the server keeps them. At another address
+the login may be gone from its tab too, so it is told there, even after a harmless change. If the
+answer comes after all, the mark names that address, even where a pull there has shown meanwhile
+that another device deleted the login: it isn't told there.
+
+Not now settles the Save from any address, and so does a lock or a sign-out whose number counted
+the login. What was lost is told at whichever address the account opens next, all of it in one
+line, since a person who typed the server's new address may never open the old one again.
 
 **A save is followed until its conflict is settled.** The answer that names the version a save
 replaced (spec 03 section 5) can be lost, come after a lock, or never reach a worker the browser
@@ -2937,8 +2974,8 @@ that line, or the item was deleted since. A lock and a sign-out keep it, so that
 deletes is made again at that account's next sign-in here; "Forget the earlier account on this
 device", "Forget this server" and "Remove data for this server" remove it. Two other saves leave the
 same record: a version the server marked, whoever made it, when a save from here takes its mark off or
-replaces it, and a new login whose Save was pressed while locked, which replaced nothing but settles
-that Save once it is found. Where the account no longer has the shared vault that a save went to,
+replaces it, and a new login whose Save was pressed while locked, which replaced nothing but, once
+found, is that Save's answer. Where the account no longer has the shared vault that a save went to,
 nobody here can tell whether it landed, and the Save pressed while locked that it came from is told as
 lost, unless a tab still holds its login. A store that does not answer never stops a save: a write is waited for a second at most, and what
 it was to keep is then held in the worker's memory only.

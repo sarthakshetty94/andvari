@@ -169,7 +169,7 @@ interface VaultContent {
     /** The name this device knows [vaultId] by, or null when it is not a vault this account can read here. */
     fun vaultName(vaultId: String): String?
 
-    /** The person has read one notice ([ContentState.vaultNotices]): it goes until something new happens. */
+    /** The person closed one notice ([ContentState.vaultNotices]): it goes until something new happens. */
     fun dismissVaultNotice(id: String)
 
     // ---- attachments (spec 02 §6) ----
@@ -485,6 +485,10 @@ interface VaultContent {
     /** Backup: whether the files attached to its items go in (every one when streamed, [backupInto]; up to the 64 MiB total in memory, [backupFile], the rest named). */
     fun setExportAttachments(include: Boolean)
 
+    /**
+     * The person closes the export. What its page said of a backup, or a backup stopped by closing it, is not told again. One
+     * that was handed over and has no answer yet is told: nobody knows how it ended.
+     */
     fun closeExport()
 
     /**
@@ -529,6 +533,19 @@ interface VaultContent {
 
     /** Nothing was saved: the folder could not be written to, or ([written]) the file did not read back and was removed. */
     fun exportNotSaved(written: Boolean)
+
+    /**
+     * As [exportSaved], for the backup handed over as [backup]: the file of [backupInto], or [ExportFile.backup]. Call it on
+     * the content that made the backup, also once its page has gone or a lock has closed that content. It counts for that
+     * backup and no other: the next opening tells nothing of it.
+     */
+    fun backupSaved(backup: io.silencelen.andvari.core.client.MadeBackup, fileName: String, folder: String)
+
+    /**
+     * As [exportNotSaved], for the backup handed over as [backup], and called as [backupSaved] is. Where its page has gone,
+     * the vault then says that the backup wasn't saved, and no longer that nobody can tell.
+     */
+    fun backupNotSaved(backup: io.silencelen.andvari.core.client.MadeBackup, written: Boolean)
 
     // ---- AutoFill: the working set, and the extensions' saves (design 2026-11-09) ----
 
@@ -750,7 +767,8 @@ interface VaultContent {
      * engine counts none). Only this marks what a notice of [ContentNoticeKind.LOCK] told as told: until it, a lock, an
      * end or any other close of this content gives those lines back, and the next opening tells them again with the
      * same counts. A report names its notice, so it never marks a later one; a second report, a token never given, or
-     * a closed content marks nothing and throws nothing. A notice of another kind has nothing to mark.
+     * a closed content marks nothing and throws nothing. A notice of another kind has nothing to mark. The line that says
+     * why a backup wasn't saved is reported the same way, by its own token ([io.silencelen.andvari.core.app.ExportView.errorToken]).
      */
     fun noticeShown(token: Long)
 }
@@ -767,7 +785,11 @@ class ContentState internal constructor(
     val query: String,
     /** The vaults this account can read on this device, personal first, then by name. */
     val vaults: List<ContentVault>,
-    /** What the item engine raised for the person to read (a vault left or withheld, writes refused, a server misbehaving). */
+    /**
+     * What stands for the person to read until they close it ([VaultContent.dismissVaultNotice]). First what the account's note
+     * tells: a backup that wasn't saved, or whose end nobody learned, and how many changes and deletions only the app's memory
+     * held when it ended. Then what the item engine raised (a vault left or withheld, writes refused, a server misbehaving).
+     */
     val vaultNotices: List<VaultNoticeView>,
     /** How the last sync went. */
     val sync: VaultSyncState,

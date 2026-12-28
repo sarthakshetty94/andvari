@@ -4,6 +4,7 @@ import io.silencelen.andvari.core.crypto.CryptoProvider
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.channels.SeekableByteChannel
 import java.nio.file.FileSystems
 import java.nio.file.Files
@@ -67,9 +68,11 @@ class FileBackupSource(val file: File, private val followLinks: Boolean = true) 
 /**
  * A writer's own file ([BackupScratch]): made by [create] under a random name, only if no file of that name was there
  * (no link followed), owner-only where the file system has POSIX permissions, and written through the one channel
- * opened then. It holds ciphertext only. [delete] closes and removes it, never throws, and may be called again.
+ * opened then. It holds ciphertext only. [delete] closes and removes it, never throws, and may be called again. A file that is
+ * [kept] once it is checked, under another name, is on the disk before [source] closes it; where the disk doesn't take it,
+ * [source] throws [BackupNotOnDiskException].
  */
-class FileBackupScratch private constructor(val file: File, private var channel: SeekableByteChannel?) : BackupScratch {
+class FileBackupScratch private constructor(val file: File, private var channel: SeekableByteChannel?, private val kept: Boolean) : BackupScratch {
     override fun write(bytes: ByteArray) {
         val ch = channel ?: throw IOException("the file is closed for writing")
         val buf = ByteBuffer.wrap(bytes)
@@ -79,9 +82,15 @@ class FileBackupScratch private constructor(val file: File, private var channel:
     override fun source(): BackupSource {
         channel?.let {
             channel = null
-            it.close()
+            it.use { ch -> if (kept) onTheDisk(ch as FileChannel) }
         }
         return FileBackupSource(file, followLinks = false)
+    }
+
+    private fun onTheDisk(ch: FileChannel) = try {
+        ch.force(true)
+    } catch (e: IOException) {
+        throw BackupNotOnDiskException(e)
     }
 
     override fun delete() {
@@ -98,9 +107,10 @@ class FileBackupScratch private constructor(val file: File, private var channel:
 
         /**
          * A new file in [dir] named [prefix], 32 random hex digits and [SUFFIX]: created only if it did not exist, never
-         * through a link, owner-only (rw-------) where the file system has POSIX permissions.
+         * through a link, owner-only (rw-------) where the file system has POSIX permissions. [kept] says that it stays,
+         * under another name, once it is checked.
          */
-        fun create(dir: File, prefix: String): FileBackupScratch {
+        fun create(dir: File, prefix: String, kept: Boolean = false): FileBackupScratch {
             val name = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
             val path: Path = dir.toPath().resolve(prefix + name + SUFFIX)
             val options: Set<OpenOption> = setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
@@ -108,7 +118,7 @@ class FileBackupScratch private constructor(val file: File, private var channel:
                 if ("posix" in FileSystems.getDefault().supportedFileAttributeViews()) arrayOf(PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
                 else emptyArray()
             val ch = Files.newByteChannel(path, options, *attrs)
-            return FileBackupScratch(path.toFile(), ch)
+            return FileBackupScratch(path.toFile(), ch, kept)
         }
 
         /**

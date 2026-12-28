@@ -108,6 +108,18 @@ interface VaultCacheFiles {
      * is off opens the file itself here.
      */
     fun openToCarry(fileName: String, userId: String): VaultCache = open(fileName, userId)
+
+    /**
+     * Whether a copy may lie at rest under the cache file name [fileName], told by the platform's check that a path is there
+     * and never by creating, opening or locking a file: true where the database, its write-ahead file ("-wal") or its
+     * rollback journal ("-journal") is there; false only where that check says none of the three is; null where the check
+     * fails or is refused, and where the platform gives none (the default). Anything but false counts as "may be there": a
+     * count of what such a copy keeps is then "cannot tell", never a smaller number. A platform whose check cannot fail
+     * says false also for a path it cannot reach: the iPhone's file manager answers false there and never throws, so on
+     * the iPhone a copy whose files cannot be reached counts as not at rest, and with that check given the answer is never
+     * null.
+     */
+    fun copyMayBeAtRest(fileName: String): Boolean? = null
 }
 
 /**
@@ -183,6 +195,17 @@ class SqliteVaultCacheFiles(
         val p = path(fileName)
         if (exists?.invoke(p) == false) return false
         return io.silencelen.andvari.core.client.sqliteHoldsUnsent(p)
+    }
+
+    /**
+     * By the platform's existence check alone, where it was given: true where the database, its "-wal" or its "-journal"
+     * is there, false where none of the three is, null where the check throws. Nothing is opened or made. Without the
+     * check: null (cannot tell). What [path] throws is not caught here.
+     */
+    override fun copyMayBeAtRest(fileName: String): Boolean? {
+        val there = exists ?: return null
+        val p = path(fileName)
+        return runCatching { listOf("", "-wal", "-journal").any { there(p + it) } }.getOrNull()
     }
 
     override fun delete(fileName: String): Boolean {
@@ -827,6 +850,11 @@ internal class EngineVault private constructor(
             // ([ItemEngine.serverEnded], [ContentHost.serverEnded]).
             val serverEndedHere = { app.keeper.session?.let { it.origin == origin && it.userId == userId && it.endedByServer } == true }
             items.serverEnded = serverEndedHere
+            // A pull that meets a jump marks the stop on this copy itself. Where this vault was closed meanwhile (the account is
+            // held as its server's operator now, for one), the closed copy took no mark, and the app marks the copy at rest
+            // ([EngineAppApi.pullMetJump]); a held account's card then follows the mark. A copy in memory has no file to mark:
+            // there only the card follows ([EngineAppApi.heldStopMarked]).
+            items.stopMarked = { lastJump -> if (atRest) app.pullMetJump(origin, userId, lastJump) else app.heldStopMarked(origin, userId) }
             // Signed out by the server (design §4.4): the copy is served read-only, nothing is sent or written.
             val byServer =app.keeper.session?.let { it.origin == origin && it.userId == userId && it.endedByServer } == true
             // "Update required": read-only too, the same standing, until it clears.
@@ -851,6 +879,7 @@ internal class EngineVault private constructor(
                 override fun accountId(): String = account.accountId(crypto)
                 override fun backupKdfParams(): KdfParams? = app.policies.get(origin)?.kdfParams
                 override fun offlineCacheAllowed(): Boolean = app.policies.get(origin)?.offlineCacheAllowed == true
+                override fun deletionUnderWay(): Boolean = app.accountSettingsPart.deletionUnderWay
                 override fun removingForPolicy(): Boolean = self?.wipeOwed == true
                 override fun policyRemovalWait(): io.silencelen.andvari.core.app.content.PolicyRemovalWait =
                     self?.wipeWait ?: io.silencelen.andvari.core.app.content.PolicyRemovalWait.RUNNING

@@ -59,19 +59,28 @@ sealed class EntryScreen private constructor(internal val flow: EntryFlow?) {
          * shown, [signup] says nothing, and [EntryApi.createAccountOnAndvari] does nothing.
          */
         val offersPublicInstance: Boolean,
-        /** Something this screen says once, after a journey that ended by itself; null otherwise. [EntryApi.dismissNotice] takes it away. */
+        /**
+         * A notice this screen says: how a journey ended by itself, or that a sign-out was not confirmed. Null otherwise.
+         * [EntryApi.dismissNotice] takes it away, but [FirstRunNotice.SIGN_OUT_NOT_CONFIRMED] goes only with its own dismiss
+         * ([EntryApi.dismissSignOutNotConfirmed]).
+         */
         val notice: FirstRunNotice?,
         /**
-         * The account this device just deleted ([AccountSettingsApi.deleteAccount] answered DONE): said once on this
-         * screen, beside [notice] (a field of its own, so an exhaustive `when` over [FirstRunNotice] is unchanged), until
-         * [EntryApi.dismissNotice] takes it away with [notice]. Null otherwise. Additive.
+         * An account deleted on this device, in this run or an earlier one ([AccountSettingsApi.deleteAccount] answered DONE,
+         * or a start finished the deletion): its notice, said on this screen beside [notice] (a field of its own, so an
+         * exhaustive `when` over [FirstRunNotice] is unchanged) until its own dismiss takes it away
+         * ([EntryApi.dismissAccountDeletedNotice]). [EntryApi.dismissNotice] leaves it: it can be the only word on logins and
+         * passkeys that came in late. A notice that says something came in late or may be left is kept at rest until the
+         * person closes it. If the person leaves this screen and comes back to it, the notice may be missing there, but a
+         * later start says it again. A notice with nothing of that kind is in this run's memory only. Null otherwise.
+         * Additive.
          */
         val accountDeleted: AccountDeletedNotice? = null,
         /**
          * The account whose deletion was sent from this device with no answer, and whose session the server has since
          * ended ([LockedScreen.deletionOutcomeUnknown], then [AppApi.signInAgain]): we cannot tell yet whether it was
-         * deleted. Said on this screen in the same way as [accountDeleted], until [EntryApi.dismissNotice] takes it away
-         * with [notice]. Null otherwise. Additive: the apps can drop their own flag for it.
+         * deleted. Said on this screen beside [notice], in a field of its own, until [EntryApi.dismissNotice] takes it
+         * away. Null otherwise. Additive: the apps can drop their own flag for it.
          */
         val deletionOutcomeUnknown: DeletionOutcomeUnknownNotice? = null,
         /**
@@ -84,21 +93,24 @@ sealed class EntryScreen private constructor(internal val flow: EntryFlow?) {
         val heldAsOperator: HeldOperatorAccount? = null,
         /**
          * A recovery (with the kit or the operator's help) the person left after its new password was sent, whose answer
-         * arrived later: what it came to, said on this screen until [EntryApi.dismissNotice] takes it away with [notice].
+         * arrived later: what it came to, said on this screen until [EntryApi.dismissNotice] takes it away.
          * Null otherwise. Additive.
          */
         val lateRecovery: LateRecoveryNotice? = null,
         /**
          * After [AppApi.signInAgain] from a lock screen with [LockedScreen.sessionNotConfirmed]: this device could not
-         * confirm its session with its server in time. Said once as [CopyKey.SESSION_NOT_CONFIRMED], in place of
-         * [notice] (which is null then, never [FirstRunNotice.SIGNED_OUT_BY_SERVER]), until [EntryApi.dismissNotice] takes
-         * it away. Additive.
+         * confirm its session with its server in time. Said as [CopyKey.SESSION_NOT_CONFIRMED], beside [notice], until
+         * [EntryApi.dismissNotice] takes it away. [notice] is never [FirstRunNotice.SIGNED_OUT_BY_SERVER] then. It can be
+         * [FirstRunNotice.SIGN_OUT_NOT_CONFIRMED], of an earlier sign-out. Additive.
          */
         val sessionNotConfirmed: Boolean = false,
         /**
          * The person chose Forget this server while an editor held work not saved yet: [CopyKey.FORGOT_SERVER_EDITOR_NOT_KEPT],
-         * said on this screen until [EntryApi.dismissNotice] takes it away with [notice]. Its own field, beside any other
-         * notice (then its second paragraph), never in place of one. Names nothing; memory only. Null otherwise. Additive.
+         * said on this screen until its own dismiss takes it away ([EntryApi.dismissEditorNotKept]). [EntryApi.dismissNotice]
+         * leaves it, because nothing else says that the work is gone. Its own field, beside any other notice and never in
+         * place of one. Names nothing. It is kept at rest until its own dismiss, so each later first screen says it again,
+         * after a stop or a kill too. If it can't be kept at rest, it is said until the person leaves this screen. Null
+         * otherwise. Additive.
          */
         val editorNotKeptAtForget: String? = null,
     ) : EntryScreen(null) {
@@ -732,7 +744,7 @@ internal abstract class EntryFlow {
     abstract val origin: String
 }
 
-/** What [EntryScreen.FirstRun] says once, after a journey that ended by itself. */
+/** What [EntryScreen.FirstRun.notice] can say: how a journey ended by itself, or that a sign-out was not confirmed. */
 enum class FirstRunNotice {
     /**
      * The person said the account an operator's help delivered is not theirs ([EntryApi.rejectRecoveredAccount]):
@@ -764,17 +776,35 @@ enum class FirstRunNotice {
 
     /**
      * The person's own sign-out of a kept session ended on this device, but its server did not confirm it
-     * ([io.silencelen.andvari.core.client.session.SignOutOutcome.unconfirmed]: `NOT_SENT`, `NO_ANSWER` or `REFUSED`), so
-     * the device's sign-in may still be live there, until it lapses or another device signs this one out. Never after an
-     * end the server or the app decided ([SIGNED_OUT_BY_SERVER], [OPERATOR_NEEDS_COMPUTER]), nor when no session was kept.
+     * ([io.silencelen.andvari.core.client.session.SignOutOutcome.unconfirmed]: `NOT_SENT`, `NO_ANSWER` or `REFUSED`), or
+     * this device never learned the outcome. So that sign-in may still be live there until something ends it there, such as
+     * another device that signs this one out. It need not be the sign-out that came last, nor the only one: this is one
+     * notice for every account whose sign-out here was not confirmed. So its words name no account, no server and no time,
+     * and give no number. It is kept at rest, and said again on each later first screen that is given no other notice, a
+     * start's too, or with the lock screen while an account is kept here ([LockedScreen.signOutNotConfirmed]). While the
+     * first screen says another notice, this one waits until that screen comes up again, or for the next start.
+     *
+     * Its own dismiss ([EntryApi.dismissSignOutNotConfirmed], [AppApi.dismissSignOutNotConfirmedAtLock]) takes it away for
+     * every sign-out that it stood for when it was drawn; one that became unconfirmed after that is said later. (Sign-outs
+     * whose server was forgotten here can't be told apart, so one dismiss takes them all.) It also goes once this device
+     * knows that the server has ended each of those sign-ins: with a later sign-out, a recovery or a deletion of the account
+     * that is made here and that the server confirms, or, as its vault opens here, with a sign-in again to it on the same
+     * device entry. If the account has a new device entry here by then (after a device link, for example), only the recovery
+     * or the deletion still does that. After Forget this server, nothing does: only the dismiss takes the notice away.
+     *
+     * A sign-out that a stop cut part-way is finished at the next start, and the notice is owed for it too if its server
+     * doesn't confirm it then. No end that the server or the app decided brings this notice about ([SIGNED_OUT_BY_SERVER],
+     * [OPERATOR_NEEDS_COMPUTER]), nor does a sign-out with no session kept.
      */
     SIGN_OUT_NOT_CONFIRMED,
 }
 
 /**
- * The first screen's notice after the person deleted their account on this device ([EntryScreen.FirstRun.accountDeleted]):
- * the server answered that the account is deleted, and everything this device held for it is gone. Show [line] once,
- * as a notice (not an error), with a dismiss ([EntryApi.dismissNotice]).
+ * The notice after the person deleted their account on this device, on the first screen ([EntryScreen.FirstRun.accountDeleted])
+ * or with another account's lock screen ([LockedScreen.accountDeleted]): the server answered that the account is deleted, and
+ * what this device held for it went, as far as it could tell. [lateLine] and [latePasskeysLine] are about what came in from
+ * autofill after the yes, [passkeysLine] about passkeys that may still be here. Show [lines] together, as one notice (not
+ * an error).
  */
 class AccountDeletedNotice internal constructor(
     /** The deleted account's address. */
@@ -786,11 +816,64 @@ class AccountDeletedNotice internal constructor(
      * only the deleted account's records went, and the server stays known with that account. Additive.
      */
     val serverForgotten: Boolean = true,
+    /**
+     * The logins autofill caught for the account after the person's yes was counted, which went with it: 0 where none
+     * came; null where this device cannot tell. Read by the iPhone inside core.
+     */
+    internal val lateCaughtLogins: Int? = 0,
+    /**
+     * At its end the deletion could not read the store of the passkeys the AutoFill extension made, or still found one of
+     * the account's there. Where its yes could not count them, it removes none. Read by the iPhone inside core.
+     */
+    internal val passkeysMayBeLeft: Boolean = false,
+    /**
+     * The passkeys the AutoFill extension made for the account that came in after the person's yes was counted, and went
+     * with the account: 0 where none came, and where the yes could not count them, because then none goes
+     * ([passkeysMayBeLeft]). Never "cannot tell": each one is written into the deletion's mark before anything removes it.
+     * Read by the iPhone inside core. Additive.
+     */
+    internal val latePasskeys: Int = 0,
 ) {
+    /**
+     * A line of its own, the last of [lines], never without [line]: passkeys from autofill may still be on this device
+     * ([CopyKey.ACCOUNT_DELETED_PASSKEYS_MAYBE_LEFT]) where [passkeysMayBeLeft]; null otherwise. One notice: a dismiss
+     * takes every line. Additive.
+     */
+    val passkeysLine: CopyLine? get() = if (passkeysMayBeLeft) CopyLine.of(CopyKey.ACCOUNT_DELETED_PASSKEYS_MAYBE_LEFT) else null
+
     /** What went: the server with the account ([CopyKey.ACCOUNT_DELETED_SERVER_FORGOTTEN]), or the account only ([CopyKey.ACCOUNT_DELETED_SERVER_KEPT]). */
     val line: CopyLine get() = CopyLine.of(
         if (serverForgotten) CopyKey.ACCOUNT_DELETED_SERVER_FORGOTTEN else CopyKey.ACCOUNT_DELETED_SERVER_KEPT, email, instance.name, instance.origin,
     )
+
+    /**
+     * A line of its own, said after [line] and never without it: one login caught after the yes went with the account, how
+     * many ({0}), or that this device could not check; null where there is nothing to say. One notice: a dismiss takes
+     * every line. Additive.
+     */
+    val lateLine: CopyLine? get() = when (val n = lateCaughtLogins) {
+        null -> CopyLine.of(CopyKey.ACCOUNT_DELETED_LATE_CAUGHT_UNKNOWN)
+        0 -> null
+        1 -> CopyLine.of(CopyKey.ACCOUNT_DELETED_LATE_CAUGHT_ONE)
+        else -> CopyLine.of(CopyKey.ACCOUNT_DELETED_LATE_CAUGHT_MANY, n.toString())
+    }
+
+    /**
+     * A line of its own, said after [line], and after [lateLine] where that stands; never without [line]. The passkeys the
+     * AutoFill extension made for the account that came in after the yes was counted and went with the account: one, or how
+     * many ({0}); null where none did. One notice: a dismiss takes every line. Additive.
+     */
+    val latePasskeysLine: CopyLine? get() = when {
+        latePasskeys <= 0 -> null
+        latePasskeys == 1 -> CopyLine.of(CopyKey.ACCOUNT_DELETED_LATE_PASSKEYS_ONE)
+        else -> CopyLine.of(CopyKey.ACCOUNT_DELETED_LATE_PASSKEYS_MANY, latePasskeys.toString())
+    }
+
+    /**
+     * Every line of the notice, in the order they are said: [line], then [lateLine], [latePasskeysLine] and [passkeysLine]
+     * where they stand. One notice: a dismiss takes every line. Additive.
+     */
+    val lines: List<CopyLine> get() = listOfNotNull(line, lateLine, latePasskeysLine, passkeysLine)
 }
 
 /**
@@ -817,23 +900,139 @@ class ForgetUnknownDeletion internal constructor(
      * This device's copy of the account stopped at a jump of the server's change counter ([AccountSnapshot.restoredStop]):
      * the forgetting this object confirms is that stop's own end, and deletes the copy with the saves the server may no
      * longer have, so the confirmation asks about a backup file first ([restoredLine]) and offers the way to it, as the
-     * sign-out's does. The logins caught beside the copy wait on for the account's next sign-in. Additive.
+     * sign-out's does. The logins caught beside the copy wait on for the account's next sign-in here, each only while it is
+     * less than 30 days old, and the question names them ([caughtKeptLine]). Additive.
      */
     val restoredStop: Boolean = false,
+    /**
+     * The vaults kept on this device under "Recently removed" (with any changes waiting in them) that the forgetting deletes
+     * with this device's copy, counted as the account's own deletion counts them, at its server and at every former address
+     * of it where this device holds the account. Null: this device cannot tell (a copy at rest that is not open, where the
+     * platform keeps cache files; a part that cannot be read now). 0 where none goes. Additive.
+     */
+    val heldCopies: Int? = 0,
+    /**
+     * How many logins the phone caught the forgetting takes, as the engine counted them for this check: this account's at
+     * its server and at [formerOrigins]; 0 over a copy stopped at a jump of the server's change counter, whose forgetting
+     * keeps them ([restoredStop]). The count its question says; null where it cannot tell. A count that changes makes a
+     * new check, so a yes given to this one is STALE and nothing is deleted.
+     */
+    internal val caughtLogins: Int? = 0,
+    /**
+     * The addresses other than [origin] the account was held at before a followed move, whose caught logins the forgetting
+     * takes too: [caughtLoginsWaiting] counts them there as well. Filled by the engine.
+     */
+    internal val formerOrigins: List<String> = emptyList(),
+    /**
+     * How many passkeys the iPhone's AutoFill extension made for this account wait on this device, the only copy of their
+     * private half, as the engine counted them for this check by their outsides only: the account's own at its server and
+     * at [formerOrigins], over a copy stopped at a jump too. The forgetting keeps them, and its question says so
+     * ([passkeysLine]). Null where this device cannot tell. A count that changes makes a new check, so a yes given to this
+     * one is STALE and nothing is deleted.
+     */
+    internal val queuedPasskeys: Int? = 0,
+    /**
+     * How many logins the phone caught for this account wait beside a copy stopped at a jump of the server's change counter
+     * ([restoredStop]), as the engine counted them for this check: the forgetting keeps them ([caughtKeptLine]); 0
+     * otherwise. Null where it cannot tell. A count that changes makes a new check, so a yes given to this one is STALE.
+     */
+    internal val caughtKept: Int? = 0,
+    /**
+     * What the account's notes still have to tell, by kind only, whether its vault is open here or not: the lines of
+     * [notedLines]. A change makes a new check, so a yes given to this one is STALE.
+     */
+    internal val untold: Set<io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind> = emptySet(),
+    /**
+     * The very entries behind [caughtLogins], [caughtKept], [queuedPasskeys] and [heldCopies], from the same reading. Another
+     * entry in the place of one of them makes a new check, also at the same number, so a yes given to this one is STALE.
+     */
+    internal val counted: CountedEntries = CountedEntries.NOT_READ,
 ) {
     /** Where [restoredStop]: [CopyKey.RESTORED_KEEP_SAVES_FORGET_ACCOUNT], the question about a backup file, shown before [unsentLine]; null otherwise. Additive. */
     val restoredLine: CopyLine? get() = if (restoredStop) CopyLine.of(CopyKey.RESTORED_KEEP_SAVES_FORGET_ACCOUNT) else null
 
     val offerLine: CopyLine get() = CopyLine.of(CopyKey.DELETION_UNKNOWN_FORGET_OFFER)
-    val confirmLine: CopyLine get() = CopyLine.of(CopyKey.DELETION_UNKNOWN_FORGET_CONFIRM, email, instance.name, instance.origin)
 
-    /** Below [confirmLine]: how many changes not sent go ({0}), that none does, or that this device cannot tell. Additive. */
+    /**
+     * The confirmation. Where vaults kept under "Recently removed" go ([heldCopies] not 0, or not known), it never says that
+     * the account is still on the server as it was: those vaults are not ([CopyKey.DELETION_UNKNOWN_FORGET_CONFIRM_KEPT]).
+     */
+    val confirmLine: CopyLine get() = CopyLine.of(
+        if (heldCopies != 0) CopyKey.DELETION_UNKNOWN_FORGET_CONFIRM_KEPT else CopyKey.DELETION_UNKNOWN_FORGET_CONFIRM, email, instance.name, instance.origin,
+    )
+
+    /**
+     * Below [confirmLine]: how many changes not sent go ({0}), that none does, or that this device cannot tell. Where none
+     * does and vaults kept under "Recently removed" go ([heldCopies] not 0, or not known), it says so apart from those
+     * vaults ([CopyKey.DELETION_UNKNOWN_FORGET_ALL_SENT_KEPT]), never that every change synced. Additive.
+     */
     val unsentLine: CopyLine get() = when (val n = unsentChanges) {
         null -> CopyLine.of(CopyKey.DELETION_UNKNOWN_FORGET_UNSENT_CANNOT_TELL)
-        0 -> CopyLine.of(CopyKey.DELETION_UNKNOWN_FORGET_ALL_SENT)
+        0 -> CopyLine.of(if (heldCopies != 0) CopyKey.DELETION_UNKNOWN_FORGET_ALL_SENT_KEPT else CopyKey.DELETION_UNKNOWN_FORGET_ALL_SENT)
         1 -> CopyLine.of(CopyKey.DELETION_UNKNOWN_FORGET_ONE_UNSENT)
         else -> CopyLine.of(CopyKey.DELETION_UNKNOWN_FORGET_UNSENT, n.toString())
     }
+
+    /**
+     * Drawn last, after [unsentLine]: the vaults kept under "Recently removed" that go ([heldCopies]): one, how many ({0}),
+     * or that this device cannot tell; null where none goes. Additive.
+     */
+    val heldLine: CopyLine? get() = when (val n = heldCopies) {
+        null -> CopyLine.of(CopyKey.DELETION_UNKNOWN_FORGET_HELD_UNKNOWN)
+        0 -> null
+        1 -> CopyLine.of(CopyKey.DELETION_UNKNOWN_FORGET_HELD_ONE)
+        else -> CopyLine.of(CopyKey.DELETION_UNKNOWN_FORGET_HELD, n.toString())
+    }
+
+    /**
+     * How many logins autofill caught for this account at its server (and at [formerOrigins]) wait in [store] and go with
+     * the forgetting, counted by what each entry's outside names; entries that name nobody are not counted. 0 where
+     * [restoredStop], without reading [store]: those logins stay for the account's next sign-in here, each only while it is
+     * less than 30 days old, and [caughtKeptLine] names them. Null where [store]
+     * cannot be read now: this device cannot tell. The app reads it when it draws the question, and again at the yes:
+     * where the count changed, it forgets nothing and shows the question again with the new count. Additive.
+     */
+    fun caughtLoginsWaiting(store: SaveQueueStore): Int? =
+        if (restoredStop) 0 else CaughtLoginsCount.waiting(store, origin, userId, formerOrigins = formerOrigins)
+
+    /**
+     * [unsentLine] for a question that shows [caught], the count of [caughtLoginsWaiting]. Null where no change waits but
+     * one of these holds: the copy stopped at a jump ([restoredStop]: it may hold saves the server no longer has), caught
+     * logins go ([caught] not 0, or null), passkeys the AutoFill extension made wait ([queuedPasskeys] not 0, or null), or
+     * the account's notes still have something to tell ([notedLines]).
+     * Neither "Every change on this device has synced." nor its twin for kept vaults is said then, and the other lines stand
+     * on their own. [unsentLine] otherwise. Additive.
+     */
+    fun unsentLineWith(caught: Int?): CopyLine? =
+        if (unsentChanges == 0 && (restoredStop || caught != 0 || queuedPasskeys != 0 || untold.isNotEmpty())) null else unsentLine
+
+    /** Drawn after [heldLine]: the caught logins that go ([caught], the count of [caughtLoginsWaiting]); null at 0. Additive. */
+    fun caughtLine(caught: Int?): CopyLine? = CaughtLoginsCount.line(caught)
+
+    /**
+     * The line of the passkeys that wait ([queuedPasskeys]): one, how many ({0}), or that this device cannot tell, each
+     * saying that they stay on this device and that andvari can add them only if the account signs in here again; null
+     * at 0. Drawn right after [caughtLine]. Additive.
+     */
+    val passkeysLine: CopyLine?
+        get() = QueuedPasskeysCount.line(queuedPasskeys, CopyKey.DELETION_UNKNOWN_FORGET_PASSKEYS_KEPT_ONE, CopyKey.DELETION_UNKNOWN_FORGET_PASSKEYS_KEPT_MANY, CopyKey.DELETION_UNKNOWN_FORGET_PASSKEYS_UNKNOWN)
+
+    /**
+     * Where [restoredStop]: the logins the phone caught for this account that the forgetting keeps beside the stopped copy
+     * ([caughtKept]): one, how many ({0}), or that this device cannot tell, each saying that they stay on this device, until
+     * when andvari can save them, and what holds if the account was deleted; null at 0 and where the copy is not stopped.
+     * Drawn where [caughtLine] stands over a copy that is not stopped, never beside it. Additive.
+     */
+    val caughtKeptLine: CopyLine?
+        get() = if (!restoredStop) null else CaughtLoginsCount.keptLine(caughtKept, CopyKey.DELETION_UNKNOWN_FORGET_CAUGHT_LOGINS_KEPT_ONE, CopyKey.DELETION_UNKNOWN_FORGET_CAUGHT_LOGINS_KEPT_MANY, CopyKey.DELETION_UNKNOWN_FORGET_CAUGHT_LOGINS_KEPT_UNKNOWN)
+
+    /**
+     * What the account's notes still have to tell ([untold]), whether its vault is open here or not: one line per kind, each
+     * once, then [CopyKey.UNTOLD_GOES]; no name and no number. Empty where nothing stands. Drawn after every other line of
+     * the question; where it is not empty, no line of the question says that every change has synced ([unsentLineWith]).
+     * Additive.
+     */
+    val notedLines: List<CopyLine> get() = io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind.lines(untold)
 }
 
 /**
@@ -862,8 +1061,9 @@ class HeldOperatorAccount internal constructor(
     /** Its server, as this device's pin names it (the address twice when no card can be read). */
     val instance: InstanceLabel,
     /**
-     * The changes made here and not sent, counted when the account was stopped while its vault was open; null when this
-     * device could not count them (it was stopped while locked, and counting would need the vault opened).
+     * The changes made here and not sent: those that only the open vault could count, as counted when the account was stopped,
+     * and every unfinished "Move everything", counted when this card was made. Null where this device could not count them
+     * (it was stopped while locked, and counting would need the vault opened, or a part cannot be read).
      */
     val unsentChanges: Int?,
     /**
@@ -873,26 +1073,192 @@ class HeldOperatorAccount internal constructor(
      * stopped copy, a policy record that cannot be read): [line] and [removeLine] then say that the copy stays. Additive.
      */
     val keptNoCopy: Boolean = false,
+    /**
+     * The vaults kept on this phone under "Recently removed" (with any changes waiting in them) that the removal deletes
+     * with the account's data here: in its copy, and in the store kept apart from it where the server's rules allow no copy
+     * on devices (those vaults are kept apart even then, so [keptNoCopy] does not mean that none is kept). Null: this phone
+     * cannot tell (a copy at rest is not opened to count them, where the platform keeps cache files; a part that cannot be
+     * read now). 0 where none goes. Additive.
+     */
+    val heldCopies: Int? = 0,
+    /** The account's server as this device keeps it: where its caught logins are counted ([caughtLoginsWaiting]). Null where the card was made without it. */
+    internal val origin: String? = null,
+    /** The account's id: whose caught logins are counted ([caughtLoginsWaiting]). Null where the card was made without it. */
+    internal val userId: String? = null,
+    /**
+     * How many logins the phone caught the removal takes, as the engine counted them for this card: the account's own at
+     * its server and at [formerOrigins], over a stopped copy too. The count its question says; null where it cannot tell.
+     * A count that changes makes a new card, so a yes given to this one is STALE and nothing is deleted.
+     */
+    internal val caughtLogins: Int? = 0,
+    /**
+     * The addresses other than [origin] the account was held at before a followed move, whose caught logins the removal
+     * takes too: [caughtLoginsWaiting] counts them there as well. Filled by the engine.
+     */
+    internal val formerOrigins: List<String> = emptyList(),
+    /**
+     * How many passkeys the iPhone's AutoFill extension made for this account wait on this phone, the only copy of their
+     * private half, as the engine counted them for this card by their outsides only: the account's own at its server and at
+     * [formerOrigins], over a stopped copy too. The removal keeps them, and its question says so ([passkeysLine]). Null
+     * where this phone cannot tell. A count that changes makes a new card, so a yes given to this one is STALE and nothing
+     * is deleted.
+     */
+    internal val queuedPasskeys: Int? = 0,
+    /**
+     * This phone's copy of the account is stopped at a jump of the server's change counter, or this phone cannot tell
+     * whether it is, as the engine read it for this card ([stoppedLine]). A change makes a new card, so a yes given to this
+     * one is STALE and nothing is deleted. Additive.
+     */
+    internal val stopped: Boolean = false,
+    /**
+     * Some of [unsentChanges], as counted when the phone stopped using the account, may have lain only in andvari's memory
+     * then, while the server's rules allowed a copy ([keptNoCopy] false): the engine marks it wherever the vault, its copy or
+     * the account's records may have been held in memory, also where none of the counted changes was. Those do not outlast
+     * that run of the app, so neither the card nor its question says that they wait: [notStoredLine] says so, and
+     * [removeLine] says that this phone can't tell. As read for this card: a change makes a new card, so a yes given to
+     * this one is STALE and nothing is deleted. Additive.
+     */
+    internal val notStored: Boolean = false,
+    /**
+     * What the account's notes still have to tell, by kind only, as the engine read them for this card where they lie, never
+     * by opening a vault (no vault of this account opens on this phone): its note at its server and at [formerOrigins], with
+     * the record of loss lines not yet seen or the note's mark of them. Said by [notedLines]. The removal is a sign-out's
+     * road: its yes deletes that record and that mark, and nobody on this phone may open the account again to see the rest.
+     * A change makes a new card, so a yes given to this one is STALE and nothing is deleted. Additive.
+     */
+    internal val untold: Set<io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind> = emptySet(),
+    /**
+     * The very entries behind [caughtLogins], [queuedPasskeys] and [heldCopies], from the same reading. Another entry in the
+     * place of one of them makes a new card, also at the same number, so a yes given to this one is STALE.
+     */
+    internal val counted: CountedEntries = CountedEntries.NOT_READ,
 ) {
     /**
      * The first screen's card. Where [keptNoCopy]: that this phone kept none, then what it counted was lost ([unsentChanges]:
-     * many, one, or that it could not count; nothing more where it counted none).
+     * many, one, or that it could not count; nothing more where it counted none). Where vaults kept under "Recently
+     * removed" go ([heldCopies] not 0, or not known), the same lines say that this phone kept none except those vaults (the
+     * *_KEPT keys): the server's rule keeps them apart even then.
      */
     val line: CopyLine
-        get() = when {
-            !keptNoCopy -> CopyLine.of(CopyKey.OPERATOR_HELD_ON_PHONE, email, instance.name, instance.origin)
-            unsentChanges == null -> CopyLine.of(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN, email, instance.name, instance.origin)
-            unsentChanges == 0 -> CopyLine.of(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY, email, instance.name, instance.origin)
-            unsentChanges == 1 -> CopyLine.of(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_ONE, email, instance.name, instance.origin)
-            else -> CopyLine.of(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_MANY, email, instance.name, instance.origin, unsentChanges.toString())
+        get() {
+            val kept = heldCopies != 0
+            return when {
+                !keptNoCopy -> CopyLine.of(CopyKey.OPERATOR_HELD_ON_PHONE, email, instance.name, instance.origin)
+                unsentChanges == null -> CopyLine.of(
+                    if (kept) CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN_KEPT else CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN,
+                    email, instance.name, instance.origin,
+                )
+                unsentChanges == 0 -> CopyLine.of(
+                    if (kept) CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_KEPT else CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY,
+                    email, instance.name, instance.origin,
+                )
+                unsentChanges == 1 -> CopyLine.of(
+                    if (kept) CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_ONE_KEPT else CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_ONE,
+                    email, instance.name, instance.origin,
+                )
+                else -> CopyLine.of(
+                    if (kept) CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_MANY_KEPT else CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_MANY,
+                    email, instance.name, instance.origin, unsentChanges.toString(),
+                )
+            }
         }
 
-    /** The confirmation before [EntryApi.removeHeldOperatorAccount]; where [keptNoCopy], the same line whatever was counted. */
+    /**
+     * Drawn right after [line], and in the question before the removal right after [removeLineWith], where [notStored] and
+     * not [keptNoCopy]: some of the changes counted when this phone stopped using the account may not have synced, and may
+     * have been held only in andvari's memory then
+     * ([CopyKey.OPERATOR_HELD_NOT_STORED_UNKNOWN]). Null otherwise. Additive.
+     */
+    val notStoredLine: CopyLine?
+        get() = if (notStored && !keptNoCopy) CopyLine.of(CopyKey.OPERATOR_HELD_NOT_STORED_UNKNOWN) else null
+
+    /**
+     * The confirmation before [EntryApi.removeHeldOperatorAccount]; where [keptNoCopy], the same line whatever was counted.
+     * Where vaults kept under "Recently removed" go ([heldCopies] not 0, or not known), a line that names only the account as
+     * what stays on the server and never says that this phone kept no copy; [heldLine] follows it. There, nothing unsent
+     * is said as synced apart from those vaults, and one change as one. Over a copy that is stopped, or may be, and while
+     * the account's notes still have something to tell ([untold]), it never says that every change has synced, nor that 0
+     * changes have not. Where [notStored], it says that this phone can't tell whether changes on it haven't synced yet,
+     * never a number ([notStoredLine] stands on the card).
+     */
     val removeLine: CopyLine
-        get() = when {
-            keptNoCopy -> CopyLine.of(CopyKey.OPERATOR_HELD_REMOVE_NO_COPY, email)
-            unsentChanges == null -> CopyLine.of(CopyKey.OPERATOR_HELD_REMOVE_UNKNOWN, email)
-            else -> CopyLine.of(CopyKey.OPERATOR_HELD_REMOVE_LOSES, email, unsentChanges.toString())
+        get() {
+            val kept = heldCopies != 0
+            return when {
+                keptNoCopy -> CopyLine.of(if (kept) CopyKey.OPERATOR_HELD_REMOVE_NO_COPY_KEPT else CopyKey.OPERATOR_HELD_REMOVE_NO_COPY, email)
+                unsentChanges == null || notStored -> CopyLine.of(if (kept) CopyKey.OPERATOR_HELD_REMOVE_UNKNOWN_KEPT else CopyKey.OPERATOR_HELD_REMOVE_UNKNOWN, email)
+                (stopped || untold.isNotEmpty()) && unsentChanges == 0 -> CopyLine.of(CopyKey.OPERATOR_HELD_REMOVE_DELETES_COPY, email)
+                kept && unsentChanges == 0 -> CopyLine.of(CopyKey.OPERATOR_HELD_REMOVE_ALL_SENT_KEPT, email)
+                kept && unsentChanges == 1 -> CopyLine.of(CopyKey.OPERATOR_HELD_REMOVE_LOSES_ONE_KEPT, email)
+                else -> CopyLine.of(if (kept) CopyKey.OPERATOR_HELD_REMOVE_LOSES_KEPT else CopyKey.OPERATOR_HELD_REMOVE_LOSES, email, unsentChanges.toString())
+            }
+        }
+
+    /**
+     * Drawn after [removeLine] and before [heldLine]: this phone's copy is stopped at a jump of the server's change counter,
+     * or this phone cannot tell whether it is, so it may hold saves the server no longer has
+     * ([CopyKey.OPERATOR_HELD_REMOVE_STOPPED_COPY]). Null otherwise, and where [keptNoCopy]. Additive.
+     */
+    val stoppedLine: CopyLine?
+        get() = if (stopped && !keptNoCopy) CopyLine.of(CopyKey.OPERATOR_HELD_REMOVE_STOPPED_COPY) else null
+
+    /**
+     * Drawn after [removeLine]: the vaults kept under "Recently removed" that go ([heldCopies]): one, how many ({1}), or
+     * that this phone cannot tell; null where none goes. Additive.
+     */
+    val heldLine: CopyLine?
+        get() = when (val n = heldCopies) {
+            null -> CopyLine.of(CopyKey.OPERATOR_HELD_REMOVE_HELD_UNKNOWN, email)
+            0 -> null
+            1 -> CopyLine.of(CopyKey.OPERATOR_HELD_REMOVE_HELD_ONE, email)
+            else -> CopyLine.of(CopyKey.OPERATOR_HELD_REMOVE_HELD, email, n.toString())
+        }
+
+    /**
+     * How many logins autofill caught for this account at its server wait in [store] and go with the removal (it takes the
+     * account's own, as a sign-out does), counted by what each entry's outside names; entries that name nobody are not
+     * counted. 0 where [store] holds no entry; null where it cannot be read now, or where it holds entries and the card was
+     * made without the account ([userId] null): this phone cannot tell. The app reads it when it draws the question, and
+     * again at the yes: where the count changed, it removes nothing and shows the question again with the new count.
+     * Additive.
+     */
+    fun caughtLoginsWaiting(store: SaveQueueStore): Int? = CaughtLoginsCount.waiting(store, origin, userId, formerOrigins = formerOrigins)
+
+    /**
+     * [removeLine] for a question that shows [caught], the count of [caughtLoginsWaiting]: where it would say that every
+     * change synced ([CopyKey.OPERATOR_HELD_REMOVE_ALL_SENT_KEPT]) and caught logins go ([caught] not 0, or null), or
+     * passkeys the AutoFill extension made wait ([queuedPasskeys] not 0, or null), the line that says only what is deleted
+     * and what stays ([CopyKey.OPERATOR_HELD_REMOVE_DELETES_COPY]); [removeLine] otherwise. Additive.
+     */
+    fun removeLineWith(caught: Int?): CopyLine {
+        val said = removeLine
+        return if ((caught != 0 || queuedPasskeys != 0) && said.key == CopyKey.OPERATOR_HELD_REMOVE_ALL_SENT_KEPT) CopyLine.of(CopyKey.OPERATOR_HELD_REMOVE_DELETES_COPY, email) else said
+    }
+
+    /** Drawn after [heldLine]: the caught logins that go ([caught], the count of [caughtLoginsWaiting]); null at 0. Additive. */
+    fun caughtLine(caught: Int?): CopyLine? = CaughtLoginsCount.line(caught)
+
+    /**
+     * The line of the passkeys that wait ([queuedPasskeys]): one, how many ({0}), or that this phone cannot tell, each
+     * saying that they stay on this phone and that andvari can add them only if this account stops being the admin account
+     * and signs in on this phone again; null at 0. Drawn right after [caughtLine], before [notedLines]. Additive.
+     */
+    val passkeysLine: CopyLine?
+        get() = QueuedPasskeysCount.line(queuedPasskeys, CopyKey.OPERATOR_HELD_PASSKEYS_KEPT_ONE, CopyKey.OPERATOR_HELD_PASSKEYS_KEPT_MANY, CopyKey.OPERATOR_HELD_PASSKEYS_UNKNOWN)
+
+    /**
+     * Drawn last, right after [passkeysLine]: what the account's notes still have to tell ([untold]), one line per kind in a
+     * fixed order, each once, then [CopyKey.UNTOLD_OPERATOR_HELD] in place of [CopyKey.UNTOLD_GOES], because no vault of
+     * this account opens on this phone; no name and no number. A backup's line alone needs no closing line here. Empty where
+     * nothing stands. Where it is not empty, the question never says that every change has synced ([removeLine]). Additive.
+     */
+    val notedLines: List<CopyLine>
+        get() = io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind.lines(untold).mapNotNull {
+            when {
+                it.key != CopyKey.UNTOLD_GOES -> it
+                io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind.OF_A_BACKUP.containsAll(untold) -> null
+                else -> CopyLine.of(CopyKey.UNTOLD_OPERATOR_HELD)
+            }
         }
 }
 
@@ -1283,8 +1649,39 @@ interface EntryApi {
      */
     suspend fun createAccountOnAndvari(screen: EntryScreen.FirstRun): ServerResult
 
-    /** Take [EntryScreen.FirstRun.notice] away: the person has seen it. */
+    /**
+     * Take [EntryScreen.FirstRun.notice] away, unless it is [FirstRunNotice.SIGN_OUT_NOT_CONFIRMED], and with it
+     * [EntryScreen.FirstRun.deletionOutcomeUnknown], [EntryScreen.FirstRun.lateRecovery] and
+     * [EntryScreen.FirstRun.sessionNotConfirmed]: the person has seen them. It leaves the notice of a sign-out that was
+     * not confirmed, [EntryScreen.FirstRun.accountDeleted] and [EntryScreen.FirstRun.editorNotKeptAtForget]. Each of those
+     * can be the only word on what it says, so only its own dismiss takes it away ([dismissSignOutNotConfirmed],
+     * [dismissAccountDeletedNotice], [dismissEditorNotKept]). With nothing else on show, nothing happens. No dismiss brings
+     * up another notice: one that is still owed waits until this screen comes up again, or for the next start.
+     */
     fun dismissNotice(screen: EntryScreen.FirstRun)
+
+    /**
+     * Take [EntryScreen.FirstRun.notice] away where it is [FirstRunNotice.SIGN_OUT_NOT_CONFIRMED], and nothing else: the
+     * person has seen it, so the marks at rest that it stood for when it was drawn go too, those of every account, and no
+     * later screen says it again for them. It acts only on the first screen on show, while that says this notice. Anywhere
+     * else nothing happens.
+     */
+    fun dismissSignOutNotConfirmed(screen: EntryScreen.FirstRun)
+
+    /**
+     * Take [EntryScreen.FirstRun.accountDeleted] away, and nothing else: the person has seen the notice, so the record that
+     * keeps it at rest lets it go too, and no later start says it again. If that record still owes another deletion's
+     * notice, the next start says that one. It acts only on the first screen on show, while that says the notice. Anywhere
+     * else nothing happens.
+     */
+    fun dismissAccountDeletedNotice(screen: EntryScreen.FirstRun)
+
+    /**
+     * Take [EntryScreen.FirstRun.editorNotKeptAtForget] away, and nothing else: the person has seen that line, so its record
+     * at rest goes too, and no later first screen says it again. It acts only on the first screen on show, while that says
+     * the line. Anywhere else nothing happens.
+     */
+    fun dismissEditorNotKept(screen: EntryScreen.FirstRun)
 
     /**
      * The person removes [account] ([EntryScreen.FirstRun.heldAsOperator]) from this device, after the app's own

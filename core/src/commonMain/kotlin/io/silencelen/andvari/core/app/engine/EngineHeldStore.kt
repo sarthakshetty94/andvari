@@ -93,6 +93,10 @@ internal object EngineHeldStore {
     fun takenAway(copy: VaultCache): List<String> =
         copy.vaults().filter { it.type != PERSONAL && copy.clientState(ItemStore.TAKEN_AWAY_PREFIX + it.vaultId) == "1" }.map { it.vaultId }
 
+    /** The other shared vaults of [copy], which no sync marked as taken away: never the personal vault. */
+    fun inPlace(copy: VaultCache): List<String> =
+        copy.vaults().filter { it.type != PERSONAL && copy.clientState(ItemStore.TAKEN_AWAY_PREFIX + it.vaultId) != "1" }.map { it.vaultId }
+
     /**
      * A held copy of the withheld vault [vaultId] made from what [copy] keeps of it: its sealed items, its grant, the
      * changes of it that wait (queued or refused and kept: never sent now) and 30 days from [now]. A held copy made of it
@@ -279,7 +283,7 @@ internal object EngineHeldStore {
      * the mark of a held copy that a copy at rest took back ([takeBack]), so it opens again after
      * every rule that forbids the copy and allows it again, not only the first.
      */
-    private val HELD_STATES = listOf(ItemStore.HELD_DELETED_PREFIX, ItemStore.HELD_COPIED_PREFIX, REOPENS_PREFIX)
+    private val HELD_STATES = listOf(ItemStore.HELD_DELETED_PREFIX, ItemStore.HELD_COPIED_PREFIX, ItemStore.HELD_RESCUE_PREFIX, REOPENS_PREFIX)
 }
 
 /**

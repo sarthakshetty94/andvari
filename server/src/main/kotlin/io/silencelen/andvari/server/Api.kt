@@ -157,7 +157,8 @@ class DeviceDraw internal constructor(
 ) {
     /**
      * The call is given back to the device's budget it was counted in, for a refusal that decided nothing about the caller
-     * (an account deletion refused because a vault's log moved on). Good for one use, as [RateLimiter.refund] is.
+     * (an account deletion refused because a vault's log moved on, or because the vaults it names are not the ones it would
+     * take). Good for one use, as [RateLimiter.refund] is.
      *
      * **The account's ceiling keeps the call, whatever the refusal**. A refusal that decided nothing
      * can still be one the caller produces at will (a deletion that leaves a leaf out is refused for a moved log), and the
@@ -194,8 +195,10 @@ val NO_BUCKET: Bucket? = null
  *  2. **V** (§1): a caller that declares no version, or one below [builtInFloor] or the policy's
  *     `minVersion[platform]`, gets `426 upgrade_required`.
  *  3. **Who may call** (§0.1): `401 missing_token` / `401 invalid_credentials`; a restricted session
- *     gets `403 totp_enrollment_required` except on TOTP setup, confirm and logout; an operator route
- *     answers `403 not_operator` to any other account and `403 operator_web_refused` to a web session.
+ *     gets `403 totp_enrollment_required` except on TOTP setup, confirm and logout, and on row 94 for
+ *     that setup's proof; an operator route answers `403 not_operator` to any other account and
+ *     `403 operator_web_refused` to a web session. It is asked again at a write that waits for the
+ *     body ([recheckSession]); rows 21 and 31 make a check of their own there.
  *  4. **The rate bucket** (§0.2): the route's own, or the default (reads 60/min, writes 60/h, † routes
  *     5/min, all per device and per route, each with its ceiling per account).
  *
@@ -319,6 +322,31 @@ class Req(val call: ApplicationCall, val s: Services, val route: WireRoute) {
     }
 
     /**
+     * Checks the caller again, inside the transaction [c] of a write that waits for the request's body (spec 03 section
+     * 0.1). The caller was checked when the request began, but the body may arrive long after that. These are the same
+     * checks ([admitSession]), all but the access token's expiry, with the same answers:
+     * - `401 invalid_credentials` if the session has ended. For example: this device was removed or signed out; a recovery,
+     *   a password change or a new two-step factor ended the session; the account was disabled or deleted.
+     * - `403 totp_enrollment_required` if the session is a restricted one now, on a route that such a session can't use.
+     * - `403 not_operator` on an operator route, if the account is no longer the operator.
+     *
+     * Nothing that the body carries is stored then.
+     *
+     * What runs before the write keeps its own answer. A body that fails its own checks gets that refusal. A route that takes
+     * a proof checks the proof first, so if the account was disabled meanwhile, or its password changed or reset, the answer
+     * is the proof's, `403 reauth_failed`. Two-step setup and disable use up the body's code step before the write.
+     */
+    fun recheckSession(c: java.sql.Connection) {
+        admitSession(route, s.sessions.stillValid(c, p.sessionId))
+    }
+
+    /** The transaction of a write that waits for the request's body: first [recheckSession], then [block]. */
+    fun <T> sessionTx(block: (java.sql.Connection) -> T): T = s.db.tx { c ->
+        recheckSession(c)
+        block(c)
+    }
+
+    /**
      * The † proof (spec 03 §0.1, §8). The proof has a back-off of its own (spec 03 §8): per device ([Services.deviceCounterKey] of the session's
      * device), with the sign-in back-off's curve, and counted only by proofs made on that device's sessions, so the
      * wrong proofs of one device never refuse another device's right one. Every proof
@@ -423,6 +451,23 @@ class Req(val call: ApplicationCall, val s: Services, val route: WireRoute) {
 private val RESTRICTED_ALLOWED = setOf(WireRoute.TOTP_SETUP, WireRoute.TOTP_CONFIRM, WireRoute.LOGOUT, WireRoute.ACCOUNT_CHALLENGE)
 
 /**
+ * Rule 3 of [Req] for a caller on the route [r], asked when a request begins and again at a write that waits for its
+ * body ([Req.recheckSession]), with the same answers. If no caller was found ([principal] is null), that is
+ * `401 invalid_credentials`. A restricted session is `403 totp_enrollment_required` on every route outside
+ * [RESTRICTED_ALLOWED]. On an operator route, any other account is `403 not_operator`, and a web session is
+ * `403 operator_web_refused`.
+ */
+private fun admitSession(r: WireRoute, principal: Principal?): Principal {
+    val session = principal ?: unauthorized()
+    if (session.restricted && r !in RESTRICTED_ALLOWED) forbidden(WireErrors.TOTP_ENROLLMENT_REQUIRED)
+    if (r.caller == Caller.OPERATOR || r.caller == Caller.OPERATOR_REAUTH) {
+        if (!session.isOperator) forbidden(WireErrors.NOT_OPERATOR)
+        if (session.webSession) forbidden(WireErrors.OPERATOR_WEB_REFUSED)
+    }
+    return session
+}
+
+/**
  * The routes that take a sign-in proof (spec 03 section 2.1): the sign-in, the device-link pickup, the kit's verify and
  * commit, the legacy upgrade's commit, two-step sign-in's setup, and every re-authenticated route.
  */
@@ -473,12 +518,7 @@ fun Route.api(r: WireRoute, s: Services, bucket: Bucket? = if (r.caller == Calle
                     val token = call.request.header(HttpHeaders.Authorization)?.takeIf { it.startsWith("Bearer ") }?.removePrefix("Bearer ")?.trim()
                         ?.takeIf { it.isNotEmpty() } ?: unauthorized(WireErrors.MISSING_TOKEN)
                     if (token.length > 128) unauthorized()
-                    val principal = s.db.read { c -> s.sessions.authenticate(c, token) } ?: unauthorized()
-                    if (principal.restricted && r !in RESTRICTED_ALLOWED) forbidden(WireErrors.TOTP_ENROLLMENT_REQUIRED)
-                    if (r.caller == Caller.OPERATOR || r.caller == Caller.OPERATOR_REAUTH) {
-                        if (!principal.isOperator) forbidden(WireErrors.NOT_OPERATOR)
-                        if (principal.webSession) forbidden(WireErrors.OPERATOR_WEB_REFUSED)
-                    }
+                    val principal = admitSession(r, s.db.read { c -> s.sessions.authenticate(c, token) })
                     req.principalOrNull = principal
                 }
                 else -> {}

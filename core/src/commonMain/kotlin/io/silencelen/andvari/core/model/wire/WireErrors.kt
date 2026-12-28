@@ -122,6 +122,7 @@ object WireErrors {
     const val TOTP_CODE_REQUIRED = "totp_code_required"
     const val ACCOUNT_DELETE_BLOCKED = "account_delete_blocked"
     const val ACCOUNT_DELETE_LOG_STALE = "account_delete_log_stale"
+    const val ACCOUNT_DELETE_VAULTS_CHANGED = "account_delete_vaults_changed"
     const val AT_AHEAD = "at_ahead"
     const val BAD_LEAVES = "bad_leaves"
 
@@ -224,4 +225,11 @@ object WireErrors {
 
     /** section 5: a push `put` of an item that was deleted forever, while the server keeps that deletion's mark: stored nothing. */
     const val ITEM_PURGED = "item_purged"
+
+    /**
+     * section 5: a push `put` that finds no stored item, while the server keeps the mark of a `delete` of that id from
+     * revision 0 in that vault (5.1): stored nothing, and the delete stands. Only a client that says
+     * [PushRequest.keepsRefusedPuts] is answered so.
+     */
+    const val ITEM_DELETED_FIRST = "item_deleted_first"
 }

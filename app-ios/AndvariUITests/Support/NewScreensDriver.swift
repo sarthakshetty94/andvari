@@ -271,14 +271,17 @@ extension UITestCase {
     /// The element is reached only where a finger can tap it: hittable, and with its frame inside the part of its scroll
     /// view that shows. A press under a bar drawn over the list's top reads as hittable, yet a tap there goes to the bar.
     /// An element taller than that part is reached where its middle lies inside it; where no such part can be measured,
-    /// hittable is enough. No drag that leaves the element where it was is made again: with no keyboard up, an element
-    /// that can be tapped where it stands then counts as reached, and any other, or a search field, fails the test at
-    /// once (`leftStill`). With no keyboard up the drags too are planned eight points inside the list's leading edge, and
-    /// down the middle of the window only where no part of a list can be measured. A built element is dragged no further
-    /// than brings it twenty-four points inside the part that shows: a drag that runs the list into its end slides the
-    /// finger on over the rows, where it lifts.
+    /// hittable is enough. A drag that moved nothing is made once more, as a touch now and then does nothing; each of
+    /// the two counts as one of [tries], and where the second one worked, the first is noted (`noteNewTouchMadeTwice`).
+    /// With a keyboard up that goes only for an element that is not built: where a built one stayed, the keyboard is put
+    /// away, as said above. With no keyboard up, no drag is made a third time from where the element was: an element
+    /// that can be tapped where it stands counts as reached after the first, and any other, or a search field, fails the
+    /// test after the second (`leftStill`). With no keyboard up the drags too are planned eight points inside the list's
+    /// leading edge, and down the middle of the window only where no part of a list can be measured. A built element is
+    /// dragged no further than brings it twenty-four points inside the part that shows: a drag that runs the list into
+    /// its end slides the finger on over the rows, where it lifts.
     ///
-    /// A drag that left the list where it stood may have missed it as well as found it at its end, so one more drag,
+    /// Two drags that left the list where it stood may have missed it as well as found it at its end, so one more drag,
     /// sixty points the other way, tells which (`probeBack`): where it moves the list, the list stands at its end; where
     /// it does not, no drag of the reach moves the list. Either way the reach ends, and a failure names the element and
     /// what the drag the other way did.
@@ -286,9 +289,9 @@ extension UITestCase {
     /// Where [tries] is given, that many drags at most. Where it is not, twelve, and past them the drags go on while
     /// each one still brings the element nearer the part that shows, forty at most: a long page needs more of them.
     ///
-    /// Where the element is not built, its frame cannot tell whether a drag moved the list, so a mark of the list on show
-    /// does: a drag that leaves the mark where it stood fails the test at once (`listLeftStill`), or, where
-    /// [quietWhereTheListStands] and the drag the other way moved the list, ends the drags with no failure, for a caller
+    /// Where the element is not built, its frame cannot tell whether a drag moved the list, so a mark of the list on
+    /// show does. Where two drags in a row leave the mark where it stood, the test fails (`listLeftStill`), or, where
+    /// [quietWhereTheListStands] and the drag the other way moved the list, the drags end with no failure, for a caller
     /// that goes on looking for it itself.
     ///
     /// Where it can, a drag starts out of reach of every press (`dragNewListClear`): twenty-four points or more in a
@@ -306,7 +309,7 @@ extension UITestCase {
     /// bar of the screen on show is tapped where it stands, with no drag; a reach that would need a drag down where the
     /// list stands at its top fails, and so does one after whose drag the sheet no longer stands with the page it had
     /// (`dragNewListClear`). A search field the system draws in a bar, at the list's foot or in the drawer under the bar
-    /// at its top, is waited for and tapped where it stands, with no drag; one that a drag leaves where it was fails the
+    /// at its top, is waited for and tapped where it stands, with no drag; one that two drags leave where it was fails the
     /// test.
     ///
     /// The reach has a time of its own: [timeLimit], 240 s where none is given. In a class that turns on
@@ -393,12 +396,37 @@ extension UITestCase {
             guard let before else { return back }
             return back && abs(after.midY - before.midY) >= 1
         }
-        // After a drag that left the list where it stood: one drag the other way, sixty points from the middle of [part],
-        // its start chosen as every drag's (`dragNewListClear`), for telling a drag that missed the list from a list that
-        // stands at its end. Where no part of a list could be measured, [part] is the whole window, and the drag does not
-        // run beside the presses. True where it moved the list (the element, or where the element is not built the list's
-        // [mark], a point or more; a mark gone counts as moved), false where it left the list where it stood too, nil where
-        // no such drag could be made, the test then failed by `dragNewListClear`.
+        // Whether a drag moved nothing: the element stands where it stood before it, or, where it is built neither
+        // before nor after it, the list's [mark] does. Where no mark was read before the drag, or it is gone after it,
+        // this cannot be told, and the drag counts as one that moved the list.
+        let movedNothing = { (before: CGRect?, after: CGRect?, part: CGRect, mark: (name: String, frame: CGRect)?) -> Bool in
+            if let before, let after { return abs(after.midY - before.midY) < 1 }
+            guard before == nil, after == nil, let mark,
+                  let now = self.newListMarks(at: CGPoint(x: part.midX, y: part.midY))?[mark.name] else { return false }
+            return abs(now.midY - mark.frame.midY) < 1
+        }
+        // The number of a drag that moved nothing, while it is made once more. [madeOnceMore] answers true where the
+        // drag [number] is the first of the two: the loop then measures everything anew and drags again.
+        var lost: Int?
+        let madeOnceMore = { (number: Int) -> Bool in
+            if lost != nil { return false }
+            lost = number
+            broughtNearer = true
+            print("reachNewRow: drag \(number) moved nothing; it is made once more")
+            return true
+        }
+        // After a drag that worked: where the one before it had moved nothing, that one is noted.
+        let noteLost = {
+            guard let number = lost else { return }
+            lost = nil
+            self.noteNewTouchMadeTwice("drag \(number) of a reach on \(sheetBeforeDrags() ?? self.newScreenOnShow())", file: file, line: line)
+        }
+        // After a second drag that left the list where it stood: one drag the other way, sixty points from the middle of
+        // [part], its start chosen as every drag's (`dragNewListClear`), for telling a drag that missed the list from a
+        // list that stands at its end. Where no part of a list could be measured, [part] is the whole window, and the
+        // drag does not run beside the presses. True where it moved the list (the element, or where the element is not
+        // built the list's [mark], a point or more; a mark gone counts as moved), false where it left the list where it
+        // stood too, nil where no such drag could be made, the test then failed by `dragNewListClear`.
         let probeBack = { (x: CGFloat, planned: CGFloat, part: CGRect, whole: CGRect, told: String,
                            mark: (name: String, frame: CGRect)?) -> Bool? in
             let before = element.exists ? (try? element.snapshot())?.frame : nil
@@ -428,9 +456,10 @@ extension UITestCase {
                 ? "a drag the other way, drag \(dragged), moved the list, so the drags reach it and it stands at its end there"
                 : "a drag the other way, drag \(dragged), left the list where it stood too, so no drag of this reach moves it: the drags miss the list, or it does not move at all"
         }
-        // A drag that left the element where it stood: no other drag but the one the other way is made (`probeBack`). A
-        // search field fails the test so, wherever it stands; any other element only where no tap reaches it where it
-        // stands, as one that can be tapped there is as near as any drag can bring it. True where it failed.
+        // A second drag that left the element where it stood: no other drag but the one the other way is made
+        // (`probeBack`). A search field fails the test so, wherever it stands; any other element only where no tap
+        // reaches it where it stands, as one that can be tapped there is as near as any drag can bring it. True where it
+        // failed.
         let leftStill = { (number: Int, x: CGFloat, from: CGFloat, to: CGFloat, part: CGRect, whole: CGRect, told: String,
                            before: CGRect?, after: CGRect?, named: String, searchField: Bool) -> Bool in
             guard let before, let after, abs(after.midY - before.midY) < 1 else { return false }
@@ -451,8 +480,8 @@ extension UITestCase {
             guard let nearest = inside.min(by: { abs($0.value.midY - part.midY) < abs($1.value.midY - part.midY) }) else { return nil }
             return (name: nearest.key, frame: nearest.value)
         }
-        // A drag that left that mark where it stood, with the element still not built, left the list where it stood: the
-        // drag the other way tells why (`probeBack`), and no other drag is made. Where it moved the list, the list stands
+        // A second drag that left that mark where it stood, with the element still not built, left the list where it stood:
+        // the drag the other way tells why (`probeBack`), and no other drag is made. Where it moved the list, the list stands
         // at its end; there, where [quietWhereTheListStands], the drags end with no failure, as the caller goes on looking
         // for the element itself. Any other way the test fails. Where no mark was read before the drag, or it is gone
         // after it, nothing is told. True where the drags end.
@@ -542,7 +571,12 @@ extension UITestCase {
                 let moved = after.map { "\($0.midY)" } ?? "not built"
                 print("reachNewRow: midY after: \(moved)")
                 noteDrag(dragged, made.ran, part, frame, after, measured.told)
+                let stood = !reached && movedNothing(frame, after, part, mark)
+                if !stood { noteLost() }
                 if reached { return true }
+                // Made once more only where the element is not built. Where a built one stood, the keyboard is put away
+                // (below).
+                if stood && frame == nil && madeOnceMore(dragged) { continue }
                 if listLeftStill(dragged, strip, from, to, part, whole, measured.told, mark, after) { return false }
                 noteLeft(frame, dragged)
                 broughtNearer = nearer(frame, after, part)
@@ -552,7 +586,7 @@ extension UITestCase {
                 } else {
                     still = 0
                 }
-                // A drag that left the element where it stood is never made again: the keyboard is put away at once.
+                // A drag that left the element where it stood is not made again here: the keyboard is put away at once.
                 if still >= 1 || swung {
                     if swung {
                         print("reachNewRow: a drag brought it back to where an earlier drag left it")
@@ -643,8 +677,13 @@ extension UITestCase {
             let moved = after.map { "\($0.midY)" } ?? "not built"
             print("reachNewRow: midY after: \(moved)")
             noteDrag(dragged, made.ran, shown, frame, after, measured.told)
+            let stood = !reached && movedNothing(frame, after, shown ?? appFrame, mark)
+            if !stood { noteLost() }
             if reached { return true }
-            // Every drag: one that left the element where it stood is never made again (`leftStill`).
+            // The first drag that moved nothing is made once more: for a search field always, for any other element
+            // where no tap reaches it.
+            if stood && (searchField || !safelyHittable(element)) && madeOnceMore(dragged) { continue }
+            // A second one that left the element where it stood ends the reach (`leftStill`).
             if leftStill(dragged, dragX, dragFrom, dragTo, shown ?? appFrame, appFrame, measured.told, frame, after, named, searchField) { return false }
             if listLeftStill(dragged, dragX, dragFrom, dragTo, shown ?? appFrame, appFrame, measured.told, mark, after) { return false }
             noteLeft(frame, dragged)
@@ -1014,6 +1053,25 @@ extension UITestCase {
         }
     }
 
+    /// The app's elements as they all stood at one moment, in the order of the tree, from one snapshot; empty where none
+    /// could be read. What stands for a few seconds only is read this way, together with what belongs to it: on a slow
+    /// runner two reads can lie further apart than that.
+    func newSeenAtOnce() -> [XCUIElementSnapshot] {
+        guard let root = try? app.snapshot() else { return [] }
+        return newElements(under: root)
+    }
+
+    /// [root] and the elements under it, in the order of the tree, 4,000 at most.
+    func newElements(under root: XCUIElementSnapshot) -> [XCUIElementSnapshot] {
+        var found: [XCUIElementSnapshot] = []
+        var pending: [XCUIElementSnapshot] = [root]
+        while let next = pending.popLast(), found.count < 4000 {
+            found.append(next)
+            pending.append(contentsOf: next.children.reversed())
+        }
+        return found
+    }
+
     /// The elements of kind Other or Image with an id that take no touch, each told by the beginning of its id, left out
     /// of the presses a drag's start keeps clear of (`newPresses`):
     /// - a tile of the health page is two texts, with no button or gesture (`HealthTile` and `tilesSection` in
@@ -1272,6 +1330,13 @@ extension UITestCase {
     /// Tap a press of the new screens: once it is there, brought where it can be tapped, enabled, and still where a tap
     /// reaches it with the system's own alerts answered (one that came up over it since it was brought there is closed
     /// first). A line that starts with pressNew: goes to the test log when that took more than one look.
+    ///
+    /// A tap now and then does nothing. So a press that only leads from one page to another (`newPressOnlyLeadsOn`) is
+    /// tapped once more where it still stands in reach 15 s after its tap: by then, a press that took its tap is gone
+    /// with its page, or lies under the page or the question it opened. Where the second tap worked, the first is noted
+    /// (`noteNewTouchMadeTwice`); where it did not, the caller's own wait fails as it would have. Every other press is
+    /// tapped once. In those 15 s the looks go by snapshots alone, as isHittable fails the test for a press that goes
+    /// while it is asked.
     func pressNew(_ press: XCUIElement, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
         require(press, what, file: file, line: line)
         let trail = NewReachTrail()
@@ -1302,7 +1367,48 @@ extension UITestCase {
             let took = String(format: "%.1f", Date().timeIntervalSince(started))
             print("pressNew: \(what) became hittable after \(looks) looks, \(took) s")
         }
+        let id = (try? press.snapshot())?.identifier ?? ""
         press.tap()
+        guard UITestCase.newPressOnlyLeadsOn(id) else { return }
+        // Whether the tap was taken: the press is gone with its page, another one stands in its place, it is disabled,
+        // as under a sheet, or something the system draws stands over the page.
+        let taken = { () -> Bool in
+            guard self.onScreen(press), let now = try? press.snapshot(), now.identifier == id, now.isEnabled else { return true }
+            return self.newSomethingOver
+        }
+        if waitUntil(15, taken) || !safelyHittable(press) { return }
+        print("pressNew: \(what) still stood in reach 15 s after its tap; it is tapped once more")
+        tapWhereItIs(press, in: app)
+        if waitUntil(15, taken) { noteNewTouchMadeTwice(what, file: file, line: line) }
+    }
+
+    /// Whether the press named [id] only leads from one page to another, so that a second tap does nothing more than the
+    /// first would have: the vault list's Settings, an item page's Edit, and every way back of the open vault. Never
+    /// Lock, which has to work at its first tap, and never a press that does something of its own at each tap, as a save,
+    /// a delete or a send.
+    static func newPressOnlyLeadsOn(_ id: String) -> Bool {
+        if id == "vault.settings" || (id.hasPrefix("vault.") && id.hasSuffix(".back")) { return true }
+        // An item page's Edit is named by the item's own id, with no full stop in it; an editor's presses go on after one.
+        let edit = "vault.item.edit."
+        return id.hasPrefix(edit) && !id.dropFirst(edit.count).contains(".")
+    }
+
+    /// The touches that had to be made twice since this test runner started, each with its test. The runner's process keeps
+    /// them, so they count over every class of a part of the run.
+    static var newTouchesMadeTwice: [String] = []
+
+    /// Notes a touch that did nothing until it was made again; [what] names it. In the runs that were counted, fewer
+    /// than one touch in a thousand did nothing, two at most in one run. More than three in one part of a run may be a
+    /// fault of the app, so the fourth fails the test it comes in, naming them all. Each is told by a line that starts
+    /// with touchMadeTwice: in the test log, and all of them are kept as text beside the screenshots.
+    func noteNewTouchMadeTwice(_ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        UITestCase.newTouchesMadeTwice.append("\(Recorder.name(of: self)): \(what)")
+        let all = UITestCase.newTouchesMadeTwice
+        print("touchMadeTwice: \(what) did nothing at first and worked when it was made again, number \(all.count) since the test runner started")
+        keepText(all.joined(separator: "\n"), as: "touch-made-twice")
+        if all.count > 3 {
+            XCTFail("\(all.count) touches did nothing until they were made again, more than in any run that was counted, so this may be a fault of the app: \(all.joined(separator: "; "))", file: file, line: line)
+        }
     }
 
     /// The failure of a press [what] that could not be brought where it can be tapped: the tree, and where the press stood
@@ -1485,11 +1591,12 @@ extension UITestCase {
     }
 
     /// The vault list just opened, with an item of the account in it. Items are built as they come near the screen,
-    /// so where none is there once the list has had its time, the list is dragged towards them.
+    /// so where none is there once the list has had its time, the list is dragged towards them: as often as the reach's
+    /// time allows, up to 40 times, since at the largest text size the items can lie far down on a small phone.
     func settleOnNewVaultList(file: StaticString = #filePath, line: UInt = #line) {
         let item = newVaultItem
         if !waitUntil(30, { item.exists }) {
-            reachNewRow(item)
+            reachNewRow(item, tries: 40)
         }
         if !item.exists {
             dumpTree(app, as: "new-vault-no-item")
@@ -1700,8 +1807,9 @@ extension UITestCase {
 
     /// From the lock screen to the open vault by face: the quick unlock press, then a matching face shown until the
     /// vault list is on show, for at most [timeout] seconds. Nothing is typed. A vault that is open at the first look,
-    /// before any face was shown, fails the test: the face was not what opened it.
-    func openNewVaultByFace(timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {
+    /// before any face was shown, fails the test: the face was not what opened it. A test that goes on with the list's
+    /// bar alone gives false for [toAnItem]: then no item is waited for, and the list is not dragged towards one.
+    func openNewVaultByFace(timeout: TimeInterval = 30, toAnItem: Bool = true, file: StaticString = #filePath, line: UInt = #line) {
         pressNewLockQuick(file: file, line: line)
         var looks = 0
         var openedAtLook = 0
@@ -1721,7 +1829,9 @@ extension UITestCase {
         if openedAtLook == 1 {
             XCTFail("the vault was open before any face was shown, so no face opened it; \(newQuickUnlockOnShow())", file: file, line: line)
         }
-        settleOnNewVaultList(file: file, line: line)
+        if toAnItem {
+            settleOnNewVaultList(file: file, line: line)
+        }
     }
 
     /// After the quick unlock press: once the press is awaited (the engine asks the system's prompt), a face that does
@@ -3018,19 +3128,13 @@ extension UITestCase {
         if waitUntil(30, { title.exists }) { return }
         dumpTree(app, as: "missing-the-title-of-Settings")
         let shown = newFeatureOnShow(title)
-        // Whether the press was alive: what it reads as enabled, and whether one more press opens Settings. The case
-        // fails either way, as the first press did not open it.
+        // Whether the press was alive: what it reads as enabled. Where it still stood in reach, pressNew has tapped it twice.
         let press = newVaultSettingsPress
         var enabled = "unread, as the press is not there"
         if press.exists, let state = try? press.snapshot() {
             enabled = state.isEnabled ? "yes" : "no"
         }
-        var second = "not tried, as the press could not be brought where it can be tapped"
-        if reachNewRow(press) {
-            tapWhereItIs(press, in: app)
-            second = waitUntil(5, { title.exists }) ? "yes" : "no"
-        }
-        XCTFail("the title of Settings did not stand within 30 s; the Settings press reads enabled: \(enabled); a second press opened Settings: \(second); \(shown)", file: file, line: line)
+        XCTFail("the title of Settings did not stand within 30 s; the Settings press reads enabled: \(enabled); \(shown)", file: file, line: line)
     }
 
     /// Just after the vault list's Settings press, where a two-step setup was under way when the app locked: the two-step

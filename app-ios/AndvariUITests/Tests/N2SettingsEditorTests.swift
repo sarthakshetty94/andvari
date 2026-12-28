@@ -4,7 +4,8 @@ import XCTest
 /// seeded server (no demo vault): its Cancel and its Save stand in the sheet's bar, where Settings' Done stood, and Done
 /// is gone while the editor stands. Each test adds logins of its own, under stamped names with a short password, and
 /// answers their checks on the health page as ones that did not work, so the page offers a new password or the
-/// login's page; no seeded login is ever checked here. A swipe down of the editor's sheet is its Cancel and asks before
+/// login's page; no seeded login is ever checked here. Only the pictures at the largest text size may use a login that
+/// a test before them left (`picturesInLargestLook`). A swipe down of the editor's sheet is its Cancel and asks before
 /// anything typed is left; the offer's new password is saved to the login with no editor, and the login's page then
 /// stands with the step that follows until that step's Close; a lock while the editor stands leaves nothing of it. Each
 /// check that held writes a line that starts with "N2 sheet:" to the test log, and each picture a line that starts with
@@ -51,6 +52,10 @@ final class N2SettingsEditorTests: UITestCase {
 
     /// How many logins this test has added, for their names.
     private var added = 0
+
+    /// The login that a pictures test left at the top of the health page's list: it answered that login's check last, as
+    /// one that did not work. Nil where there is none, as when the tests' own process has just started.
+    private static var onTop: OwnLogin?
 
     // MARK: - The editor through the login's page
 
@@ -241,23 +246,28 @@ final class N2SettingsEditorTests: UITestCase {
     }
 
     /// The pictures of one look at the largest text size. At that size the list is several times as long, and a new
-    /// login stands at its foot, too far down to be reached in time. So a process in [first], the same look at the
-    /// default text size, adds one login and answers its check as one that did not work, which brings it to the top of
-    /// the list. Then a new process in [arguments] takes the pictures, with that one login for both offers.
+    /// login stands at its foot, too far down to be reached in time. At its top stands the login whose check was last
+    /// answered as one that did not work, so these pictures use the one that a pictures test before this one left there
+    /// ([onTop]). Where there is none, as when this test runs alone, a process in [first], the same look at the default
+    /// text size, adds one login and answers its check that way. Then a new process in [arguments] takes the pictures,
+    /// with that one login for both offers.
     private func picturesInLargestLook(_ look: String, _ arguments: [String], after first: [String], file: StaticString = #filePath, line: UInt = #line) {
-        guard launchInLook(first, file: file, line: line),
-              let login = addOwnLogin("pic", file: file, line: line)
-        else { return }
-        openNewSettings(file: file, line: line)
-        openHealthInSettings(file: file, line: line)
-        checkBad(login.id, file: file, line: line)
-        let offer = element(Self.offerNew + login.id)
-        if !waitUntil(30, { offer.exists }) {
-            dumpTree(app, as: "n2-sheet-no-offer-" + look)
-            XCTFail("the health page offered nothing for the new login within 30 s of the check's answer that it did not work; \(newHealthOnShow())", file: file, line: line)
-            return
+        if Self.onTop == nil {
+            guard launchInLook(first, file: file, line: line),
+                  let login = addOwnLogin("pic", file: file, line: line)
+            else { return }
+            openNewSettings(file: file, line: line)
+            openHealthInSettings(file: file, line: line)
+            checkBad(login.id, file: file, line: line)
+            let offer = element(Self.offerNew + login.id)
+            if !waitUntil(30, { offer.exists }) {
+                dumpTree(app, as: "n2-sheet-no-offer-" + look)
+                XCTFail("the health page offered nothing for the new login within 30 s of the check's answer that it did not work; \(newHealthOnShow())", file: file, line: line)
+                return
+            }
+            Self.onTop = login
         }
-        guard launchInLook(arguments, file: file, line: line) else { return }
+        guard let login = Self.onTop, launchInLook(arguments, file: file, line: line) else { return }
         picturesOfTheOffers(look, arguments, saved: login, edited: login, file: file, line: line)
     }
 
@@ -279,6 +289,8 @@ final class N2SettingsEditorTests: UITestCase {
         healthAgainByTheLoginsBack(file: file, line: line)
         checkBad(edited.id, file: file, line: line)
         guard let road = editorFromOffer(edited, bar: bar, file: file, line: line) else { return }
+        // The offer came, so the app has taken this answer, and this test answers no other check after it.
+        Self.onTop = edited
         editorInSettingsSheet(road, file: file, line: line)
         picture("edit", look)
         enter(Self.typed, into: element(road.root + ".name"), what: "the editor's name field", file: file, line: line)

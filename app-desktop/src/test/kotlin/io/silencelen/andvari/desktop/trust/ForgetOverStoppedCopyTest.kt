@@ -127,6 +127,8 @@ class ForgetOverStoppedCopyTest {
     @Test
     fun theSecondStepOfAnOpenStoppedCopyDrawsItsLinesInOrderBetweenTheBackupAndTheTwoButtons() {
         val a = unlocked()
+        // One change waits: with none, a stopped copy's step has no line about the changes not sent.
+        a.savedOffline("Bank")
         a.api.script.deletionOutcomeUnknown = true
         a.stop()
         val c = assertNotNull(a.m.forgetUnknownCheck())

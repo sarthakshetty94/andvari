@@ -42,7 +42,7 @@ class RestoredStopForgetUnknownTest {
     private fun src(name: String) = File("src/main/kotlin/io/silencelen/andvari/app/trust/$name").readText()
 
     @Test
-    fun confirmingOverAStoppedCopyAsksAboutTheBackupFileFirstThenConfirmsThenCountsTheUnsent() {
+    fun confirmingOverAStoppedCopyAsksAboutTheBackupFileFirstThenConfirmsAndNeverSaysThatAllIsSynced() {
         val (_, m) = at(stopped = true)
         val check = assertNotNull(m.forgetUnknownCheck())
         assertTrue(check.restoredStop)
@@ -50,7 +50,7 @@ class RestoredStopForgetUnknownTest {
         assertEquals(CopyKey.DELETION_UNKNOWN_FORGET_CONFIRM, check.confirmLine.key)
         assertEquals(CopyKey.DELETION_UNKNOWN_FORGET_ALL_SENT, check.unsentLine.key)
         val restored = assertNotNull(check.restoredLine)
-        assertEquals(shownOf(restored, check.confirmLine, check.unsentLine), keys(forgetUnknownLines(check, confirming = true)))
+        assertEquals(shownOf(restored, check.confirmLine), keys(forgetUnknownLines(check, confirming = true)), "no change waits, and nothing says that every one has synced")
     }
 
     @Test

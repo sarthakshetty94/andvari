@@ -2602,17 +2602,24 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
          * as one. A record holds what was copied, not what is left to copy, so one run is one change. Null where the list
          * of keys or a record cannot be read now: the count cannot be made, and is never given smaller.
          */
-        internal fun unfinishedMovesCounted(state: io.silencelen.andvari.core.client.DeviceState, origin: String, userId: String): Int? {
+        internal fun unfinishedMovesCounted(state: io.silencelen.andvari.core.client.DeviceState, origin: String, userId: String): Int? =
+            unfinishedMoveEntries(state, origin, userId)?.size
+
+        /**
+         * The runs [unfinishedMovesCounted] counts, each by its record's key with the id it chose for the new vault: a run that
+         * goes on keeps it, and a fresh run under the same old vault has another. Null where it is null.
+         */
+        internal fun unfinishedMoveEntries(state: io.silencelen.andvari.core.client.DeviceState, origin: String, userId: String): Map<String, String>? {
             val prefix = "$MOVE_PREFIX$origin|$userId|"
             val keys = runCatching { state.keys() }.getOrNull() ?: return null
-            var n = 0
+            val out = LinkedHashMap<String, String>()
             for (k in keys) {
                 if (!k.startsWith(prefix)) continue
                 val text = runCatching { state.get(k) }.getOrElse { return null } ?: continue
                 val r = runCatching { moveJson.decodeFromString(MoveRecord.serializer(), text) }.getOrNull() ?: return null
-                if (!r.storedOutside) n++
+                if (!r.storedOutside) out[k] = r.plannedId
             }
-            return n
+            return out
         }
 
         /** Every move [userId] at [origin] kept on this device goes (its data left the device). */
@@ -2621,6 +2628,15 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
             runCatching { state.set("$NOTES_PREFIX$origin|$userId", null) }
             val keys = runCatching { state.keys() }.getOrNull() ?: return
             for (k in keys) if (k.startsWith(prefix)) runCatching { state.set(k, null) }
+        }
+
+        /**
+         * Whether a record of [userId]'s moves at [origin] ([dropMoves]) is still kept. A store that cannot list its keys now
+         * counts as keeping one; one that never lists them says none.
+         */
+        internal fun movesKept(state: io.silencelen.andvari.core.client.DeviceState, origin: String, userId: String): Boolean {
+            val keys = runCatching { state.keys() }.getOrElse { return true } ?: return false
+            return keys.any { it.startsWith("$MOVE_PREFIX$origin|$userId|") }
         }
 
         /**

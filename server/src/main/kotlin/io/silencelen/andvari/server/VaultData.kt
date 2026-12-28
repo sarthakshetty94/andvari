@@ -96,6 +96,43 @@ object Items {
         c.exec("INSERT OR REPLACE INTO item_purges(itemId,vaultId,rev,purgedAt) VALUES(?,?,?,?)", itemId, vaultId, rev, nowMs)
     }
 
+    /** The most `item_unheld_deletes` marks a vault keeps (spec 03 section 5.1). */
+    const val UNHELD_DELETES_KEPT = 1_000
+
+    /** Whether the vault keeps the mark of a delete of this item from revision 0 (`item_unheld_deletes`). */
+    fun deletedFirst(c: Connection, vaultId: String, itemId: String): Boolean =
+        c.queryOne("SELECT 1 FROM item_unheld_deletes WHERE vaultId=? AND itemId=?", vaultId, itemId) { 1 } != null
+
+    /** Keep the mark of a member's delete of an item the server has no row for. A second delete of the same id adds none. */
+    fun keepUnheldDelete(c: Connection, vaultId: String, itemId: String, userId: String, nowMs: Long) {
+        c.exec("INSERT OR IGNORE INTO item_unheld_deletes(vaultId,itemId,userId,deletedAt) VALUES(?,?,?,?)", vaultId, itemId, userId, nowMs)
+    }
+
+    /**
+     * At most [UNHELD_DELETES_KEPT] marks stay in a vault. Past that, marks go one at a time, each time the oldest one of
+     * the member who holds the most, so that a member's own deletes push out their own marks first. Where two members hold
+     * as many, the one whose oldest mark was the older as the trim began loses first. The order is the order of insertion
+     * alone (seq), never a clock. Run at the end of a push, once for each vault concerned.
+     */
+    fun trimUnheldDeletes(c: Connection, vaultId: String) {
+        val over = c.count("SELECT COUNT(*) FROM item_unheld_deletes WHERE vaultId=?", vaultId) - UNHELD_DELETES_KEPT
+        if (over <= 0) return
+        class Held(val userId: String, var count: Long, val oldest: Long)
+        val held = c.queryAll("SELECT userId, COUNT(*), MIN(seq) FROM item_unheld_deletes WHERE vaultId=? GROUP BY userId", vaultId) {
+            Held(it.getString(1), it.getLong(2), it.getLong(3))
+        }
+        val gone = HashMap<String, Long>()
+        repeat(over.toInt()) {
+            val most = held.maxWith(compareBy<Held>({ it.count }, { -it.oldest }))
+            most.count -= 1
+            gone.merge(most.userId, 1L, Long::plus)
+        }
+        for ((userId, n) in gone) c.exec(
+            "DELETE FROM item_unheld_deletes WHERE seq IN (SELECT seq FROM item_unheld_deletes WHERE vaultId=? AND userId=? ORDER BY seq LIMIT ?)",
+            vaultId, userId, n,
+        )
+    }
+
     /** A mark as a pull serves it: a deletion at the purge's rev, with no content, no file and no conflict mark. */
     private fun purgeRow(rs: ResultSet): SyncItem {
         val at = rs.getLong("purgedAt")
@@ -110,23 +147,33 @@ object Items {
      * Keep [it] as a version, with the attachment ids it named in `item_version_files` (spec 02 §7): a kept version
      * keeps its files. Versions with no such row (archived before the ids were kept, or by a build that does not keep
      * them) name no files. The oldest past [VERSIONS_KEPT] leaves the history, and its file list with it.
+     * Whether [it] carried the conflict mark is kept in `item_version_marks` (1 or 0), on every road that keeps a
+     * version, so the history still shows which kept version is owed a copy once a later write has replaced the marked
+     * row (spec 03 section 4).
      */
     fun archive(c: Connection, it: SyncItem, nowMs: Long) {
         val blob = it.blob ?: return
         c.exec("INSERT OR REPLACE INTO item_versions(itemId,rev,blob,formatVersion,archivedAt) VALUES(?,?,?,?,?)", it.itemId, it.rev, blob, it.formatVersion, nowMs)
         c.exec("INSERT OR REPLACE INTO item_version_files(itemId,rev,attachmentIds) VALUES(?,?,?)", it.itemId, it.rev, encodeIds(it.attachmentIds))
         c.exec("INSERT OR REPLACE INTO item_version_sizes(itemId,rev,vaultId,size) VALUES(?,?,?,?)", it.itemId, it.rev, it.vaultId, blob.length.toLong())
+        c.exec("INSERT OR REPLACE INTO item_version_marks(itemId,rev,conflict) VALUES(?,?,?)", it.itemId, it.rev, it.conflict)
         c.exec(
             "DELETE FROM item_versions WHERE itemId=? AND rev NOT IN (SELECT rev FROM item_versions WHERE itemId=? ORDER BY rev DESC LIMIT ?)",
             it.itemId, it.itemId, VERSIONS_KEPT,
         )
         AttachmentStore.dropStaleVersionFiles(c, it.itemId)
         dropStaleVersionSizes(c, it.itemId)
+        dropStaleVersionMarks(c, it.itemId)
     }
 
     /** Remove the stored lengths of [itemId]'s versions that are no longer in `item_versions`. */
     fun dropStaleVersionSizes(c: Connection, itemId: String) {
         c.exec("DELETE FROM item_version_sizes WHERE itemId=? AND rev NOT IN (SELECT rev FROM item_versions WHERE itemId=?)", itemId, itemId)
+    }
+
+    /** Remove the conflict marks of [itemId]'s versions that are no longer in `item_versions`. */
+    fun dropStaleVersionMarks(c: Connection, itemId: String) {
+        c.exec("DELETE FROM item_version_marks WHERE itemId=? AND rev NOT IN (SELECT rev FROM item_versions WHERE itemId=?)", itemId, itemId)
     }
 
     /**
@@ -146,47 +193,81 @@ object Items {
         )
     }
 
-    /** [itemId]'s kept versions as (rev, stored length), oldest first. */
-    fun keptSizes(c: Connection, itemId: String): List<Pair<Long, Long>> =
-        c.queryAll(
-            "SELECT s.rev, s.size FROM item_version_sizes s JOIN item_versions v ON v.itemId=s.itemId AND v.rev=s.rev WHERE s.itemId=? ORDER BY s.rev",
-            itemId,
-        ) { it.getLong(1) to it.getLong(2) }
-
-    /** What keeping a stored item as a version ([archive]) leaves: its kept versions after it, oldest first, and how their total length changes. */
-    class Keeping(val after: List<Pair<Long, Long>>, val delta: Long)
-
-    /** What [archive] of [existing] would do to its item's kept versions, read before it is done. */
-    fun keeping(c: Connection, existing: SyncItem): Keeping {
-        val before = keptSizes(c, existing.itemId)
-        val blob = existing.blob ?: return Keeping(before, 0)
-        val after = (before.filter { it.first != existing.rev } + (existing.rev to blob.length.toLong())).sortedBy { it.first }.takeLast(VERSIONS_KEPT)
-        return Keeping(after, after.sumOf { it.second } - before.sumOf { it.second })
+    /**
+     * At every start: no conflict mark of a version that is gone (one a server of the version before removed, as it keeps
+     * no marks). A kept version with no mark is left so: it counts as marked ([versionMarked]).
+     */
+    fun sweepVersionMarks(c: Connection) {
+        c.exec(
+            "DELETE FROM item_version_marks WHERE NOT EXISTS " +
+                "(SELECT 1 FROM item_versions v WHERE v.itemId=item_version_marks.itemId AND v.rev=item_version_marks.rev)",
+        )
     }
 
     /**
-     * The revs of the kept versions an edit that does not grow its item removes to bring the owner [excess] bytes back
-     * toward the limit: the item's own oldest first, as many as that takes, and never the newest of [after] (the content
-     * the edit replaces). Where even all of them do not make room, all of them go and the edit is taken all the same.
+     * Whether a kept version carried the conflict mark, from its row in `item_version_marks` ([stored] is its `conflict`):
+     * 1 it did, 0 it did not. No row (a version kept before the table, or by a server that does not keep marks, as after
+     * a roll-back and a return) counts as marked. Where a server kept versions before it kept marks, each of them says
+     * marked, so one conflict can make a device copy up to ten versions of an item: copies, never a loss.
      */
-    fun oldestToRemove(after: List<Pair<Long, Long>>, excess: Long): List<Pair<Long, Long>> {
+    fun versionMarked(stored: Long?): Boolean = stored == null || stored != 0L
+
+    /** One kept version as the room rule reads it: its rev, its stored length, and whether it carried the conflict mark. */
+    class Kept(val rev: Long, val size: Long, val marked: Boolean)
+
+    /** [itemId]'s kept versions, oldest first. */
+    fun keptSizes(c: Connection, itemId: String): List<Kept> =
+        c.queryAll(
+            "SELECT s.rev, s.size, m.conflict FROM item_version_sizes s JOIN item_versions v ON v.itemId=s.itemId AND v.rev=s.rev " +
+                "LEFT JOIN item_version_marks m ON m.itemId=s.itemId AND m.rev=s.rev WHERE s.itemId=? ORDER BY s.rev",
+            itemId,
+        ) { Kept(it.getLong(1), it.getLong(2), versionMarked(it.longOrNull("conflict"))) }
+
+    /** What keeping a stored item as a version ([archive]) leaves: its kept versions after it, oldest first, and how their total length changes. */
+    class Keeping(val after: List<Kept>, val delta: Long)
+
+    /**
+     * What [archive] of [existing] would do to its item's kept versions, read before it is done. The stored row becomes
+     * the newest kept version, with the mark it carries now (`items.conflict`).
+     */
+    fun keeping(c: Connection, existing: SyncItem): Keeping {
+        val before = keptSizes(c, existing.itemId)
+        val blob = existing.blob ?: return Keeping(before, 0)
+        val row = Kept(existing.rev, blob.length.toLong(), existing.conflict)
+        val after = (before.filter { it.rev != existing.rev } + row).sortedBy { it.rev }.takeLast(VERSIONS_KEPT)
+        return Keeping(after, after.sumOf { it.size } - before.sumOf { it.size })
+    }
+
+    /**
+     * The kept versions an edit that does not grow its item removes to bring the owner [excess] bytes back toward the
+     * limit: the item's own oldest first, as many as that takes, never the newest of [after] (the content the edit
+     * replaces), never a version whose next newer one carried the conflict mark, since it is still owed a copy (for
+     * the newest kept version before the edit, that next newer one is the stored row the edit replaces), and never a
+     * version that carried the mark itself, so that the version below it stays at every later edit, not only at the
+     * next one: the two leave the history only past the ten kept, or with their item. Where removing every version it
+     * may remove does not make room, those all go and the edit is taken all the same; the versions it may not remove
+     * stay.
+     */
+    fun oldestToRemove(after: List<Kept>, excess: Long): List<Kept> {
         if (excess <= 0) return emptyList()
-        val out = ArrayList<Pair<Long, Long>>()
+        val out = ArrayList<Kept>()
         var freed = 0L
-        for (v in after.dropLast(1)) {
+        for ((v, next) in after.zipWithNext()) {
             if (freed >= excess) break
+            if (next.marked || v.marked) continue
             out += v
-            freed += v.second
+            freed += v.size
         }
         return out
     }
 
-    /** Remove [itemId]'s kept versions at [revs], with their file lists and stored lengths. */
+    /** Remove [itemId]'s kept versions at [revs], with their file lists, stored lengths and conflict marks. */
     fun dropVersions(c: Connection, itemId: String, revs: List<Long>) {
         if (revs.isEmpty()) return
         for (rev in revs) c.exec("DELETE FROM item_versions WHERE itemId=? AND rev=?", itemId, rev)
         AttachmentStore.dropStaleVersionFiles(c, itemId)
         dropStaleVersionSizes(c, itemId)
+        dropStaleVersionMarks(c, itemId)
     }
 
     fun members(c: Connection, vaultId: String): Set<String> =
@@ -291,12 +372,21 @@ object Items {
     /**
      * The displaced version of a replayed conflicting put, read at answer time from the history (spec 03 §5):
      * null once it has left the history (pruned past the ten kept, or purged with the item).
+     * Its mark is the one the version was kept with ([versionMarked]), the mark the first answer served, except where a
+     * server that keeps no marks gave that answer: the version has no mark row then and is served marked, where that
+     * answer may have said unmarked. Only the mark follows the first answer: the version is served naming no attachment
+     * ids, whatever that answer named.
      */
     fun displaced(c: Connection, current: SyncItem, rev: Long, updatedAt: Long?): SyncItem? =
-        c.queryOne("SELECT blob,formatVersion,archivedAt FROM item_versions WHERE itemId=? AND rev=?", current.itemId, rev) { rs ->
+        c.queryOne(
+            "SELECT v.blob, v.formatVersion, v.archivedAt, m.conflict FROM item_versions v " +
+                "LEFT JOIN item_version_marks m ON m.itemId=v.itemId AND m.rev=v.rev WHERE v.itemId=? AND v.rev=?",
+            current.itemId, rev,
+        ) { rs ->
             SyncItem(
                 itemId = current.itemId, vaultId = current.vaultId, rev = rev, createdAt = current.createdAt,
-                updatedAt = updatedAt ?: rs.getLong("archivedAt"), deleted = false, conflict = false,
+                updatedAt = updatedAt ?: rs.getLong("archivedAt"), deleted = false,
+                conflict = versionMarked(rs.longOrNull("conflict")),
                 formatVersion = rs.getInt("formatVersion"), attachmentIds = emptyList(), blob = rs.getString("blob"),
             )
         }
@@ -379,17 +469,19 @@ fun Route.vaultDataRoutes(s: Services) {
         val ring = HashSet<String>()
         val denied = ArrayList<String>()
         val results = try {
-            s.db.tx { c ->
+            sessionTx { c ->
                 val ledger = Items.Ledger(s, c)
                 val echo = Items.Echo(BODY_CAP_PUSH)
                 var journaled = false
+                val marked = HashSet<String>()
                 // Each stored item is attached (or omitted) as soon as its mutation is decided, so the answer
                 // never holds more than the echo cap of item content at once.
                 val out = req.mutations.map { m ->
-                    val o = applyMutation(s, c, principal, m, ring, denied, ledger)
+                    val o = applyMutation(s, c, principal, m, ring, denied, ledger, req.keepsRefusedPuts == true, marked)
                     journaled = journaled || o.journaled
                     echo.attach(o.result, o.item)
                 }
+                marked.forEach { Items.trimUnheldDeletes(c, it) }
                 if (journaled) Items.capJournal(c, principal.deviceId)
                 out
             }
@@ -408,8 +500,12 @@ fun Route.vaultDataRoutes(s: Services) {
         val resp = s.db.read { c ->
             val it0 = Items.byId(c, itemId) ?: forbidden(WireErrors.NO_GRANT)
             if (Quotas.role(c, principal.userId, it0.vaultId) == null) forbidden(WireErrors.NO_GRANT)
-            ItemVersionsResponse(itemId, c.queryAll("SELECT rev,blob,formatVersion,archivedAt FROM item_versions WHERE itemId=? ORDER BY rev DESC", itemId) {
-                ItemVersion(it.getLong(1), it.getString(2), it.getInt(3), it.getLong(4))
+            // Every version says `conflict`, true or false, as Items.versionMarked holds it (no mark row: true).
+            val sql = "SELECT v.rev, v.blob, v.formatVersion, v.archivedAt, m.conflict FROM item_versions v " +
+                "LEFT JOIN item_version_marks m ON m.itemId=v.itemId AND m.rev=v.rev WHERE v.itemId=? ORDER BY v.rev DESC"
+            ItemVersionsResponse(itemId, c.queryAll(sql, itemId) { rs ->
+                val marked = Items.versionMarked(rs.longOrNull("conflict"))
+                ItemVersion(rs.getLong(1), rs.getString(2), rs.getInt(3), rs.getLong(4), marked)
             })
         }
         respond(resp)
@@ -445,7 +541,7 @@ fun Route.vaultDataRoutes(s: Services) {
         val up = body<ItemUpload>()
         val principal = p
         var fvDenied = false
-        val rev = s.db.tx { c ->
+        val rev = sessionTx tx@{ c ->
             val existing = Items.byId(c, itemId) ?: forbidden(WireErrors.NO_GRANT)
             val role = Quotas.role(c, principal.userId, existing.vaultId)
             if (role == null || role == "reader") forbidden(WireErrors.NO_GRANT)
@@ -494,6 +590,7 @@ fun Route.vaultDataRoutes(s: Services) {
                 c.exec("DELETE FROM item_versions WHERE itemId=?", itemId)
                 c.exec("DELETE FROM item_version_files WHERE itemId=?", itemId)
                 c.exec("DELETE FROM item_version_sizes WHERE itemId=?", itemId)
+                c.exec("DELETE FROM item_version_marks WHERE itemId=?", itemId)
                 c.exec("DELETE FROM items WHERE itemId=?", itemId)
             }
             // The mark takes a rev of its own, so every member's next pull from an older cursor serves the deletion.
@@ -518,7 +615,7 @@ fun Route.vaultDataRoutes(s: Services) {
             if (role == null) forbidden(WireErrors.NO_GRANT)
             if (role == "reader") forbidden(WireErrors.NO_WRITE_GRANT)
         }
-        val meta = s.attachments.store(principal.userId, aid, itemId, vaultId, call.receiveChannel(), call.request.contentLength())
+        val meta = s.attachments.store(principal.userId, aid, itemId, vaultId, call.receiveChannel(), call.request.contentLength()) { c -> recheckSession(c) }
         respond(AttachmentMeta.serializer(), meta)
     }
 
@@ -622,7 +719,7 @@ fun Route.vaultDataRoutes(s: Services) {
         val req = body<AccountStatePut>()
         checkSealedState(req.sealedState)
         val principal = p
-        respond(s.db.tx { c -> putAccountState(c, principal.userId, req, now) })
+        respond(sessionTx { c -> putAccountState(c, principal.userId, req, now) })
     }
 
     api(WireRoute.USAGE_GET, s) {
@@ -638,7 +735,7 @@ fun Route.vaultDataRoutes(s: Services) {
         val req = body<UsagePut>()
         if (req.sealedUsage.isEmpty() || req.sealedUsage.length > Items.USAGE_SEALED_MAX) badRequest(WireErrors.BAD_USAGE_BLOB)
         val principal = p
-        s.db.tx { c ->
+        sessionTx { c ->
             c.exec(
                 "INSERT INTO usage_ledger(userId,sealedUsage,updatedAt) VALUES(?,?,?) ON CONFLICT(userId) DO UPDATE SET sealedUsage=excluded.sealedUsage, updatedAt=excluded.updatedAt",
                 principal.userId, req.sealedUsage, now,
@@ -750,7 +847,7 @@ private fun result(m: Mutation, status: String, rev: Long? = null, reason: Strin
 /** One mutation of a push (spec 03 §5). */
 private fun applyMutation(
     s: Services, c: Connection, p: Principal, m: Mutation, ring: MutableSet<String>,
-    denied: MutableList<String>, ledger: Items.Ledger,
+    denied: MutableList<String>, ledger: Items.Ledger, keepsRefusedPuts: Boolean, marked: MutableSet<String>,
 ): Outcome {
     if (m.mutationId.isEmpty() || m.mutationId.length > Items.MUTATION_ID_MAX) {
         return Outcome(PushResult(m.mutationId.take(Items.MUTATION_ID_MAX), MutationStatus.REJECTED, reason = "bad_mutation_id"))
@@ -773,13 +870,24 @@ private fun applyMutation(
         }
         // An item deleted forever does not come back while its mark is kept: the put stores nothing (spec 03 section 5).
         m.op == "put" && existing == null && Items.purged(c, m.itemId) -> Decided(result(m, MutationStatus.REJECTED, reason = WireErrors.ITEM_PURGED))
+        // An item deleted from revision 0 while the server had no row for it: as long as the mark of that delete is kept, a
+        // put that finds no stored item, from a client that keeps a refused put, stores nothing (spec 03 section 5).
+        m.op == "put" && existing == null && keepsRefusedPuts && Items.deletedFirst(c, m.vaultId, m.itemId) ->
+            Decided(result(m, MutationStatus.REJECTED, reason = WireErrors.ITEM_DELETED_FIRST))
+        // A delete from revision 0 of an item the server has no row for, and no "Delete forever" mark, stores no item and
+        // keeps a mark (spec 03 section 5.1).
+        m.op == "delete" && existing == null && m.baseItemRev == 0L && !Items.purged(c, m.itemId) -> {
+            Items.keepUnheldDelete(c, m.vaultId, m.itemId, p.userId, nowMs)
+            marked += m.vaultId
+            Decided(result(m, MutationStatus.APPLIED))
+        }
         // The files the item names before and after: a file it stops naming starts its day, one it names again keeps.
         m.op == "put" -> s.attachments.tracking(c, m.itemId, nowMs) { applyPut(s, c, m, existing, ring, denied, ledger, nowMs) }
         else -> s.attachments.tracking(c, m.itemId, nowMs) { applyDelete(c, m, existing, ring, ledger, nowMs) }
     }
     val r = decided.result
-    // Journaled: an applied or conflicting outcome on an item that exists now or existed before; a delete of
-    // an item that never existed changes nothing and is answered afresh on a replay.
+    // Journaled: an applied or conflicting outcome on an item that exists now or existed before; a delete of an
+    // item the server has no row for keeps at most its mark (spec 03 section 5.1) and is answered afresh on a replay.
     val journal = (r.status == MutationStatus.APPLIED || r.status == MutationStatus.CONFLICT) && (existing != null || m.op == "put")
     if (journal) {
         val row = JournalRow(
@@ -826,6 +934,8 @@ private fun applyPut(
             "INSERT INTO items(itemId,vaultId,rev,createdAt,updatedAt,deleted,conflict,formatVersion,attachmentIds,blob,blobSize) VALUES(?,?,?,?,?,0,0,?,?,?,?)",
             m.itemId, m.vaultId, rev, nowMs, nowMs, item.formatVersion, encodeIds(item.attachmentIds), item.blob, size,
         )
+        // The item is stored now, so the mark of an earlier delete of it ends: a later delete finds its row.
+        c.exec("DELETE FROM item_unheld_deletes WHERE vaultId=? AND itemId=?", m.vaultId, m.itemId)
         return Decided(result(m, MutationStatus.APPLIED, rev))
     }
     if (item.formatVersion < existing.formatVersion) {
@@ -837,16 +947,16 @@ private fun applyPut(
     val oldSize = existing.blob?.length?.toLong() ?: 0L
     val keeping = Items.keeping(c, existing)
     val delta = size - oldSize + keeping.delta
-    val removed: List<Pair<Long, Long>>
+    val removed: List<Items.Kept>
     if (existing.deleted || size > oldSize) {
         // It grows the item's live content, or brings it back from the trash: refused past the limit.
         if (ledger.admit(m.vaultId, delta, if (existing.deleted) 1 else 0) != null) return reject(WireErrors.QUOTA_EXCEEDED)
         removed = emptyList()
     } else {
         // It does not grow the item: never refused for the limit. To fit, the item's own oldest kept versions go, never
-        // the content it replaces (the newest kept version) and nothing of another item.
+        // the content it replaces (the newest kept version), never a version still owed a copy, and nothing of another item.
         removed = Items.oldestToRemove(keeping.after, ledger.past(m.vaultId, delta))
-        ledger.take(m.vaultId, delta - removed.sumOf { it.second })
+        ledger.take(m.vaultId, delta - removed.sumOf { it.size })
     }
     ring += Items.members(c, m.vaultId)
     val conflict = m.baseItemRev < existing.rev || existing.deleted
@@ -855,7 +965,7 @@ private fun applyPut(
     // put that brings a deleted item back is answered `conflict` (with the deletion's mark) and stored unmarked.
     val marked = conflict && !existing.deleted
     Items.archive(c, existing, nowMs)
-    Items.dropVersions(c, m.itemId, removed.map { it.first })
+    Items.dropVersions(c, m.itemId, removed.map { it.rev })
     val rev = nextRev(c, "item", m.itemId, m.vaultId, nowMs)
     c.exec(
         "UPDATE items SET rev=?, updatedAt=?, deleted=0, conflict=?, formatVersion=?, attachmentIds=?, blob=?, blobSize=? WHERE itemId=?",

@@ -63,15 +63,73 @@ internal class ContentPorts(
     private val checked: (SpaceCheck?) -> Unit = {},
     /** The saves this device keeps to finish, for a backup file ([KeptForBackup]); null when there are none or they cannot be read now. */
     private val keptForBackup: () -> KeptForBackup? = { null },
+    /** The account's note: it holds each backup from its start until its end is known or told ([UnsavedAtLock.backupBegins]). */
+    private val notes: UnsavedAtLock = UnsavedAtLock(),
 ) {
     var csv: CsvSession? = null
     var exporting: ExportSession? = null
+
+    /**
+     * A backup that was handed over as [backup], with no answer by that name yet: its [run] in the account's note, and what it
+     * holds ([made]; null once this content has closed, since only an open page says that).
+     */
+    private class Unanswered(val backup: io.silencelen.andvari.core.client.MadeBackup, val run: BackupRun, var made: ExportMade?)
+
+    /**
+     * Every such backup of this content. Its answer can come after its page has gone, or the content has closed. One that
+     * [exportNotSaved] was called for stays here too: an answer by its name counts after that.
+     */
+    private val unanswered = ArrayList<Unanswered>()
+
+    /** Names a backup made in memory, whose bytes the app lets go before it answers. */
+    private class InMemoryBackup : io.silencelen.andvari.core.client.MadeBackup
 
     /** When the last sync finished (unix ms), for the export's offline line; 0 before the first. */
     var lastSyncedAt = 0L
 
     fun close() {
         csv = null
+        exportGoes()
+        unanswered.forEach { it.made = null }
+    }
+
+    /** The open export goes, and not because the person closed it: a backup of it that stands is told. */
+    fun exportGoes() {
+        exporting?.let(::goesUntold)
+        exporting = null
+    }
+
+    /** The backup of [s], if one stands, goes with nobody told how it ended: the account's note tells it. */
+    private fun goesUntold(s: ExportSession) {
+        val run = s.run ?: return
+        s.run = null
+        run.notes.backupGivenUp(run)
+    }
+
+    /** The person knows how the backup of [s] ended, or stopped it. */
+    private fun known(s: ExportSession) {
+        s.run?.let { it.notes.backupKnown(it) }
+        s.run = null
+    }
+
+    /** The page of [s] says [line], why the backup wasn't saved. It counts as told once it stood on the screen ([failureShown]). */
+    private fun failed(s: ExportSession, line: String) {
+        s.error = line
+        val run = s.run ?: return
+        run.notes.backupNotSaved(run)
+        s.failed = line to ContentController.nextNoticeToken()
+    }
+
+    /** The app reports that the line of [token] ([ExportView.errorToken]) stood on the screen. */
+    fun failureShown(token: Long) {
+        val s = exporting?.takeIf { it.failed?.second == token } ?: return
+        s.failed = null
+        known(s)
+    }
+
+    /** The person closed the export. A backup that was handed over and never answered for is still told; any other they know of. */
+    fun leaveExport() {
+        exporting?.let { s -> if (s.made != null) goesUntold(s) else known(s) }
         exporting = null
     }
 
@@ -334,6 +392,7 @@ internal class ContentPorts(
             s.offlineNote = if (restored) io.silencelen.andvari.core.app.CopyLine.of(io.silencelen.andvari.core.app.CopyKey.RESTORED_EXPORT_NOTE).english
             else ExportCopy.offline(lastSyncedAt.takeIf { it > 0 }?.let(ContentCopy::day))
         }
+        exporting?.let(::goesUntold)
         exporting = s
     }
 
@@ -356,7 +415,10 @@ internal class ContentPorts(
             val order = s.order().toSet()
             val held = all.filter { it.vaultId in order }
             val counts = all.groupingBy { it.vaultId }.eachCount()
-            exportView(s, null, 0, held.size, ExportPlanner.planAttachments(held), counts, host::vaultChoiceOwner, ExportPlanner.planAttachments(held, null, null))
+            exportView(s, null, 0, held.size, ExportPlanner.planAttachments(held), counts, host::vaultChoiceOwner, ExportPlanner.planAttachments(held, null, null)).copy(
+                lastBackup = if (s.busy || s.made != null || s.error != null || s.done != null) null else notes.untold().backupLine?.english,
+                errorToken = s.failed?.takeIf { it.first == s.error }?.second,
+            )
         }
     }
 
@@ -387,6 +449,7 @@ internal class ContentPorts(
         val whole = whole(orderedItems(s.order()))
         val docs = whole.items.map { it.doc }
         val refusal = when {
+            host.deletionUnderWay() -> ExportCopy.ACCOUNT_BEING_DELETED
             // A CSV has no place to name an item it leaves out: one that does not open stops the file.
             whole.leftOut.isNotEmpty() -> ExportCopy.CSV_ITEM_UNOPENED
             docs.none { it.type == "login" } -> ExportCopy.NOTHING_TO_EXPORT
@@ -417,6 +480,7 @@ internal class ContentPorts(
         val s = exporting?.takeIf { it.kind == ExportKind.BACKUP && !it.busy } ?: return null
         s.done = null
         val refusal = when {
+            host.deletionUnderWay() -> ExportCopy.ACCOUNT_BEING_DELETED
             passphrase.isEmpty() -> ExportCopy.PASSPHRASE_REQUIRED
             passphrase != confirm -> ExportCopy.PASSPHRASES_DIFFER
             Strength.estimateStrength(passphrase) < Strength.BACKUP_FLOOR -> ExportCopy.PASSPHRASE_WEAK
@@ -427,10 +491,31 @@ internal class ContentPorts(
             s.error = refusal
             return null
         }
+        // The page said why the last one failed, or nobody ever answered for it: only the second is still told.
+        if (s.failed != null) known(s) else goesUntold(s)
+        s.failed = null
+        s.made = null
+        s.run = notes.backupBegins()
         s.busy = true
         s.error = null
         published()
         return s
+    }
+
+    /** The file of [s]'s backup goes to the app now, as [backup]: from here on, only the app's answer says how it ended. */
+    private fun handedOver(s: ExportSession, made: ExportMade, backup: io.silencelen.andvari.core.client.MadeBackup) {
+        s.made = made
+        val run = s.run ?: return
+        run.notes.backupHandedOver(run)
+        unanswered.add(Unanswered(backup, run, made))
+    }
+
+    /** The writer of [s]'s backup is through. With no file, the page says why, or, where it says nothing (a cancel), the note tells it. */
+    private fun backupEnds(s: ExportSession) {
+        s.busy = false
+        if (s.made != null || s.run == null) return
+        val line = s.error
+        if (line != null) failed(s, line) else goesUntold(s)
     }
 
     /**
@@ -451,15 +536,21 @@ internal class ContentPorts(
                 made.second.delete()
                 return null
             }
-            s.made = made.first
+            handedOver(s, made.first, made.second)
             return made.second
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (exporting === s) s.error = if (e is BackupVerifyException) ExportCopy.VERIFY_FAILED else ContentCopy.SOMETHING_WENT_WRONG
+            if (exporting === s) {
+                s.error = when (e) {
+                    is BackupVerifyException -> ExportCopy.VERIFY_FAILED
+                    is io.silencelen.andvari.core.client.BackupNotOnDiskException -> ExportCopy.WRITE_FAILED
+                    else -> ContentCopy.SOMETHING_WENT_WRONG
+                }
+            }
             return null
         } finally {
-            s.busy = false
+            backupEnds(s)
         }
     }
 
@@ -471,21 +562,48 @@ internal class ContentPorts(
                 made.second.fill(0)
                 return null
             }
-            s.made = made.first
-            return ExportFile("andvari-backup-${exportDate()}.andvari", made.second, made.first.leftOut)
+            val backup = InMemoryBackup()
+            handedOver(s, made.first, backup)
+            return ExportFile("andvari-backup-${exportDate()}.andvari", made.second, made.first.leftOut, backup)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (exporting === s) s.error = if (e is BackupVerifyException) ExportCopy.VERIFY_FAILED else ContentCopy.SOMETHING_WENT_WRONG
             return null
         } finally {
-            s.busy = false
+            backupEnds(s)
         }
     }
 
     fun exportSaved(fileName: String, folder: String) {
         val s = exporting ?: return
         val made = s.made ?: return
+        s.run?.let { run ->
+            unanswered.removeAll { it.run === run }
+            run.notes.backupSaved(run)
+        }
+        saidSaved(s, made, fileName, folder)
+    }
+
+    /**
+     * The app's answer for [backup], as it was handed over: it was saved. It counts for that backup alone, whatever happened
+     * to its page or to this content meanwhile. Where its page is still open, the page says it.
+     */
+    fun backupSaved(backup: io.silencelen.andvari.core.client.MadeBackup, fileName: String, folder: String) {
+        val b = answered(backup) ?: return
+        b.run.notes.backupSaved(b.run)
+        val made = b.made ?: return
+        exporting?.takeIf { it.run === b.run }?.let { saidSaved(it, made, fileName, folder) }
+    }
+
+    /** The backup handed over as [backup], which has its answer now; null where it had one, or this content never made it. */
+    private fun answered(backup: io.silencelen.andvari.core.client.MadeBackup): Unanswered? =
+        unanswered.firstOrNull { it.backup === backup }?.also { unanswered.remove(it) }
+
+    /** The page of [s] says where the file was saved, and what it holds ([made]). */
+    private fun saidSaved(s: ExportSession, made: ExportMade, fileName: String, folder: String) {
+        s.run = null
+        s.failed = null
         s.made = null
         s.error = null
         s.done = when (s.kind) {
@@ -499,8 +617,22 @@ internal class ContentPorts(
 
     fun exportNotSaved(written: Boolean) {
         val s = exporting ?: return
+        // A backup that is being made was not handed over yet, so this can't be about it.
+        if (s.busy) return
         s.made = null
-        s.error = if (written) ExportCopy.READ_BACK_FAILED else ExportCopy.WRITE_FAILED
+        failed(s, if (written) ExportCopy.READ_BACK_FAILED else ExportCopy.WRITE_FAILED)
+    }
+
+    /** The app's answer for [backup], as [backupSaved]: it wasn't saved. */
+    fun backupNotSaved(backup: io.silencelen.andvari.core.client.MadeBackup, written: Boolean) {
+        val b = answered(backup) ?: return
+        val s = exporting?.takeIf { it.run === b.run }
+        if (s == null) {
+            b.run.notes.backupNotSaved(b.run)
+            return
+        }
+        s.made = null
+        failed(s, if (written) ExportCopy.READ_BACK_FAILED else ExportCopy.WRITE_FAILED)
     }
 
     /** What a backup of the export [s] holds, made now: the vault lines, the items, and the plan of their files. */
@@ -640,8 +772,10 @@ internal class ContentPorts(
                 // Every part is in the container now: the parts file goes before the check.
                 parts.delete()
                 // Opened again from what was WRITTEN, under the same passphrase (spec 07 §2.6): only a backup that opens leaves.
+                // Before the check: a file that the disk doesn't take is a failed write, not a backup that doesn't open.
+                val written = out.source()
                 val opened = try {
-                    Backup.open(crypto, passphrase, out.source())
+                    Backup.open(crypto, passphrase, written)
                 } catch (e: Exception) {
                     throw BackupVerifyException()
                 }

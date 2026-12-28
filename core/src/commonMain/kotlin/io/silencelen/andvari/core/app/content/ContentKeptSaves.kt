@@ -144,7 +144,7 @@ internal class KeptRefusal(val reason: String? = null, val status: Int = 0) {
  * its removal of a record it could not read (only while that record is still there as read), and the stores take it for their whole-record deletes of the kept saves and their files ([ContentStores.drop],
  * [ContentStores.dropAtRest]). A keep that read the list before such a delete writes before it, never after it. Taken
  * inside the key guard of the account where the path holds that, never around it, and before any lock of the stores;
- * nothing under it waits.
+ * nothing under it waits for anything but the disk.
  */
 internal val keptSavesLock = kotlinx.atomicfu.locks.SynchronizedObject()
 
@@ -166,8 +166,8 @@ internal class ContentKeptSaves(
     /**
      * Held by every read-modify-write of the kept saves ([keep], [forget]): the press, the save's queue, the finish, the
      * policy's wipe and its attempt, the sign-out. Always taken inside the account's key guard, the lock the keys' wipe
-     * takes ([LocalRecords.held]), never around it, and nothing under it waits. It is [keptSavesLock], which the
-     * stores also take for their whole-record deletes of the kept saves and their files.
+     * takes ([LocalRecords.held]), never around it, and nothing under it waits for anything but the disk. It is
+     * [keptSavesLock], which the stores also take for their whole-record deletes of the kept saves and their files.
      */
     private val lock = keptSavesLock
 

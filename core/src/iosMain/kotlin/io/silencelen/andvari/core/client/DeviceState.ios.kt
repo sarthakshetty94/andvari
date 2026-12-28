@@ -2,6 +2,7 @@
 
 package io.silencelen.andvari.core.client
 
+import io.silencelen.andvari.core.ios.syncFolder
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import platform.Foundation.NSDataWritingAtomic
@@ -43,5 +44,6 @@ private class IosDeviceStateFile(private val dir: String) : DeviceStateFile {
         val data = NSString.create(string = text).dataUsingEncoding(NSUTF8StringEncoding) ?: error("could not encode ${JsonDeviceState.FILE_NAME}")
         val ok = data.writeToFile(path, options = NSDataWritingAtomic or NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication, error = null)
         check(ok) { "could not write ${JsonDeviceState.FILE_NAME}" }
+        syncFolder(dir)
     }
 }

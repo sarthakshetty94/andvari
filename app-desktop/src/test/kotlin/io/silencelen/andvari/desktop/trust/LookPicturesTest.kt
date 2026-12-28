@@ -5,6 +5,7 @@ package io.silencelen.andvari.desktop.trust
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -33,6 +34,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Surface as SkiaSurface
+import java.awt.EventQueue
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertNotNull
@@ -122,12 +124,18 @@ class LookPicturesTest {
 }
 
 /**
- * The vault window holding the demo vault, drawn off screen in [mode] in a window of [widthPx] x [heightPx] pixels. The
- * scene is the one ImageComposeScene builds, with a platform that tells which semantics owners the window has, so a test
- * can read the lines drawn and where a tagged node lies, open a row, a button or a bar icon as a click does, press a key
- * and type into the vault's search.
+ * A window drawn off screen in [mode], [widthPx] x [heightPx] pixels: the vault window holding the demo vault, or the page
+ * a test gives as [content]. The scene is the one ImageComposeScene builds, with a platform that tells which semantics
+ * owners the window has, so a test can read the lines drawn and where a tagged node lies, open a row, a button or a bar
+ * icon as a click does, press a key and type into the vault's search. The scene is made, drawn, asked for its nodes and
+ * sent its clicks, keys and text on the window's thread ([onWindowThread]).
  */
-internal class LookWindow(mode: ThemeMode, private val widthPx: Int, private val heightPx: Int) {
+internal class LookWindow(
+    mode: ThemeMode,
+    private val widthPx: Int,
+    private val heightPx: Int,
+    content: @Composable (TrustModel) -> Unit = { TrustApp(it, null, "log") },
+) {
     private val api = FakeDesktopAppApi().also { DemoVault.build(it) }
     val model = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { 0L }).also { it.onSnapshot(api.snapshot) }
     private val owners = LinkedHashSet<SemanticsOwner>()
@@ -146,33 +154,51 @@ internal class LookWindow(mode: ThemeMode, private val widthPx: Int, private val
             override fun onLayoutChange(semanticsOwner: SemanticsOwner, semanticsNodeId: Int) {}
         }
     }
-    private val scene = CanvasLayersComposeScene(
-        Density(1f),
-        LayoutDirection.Ltr,
-        IntSize(widthPx, heightPx),
-        Dispatchers.Unconfined,
-        object : ComposeSceneContext {
-            override val platformContext: PlatformContext = platform
-        },
-        {},
-    )
+    private val scene = onWindowThread {
+        CanvasLayersComposeScene(
+            Density(1f),
+            LayoutDirection.Ltr,
+            IntSize(widthPx, heightPx),
+            Dispatchers.Unconfined,
+            object : ComposeSceneContext {
+                override val platformContext: PlatformContext = platform
+            },
+            {},
+        )
+    }
     private val surface = SkiaSurface.makeRasterN32Premul(widthPx, heightPx)
     private var t = 0L
 
     init {
-        scene.setContent {
-            AndvariDesktopTheme(mode) { Surface { Column(Modifier.fillMaxSize()) { TrustApp(model, null, "log") } } }
+        onWindowThread {
+            scene.setContent {
+                AndvariDesktopTheme(mode) { Surface { Column(Modifier.fillMaxSize()) { content(model) } } }
+            }
         }
     }
 
-    /** A few frames, so what changed is laid out and drawn. */
-    fun frames() = repeat(4) {
-        t += 50_000_000L
-        surface.canvas.clear(0)
-        scene.render(surface.canvas.asComposeCanvas(), t)
+    /**
+     * Runs [step] on the window's thread, Java's event thread, and gives what it gave or throws what it threw. A desktop
+     * app draws and hears its keys there, and Compose hands changes on to the page from there. A change that another
+     * thread makes while Compose does that can be lost: the page never draws it ([AKeyPressedWhileAChangeIsOnItsWayTest]).
+     */
+    private fun <T> onWindowThread(step: () -> T): T {
+        if (EventQueue.isDispatchThread()) return step()
+        var result: Result<T>? = null
+        EventQueue.invokeAndWait { result = runCatching(step) }
+        return assertNotNull(result, "the window's thread ran the step").getOrThrow()
     }
 
-    fun nodes(merged: Boolean): List<SemanticsNode> = owners.toList().flatMap { it.getAllSemanticsNodes(mergingEnabled = merged) }
+    /** A few frames, so what changed is laid out and drawn. */
+    fun frames() = onWindowThread {
+        repeat(4) {
+            t += 50_000_000L
+            surface.canvas.clear(0)
+            scene.render(surface.canvas.asComposeCanvas(), t)
+        }
+    }
+
+    fun nodes(merged: Boolean): List<SemanticsNode> = onWindowThread { owners.toList().flatMap { it.getAllSemanticsNodes(mergingEnabled = merged) } }
 
     /** Every line of text inside the window now, top first, with its top in pixels. */
     fun shownNow(): List<Pair<Int, String>> = nodes(merged = false)
@@ -198,7 +224,7 @@ internal class LookWindow(mode: ThemeMode, private val widthPx: Int, private val
      * Opens what shows [name], as a click on it does: the row or the button whose words are [name], else the icon [name]
      * describes (the bar's Settings, Sharing, Trash or Password health).
      */
-    fun open(name: String) {
+    fun open(name: String): Unit = onWindowThread {
         val clickable = nodes(merged = true).filter { it.config.getOrNull(SemanticsActions.OnClick) != null }
         val target = clickable.firstOrNull { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == name } }
             ?: clickable.firstOrNull { n -> n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == name } }
@@ -206,13 +232,13 @@ internal class LookWindow(mode: ThemeMode, private val widthPx: Int, private val
     }
 
     /** Presses [key]: a key down and a key up sent to the scene. What it changed is read only after [settle]. */
-    fun press(key: Key) {
+    fun press(key: Key): Unit = onWindowThread {
         scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyDown))
         scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyUp))
     }
 
     /** Types [text] into the vault's search field through its SetText action. What it changed is read only after [settle]. */
-    fun type(text: String) {
+    fun type(text: String): Unit = onWindowThread {
         val search = UiText.ph(Placeholder.VAULT_SEARCH).shown()
         val fields = nodes(merged = true).filter { it.config.getOrNull(SemanticsActions.SetText) != null }
         val field = fields.firstOrNull { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == search } } ?: fields.singleOrNull()
@@ -221,9 +247,9 @@ internal class LookWindow(mode: ThemeMode, private val widthPx: Int, private val
 
     /** A press is made outside the scene: waits until the window draws what it changed. */
     fun settle(what: String, ready: (List<String>) -> Boolean) =
-        Settle.screen(what, { frames() }, { shownNow().map { it.second } }, { scene.hasInvalidations() }, ready)
+        Settle.screen(what, { frames() }, { shownNow().map { it.second } }, { onWindowThread { scene.hasInvalidations() } }, ready)
 
-    fun close() = scene.close()
+    fun close() = onWindowThread { scene.close() }
 
     private fun textOf(n: SemanticsNode): String? =
         (n.config.getOrNull(SemanticsProperties.Text).orEmpty() + listOfNotNull(n.config.getOrNull(SemanticsProperties.EditableText)))

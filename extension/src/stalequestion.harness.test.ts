@@ -11,6 +11,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { reached, settle } from "./testing/bgharness.ts";
+import { noListOfKnownLogins } from "./testing/conflictkit.ts";
 import { CopyRig, ELSEWHERE_NOTES, ELSEWHERE_PW, ITEM_NAME, SAVED_HERE_PW, SITE, TAB, type Doc, type Mutation, type Row } from "./testing/copyfilesrig.ts";
 
 const WINDOW = 1;
@@ -63,19 +64,19 @@ async function pressLogin(rig: CopyRig, place: Place, offerSeq: number): Promise
 }
 
 /** A newer expiry caught on the page: the question is that card's Update. Answers the number its press carries. */
-async function askCard(rig: CopyRig, place: Place, cardId: string): Promise<number | undefined> {
+async function askCard(rig: CopyRig, place: Place, cardId: string): Promise<number> {
   const toolbar = place === "popup" ? { toolbarOnly: true } : {};
   const caught = await rig.w.page({ type: "captureCard", fields: CAUGHT_CARD, ...toolbar }, TAB, SITE);
   assert.equal(caught?.pending?.updatesItemId, cardId, `rig: the question is the saved card's Update: ${JSON.stringify(caught)}`);
   await settle(40);
-  if (place === "page") return undefined;
+  if (place === "page") return caught.pending.seq as number;
   const view = await rig.w.popup({ type: "pendingCardSaveView", windowId: WINDOW });
   assert.equal(typeof view?.pending?.seq, "number", `rig: the question stands in the toolbar popup: ${JSON.stringify(view)}`);
   return view.pending.seq as number;
 }
-async function pressCard(rig: CopyRig, place: Place, seq: number | undefined): Promise<any> {
-  const press = { type: "resolvePendingCardSave", action: "save" };
-  const answer = place === "page" ? await rig.w.page(press, TAB, SITE) : await rig.w.popup({ ...press, seq, windowId: WINDOW });
+async function pressCard(rig: CopyRig, place: Place, seq: number): Promise<any> {
+  const press = { type: "resolvePendingCardSave", action: "save", seq };
+  const answer = place === "page" ? await rig.w.page(press, TAB, SITE) : await rig.w.popup({ ...press, windowId: WINDOW });
   await landed(rig);
   return answer;
 }
@@ -296,17 +297,20 @@ async function pressOnly(rig: CopyRig, offerSeq: number): Promise<any> {
 
 // ---- a lock ----
 
-async function caughtWhileLocked(rig: CopyRig): Promise<void> {
+/** With [asks], the page draws a banner for it, as it does after a start of the browser. The number of that banner. */
+async function caughtWhileLocked(rig: CopyRig, asks = false): Promise<number | undefined> {
   await rig.w.popup({ type: "lock" });
   await settle(40);
+  if (asks) noListOfKnownLogins(rig);
   const caught = await rig.w.page({ type: "capturedCredential", username: "alice", password: SAVED_HERE_PW }, TAB, SITE);
-  assert.equal(caught?.ok, true, `rig: the login is caught while locked: ${JSON.stringify(caught)}`);
+  assert.deepEqual([caught?.ok, caught?.pending !== undefined], [true, asks], `rig: the login is caught while locked: ${JSON.stringify(caught)}`);
+  return caught.pending?.offerSeq;
 }
 
 for (const pressed of [false, true]) {
   withRig(`a login caught while andvari was locked${pressed ? ", its Save pressed then too," : ""} is offered as an Update at the unlock, and another device then changes the password: the question offered again keeps both passwords`, async (rig) => {
-    await caughtWhileLocked(rig);
-    if (pressed) assert.equal((await pressOnly(rig, 1))?.code, "locked", "rig: the Save pressed while locked is kept for the unlock");
+    const drawn = await caughtWhileLocked(rig, pressed);
+    if (pressed) assert.equal((await pressOnly(rig, drawn!))?.code, "locked", "rig: the Save pressed while locked is kept for the unlock");
     await unlock(rig);
     assert.equal((await standing(rig))?.updatesItemId, rig.x, "rig: the unlock offers that login's Update");
     const asked = await loginNumber(rig, "page");
@@ -502,11 +506,11 @@ withRig("control: the second press's own save never reaches the server, and andv
 
 withCard("a card's Update never reaches the server and gets no answer, and another device changes the card: the second press goes under the same id from the same revision, and both are kept", async (rig, cardId) => {
   const first = dropNextPut(rig, cardId);
-  await askCard(rig, "page", cardId);
-  const none = await pressCard(rig, "page", undefined);
+  const asked = await askCard(rig, "page", cardId);
+  const none = await pressCard(rig, "page", asked);
   assert.deepEqual([none?.ok === true, first.length], [false, 1], `rig: the first press got no answer: ${JSON.stringify(none)}`);
   await cardChangedElsewhere(rig, cardId);
-  const answer = await pressCard(rig, "page", undefined);
+  const answer = await pressCard(rig, "page", asked);
   assert.deepEqual(holdsCards(rig, cardId), BOTH_CARDS, said(rig, answer));
   assert.deepEqual(putsOf(rig, cardId).map(under), [under(first[0])], "one save of the card, under the first press's id and from its revision");
 });
@@ -514,25 +518,25 @@ withCard("a card's Update never reaches the server and gets no answer, and anoth
 for (const changed of [true, false]) {
   const then = changed ? "and another device then changes the card: that device's card is kept, and no copy is made of this browser's own save" : "and a pull finds it: the press makes no copy of it";
   withCard(`${changed ? "" : "control: "}another tab's save of the card lands after the question, its answer is lost, ${then}`, async (rig, cardId) => {
-    await askCard(rig, "page", cardId);
+    const asked = await askCard(rig, "page", cardId);
     rig.made.world.tabs.set(TAB + 1, { id: TAB + 1, windowId: WINDOW + 1, url: `${SITE}/pay`, active: true });
     const other = await rig.w.page({ type: "captureCard", fields: { ...CARD, expYear: "2033" } }, TAB + 1, SITE);
     assert.equal(other?.pending?.updatesItemId, cardId, `rig: the other tab asks over the same card: ${JSON.stringify(other)}`);
     loseNextAnswer(rig, cardId);
-    await rig.w.page({ type: "resolvePendingCardSave", action: "save" }, TAB + 1, SITE);
+    await rig.w.page({ type: "resolvePendingCardSave", action: "save", seq: other.pending.seq }, TAB + 1, SITE);
     await settle(80);
     assert.equal(holdsCards(rig, cardId).card, "12/2033 CAROL C", "rig: that save landed");
     if (changed) await cardChangedElsewhere(rig, cardId);
     else await rig.sync();
-    const answer = await pressCard(rig, "page", undefined);
+    const answer = await pressCard(rig, "page", asked);
     assert.deepEqual(holdsCards(rig, cardId), changed ? BOTH_CARDS : { card: CAUGHT_TEXT, others: [] }, said(rig, answer));
   });
 }
 
 withCard("control: another device saves the very values the card's question holds: the press makes no copy of them", async (rig, cardId) => {
-  await askCard(rig, "page", cardId);
+  const asked = await askCard(rig, "page", cardId);
   await cardChangedElsewhere(rig, cardId, CAUGHT_CARD);
-  const answer = await pressCard(rig, "page", undefined);
+  const answer = await pressCard(rig, "page", asked);
   assert.deepEqual(holdsCards(rig, cardId), { card: CAUGHT_TEXT, others: [] }, said(rig, answer));
 });
 
@@ -578,17 +582,18 @@ withRig("control: the login is deleted elsewhere after the question: the press s
 });
 
 withCard("control: the card is deleted elsewhere after the question: the press saves a new card, and the deleted one stays deleted", async (rig, cardId) => {
-  await askCard(rig, "page", cardId);
+  const asked = await askCard(rig, "page", cardId);
   deletedElsewhere(rig, cardId);
   await rig.sync();
-  const answer = await pressCard(rig, "page", undefined);
+  const answer = await pressCard(rig, "page", asked);
   assert.deepEqual(holdsCards(rig, cardId), { card: "(deleted)", others: [CAUGHT_TEXT] }, said(rig, answer));
 });
 
 withRig("another device changes the password, and a banner drawn earlier for the same question is pressed: the question is drawn again, and its press keeps both passwords", async (rig) => {
-  const asked = await askLogin(rig, "page");
+  const drawn = await askLogin(rig, "page");
+  assert.ok((await askLogin(rig, "page")) !== drawn, "rig: the site sends the form again, and the question has a new number");
   await passwordChangedElsewhere(rig, ELSEWHERE_PW);
-  const older = await pressOnly(rig, asked - 1);
+  const older = await pressOnly(rig, drawn);
   assert.deepEqual([older?.ok, older?.pending?.updatesItemId], [false, rig.x], `rig: nothing is written and the question is handed back: ${JSON.stringify(older)}`);
   const answer = await pressLogin(rig, "page", older.pending.offerSeq);
   assert.deepEqual(holds(rig), BOTH, said(rig, answer));
@@ -603,8 +608,11 @@ withRig("the form is sent again after another device changed the password: it is
 
 withCard("control: neither a page nor the popup is told a revision", async (rig, cardId) => {
   const told: unknown[] = [];
-  told.push(await rig.w.page({ type: "capturedCredential", username: "alice", password: SAVED_HERE_PW, toolbarOnly: true }, TAB, SITE));
-  told.push(await standing(rig), await rig.w.popup({ type: "pendingSave", windowId: WINDOW }), await pressOnly(rig, 1));
+  const caught = (): Promise<any> => rig.w.page({ type: "capturedCredential", username: "alice", password: SAVED_HERE_PW, toolbarOnly: true }, TAB, SITE);
+  const drawn = await caught();
+  told.push(drawn, await caught()); // sent again: the press below is on the older banner, so it is handed the question that stands
+  told.push(await standing(rig), await rig.w.popup({ type: "pendingSave", windowId: WINDOW }), await pressOnly(rig, drawn?.pending?.offerSeq));
+  assert.ok((told.at(-1) as any)?.pending, "rig: that press is answered with the question");
   told.push(await rig.w.page({ type: "captureCard", fields: CAUGHT_CARD, toolbarOnly: true }, TAB, SITE), await rig.w.popup({ type: "pendingCardSaveView", windowId: WINDOW }));
   told.push(rig.made.world.tabMessages);
   const text = JSON.stringify(told);

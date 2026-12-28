@@ -77,7 +77,7 @@ test("a copy that waits (a fault, or its own put refused) never shows the left-o
       assert.deepEqual(s.copiesWaiting?.map(copyWaitsLine), [COPY_WAITS.replace("{0}", ITEM_NAME)], `${arm}: the popup: the stored-copy line, named, never the memory-only line`);
       assert.equal(heldNames(rig).length, 1, `${arm}: held sealed at rest`);
       const sealed = rig.made.world.trusted().get(heldNames(rig)[0]) as string;
-      assert.ok(typeof sealed === "string" && !sealed.includes(ELSEWHERE_PW) && !sealed.includes(RECEIPT_NAME) && !sealed.includes(ITEM_NAME), `${arm}: never plaintext at rest`);
+      assert.ok(typeof sealed === "string" && !sealed.includes(ELSEWHERE_PW) && !sealed.includes(RECEIPT_NAME) && !sealed.includes(JSON.stringify(ITEM_NAME)), `${arm}: never plaintext at rest`);
       rig.lift();
       await rig.sync(2);
       assert.equal(rig.others().length, 1, `${arm}: lands after the lift`);

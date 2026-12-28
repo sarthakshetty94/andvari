@@ -681,10 +681,12 @@ class RestoredJumpFormTest {
     // 9. One step.
 
     /**
-     * The jump's row, the jump's number in `meta` (over the number an earlier run left there) and the record, each made to
-     * fail by a trigger: the command fails and every table is as it was, the earlier number included.
+     * A put-back file holding a trigger on the table of the jump's row, or on `meta`, where the jump's number (over the
+     * number an earlier run left there) and the record go: the command refuses the file before anything in it runs, and
+     * every table is as it was, the earlier number included. Each of those writes failing is the server's own test
+     * (PutBackJumpWritesFailTest), through a hook for tests that this module can't reach.
      */
-    @Test fun aFailureOfTheJumpsWritesLeavesEveryTableAsItWas() = world {
+    @Test fun aPutBackFileWithATriggerIsRefusedAndEveryTableIsAsItWas() = world {
         operator()
         member("alice")
         originListener("kept copies")
@@ -693,9 +695,9 @@ class RestoredJumpFormTest {
         a.synced()
         val snapshot = takeSnapshot()
         val triggers = listOf(
-            "counterRow" to "CREATE TRIGGER t BEFORE INSERT ON changes WHEN NEW.kind='counter' BEGIN SELECT RAISE(ABORT,'test: counter row'); END",
-            "record" to "CREATE TRIGGER t BEFORE INSERT ON meta WHEN NEW.key='${RestoredStart.RECORD_KEY}' BEGIN SELECT RAISE(ABORT,'test: record'); END",
-            "lastJump" to "CREATE TRIGGER t BEFORE UPDATE ON meta WHEN NEW.key='${RestoredStart.LAST_JUMP_KEY}' BEGIN SELECT RAISE(ABORT,'test: last jump'); END",
+            "counterRow" to "CREATE TRIGGER t BEFORE INSERT ON changes WHEN NEW.kind='counter' BEGIN SELECT 1; END",
+            "record" to "CREATE TRIGGER t BEFORE INSERT ON meta WHEN NEW.key='${RestoredStart.RECORD_KEY}' BEGIN SELECT 1; END",
+            "lastJump" to "CREATE TRIGGER t BEFORE UPDATE ON meta WHEN NEW.key='${RestoredStart.LAST_JUMP_KEY}' BEGIN SELECT 1; END",
         )
         val earlier = 7 * step
         for ((label, trigger) in triggers) {
@@ -707,7 +709,7 @@ class RestoredJumpFormTest {
             val before = open(db.path) { it.everything() }
             val r = adminRestored(env)
             assertEquals(1, r.code, "$label: ${r.out} ${r.err}")
-            assertTrue("test: " in r.err && r.err.trim().endsWith("nothing was changed"), "$label: ${r.err}")
+            assertTrue("holds something that this version of andvari doesn't know, or knows in another form (trigger t)" in r.err && "nothing was changed" in r.err, "$label: ${r.err}")
             assertEquals(before, open(db.path) { it.everything() }, "$label: nothing changed in any table")
             assertEquals(earlier, lastJumpRow(db.path), "$label: the earlier run's number is as it was")
         }
@@ -874,9 +876,10 @@ class RestoredJumpFormTest {
 
     /**
      * A run refused after it read the host's clock and changed nothing (the database's counter above the cap, the clock's
-     * term above it, both; each of the jump's writes failing; a database of another baseline) prints no clock line: it
-     * prints nothing, and the line is not among what it says on stderr either. (Every refusal of the command any case
-     * reaches is held to the same by [adminRestored].)
+     * term above it, both; a database of another baseline), and a run refused before it (a put-back file holding a
+     * trigger: the rows counterRow, record and lastJump; each of the jump's writes failing is the server's own test,
+     * PutBackJumpWritesFailTest) prints no clock line: it prints nothing, and the line is not among what it says on stderr
+     * either. (Every refusal of the command any case reaches is held to the same by [adminRestored].)
      */
     @Test fun aRefusedRunPrintsNoClockLine() = world {
         operator()

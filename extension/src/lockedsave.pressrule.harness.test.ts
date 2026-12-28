@@ -12,6 +12,7 @@ import { bannerLine, offerLoginHost, pressOf, updatesLogin } from "./testing/loc
 import {
   FORUM,
   newestUpdateOffer,
+  offersSince,
   pressSaveWhileLocked,
   putsSince,
   restartedWithShop,
@@ -103,7 +104,7 @@ test("the locked banner pressed after the vault opened and before the unlock re-
   assertShopUntouched(made, n, "after the unlock finished");
   assert.deepEqual(toastsSince(world, from), [], "and no saved toast");
 
-  const fresh = newestUpdateOffer(world, from, shopId, late);
+  const fresh = newestUpdateOffer([late?.pending, ...offersSince(world, from)], shopId);
   assertNamesTheShop(fresh, shopId);
   const r = await w.page(pressOf(fresh), TAB, SHOP);
   assert.equal(r?.ok, true, JSON.stringify(r));
@@ -151,7 +152,7 @@ test("a sibling host: the locked banner pressed after the vault opened and befor
   assertShopUntouched(made, n, "after the unlock finished");
   assert.deepEqual(toastsSince(world, from), [], "and no saved toast");
 
-  const fresh = newestUpdateOffer(world, from, shopId, late);
+  const fresh = newestUpdateOffer([late?.pending, ...offersSince(world, from)], shopId);
   assertNamesTheShop(fresh, shopId);
   const r = await w.page(pressOf(fresh), TAB, FORUM);
   assert.equal(r?.ok, true, JSON.stringify(r));

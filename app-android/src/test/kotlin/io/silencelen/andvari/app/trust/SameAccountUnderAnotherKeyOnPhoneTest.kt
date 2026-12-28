@@ -699,7 +699,7 @@ class SameAccountUnderAnotherKeyOnPhoneTest {
         assertNull(d.snapshot.earlierAccount)
         val keptU = SessionKeeper.EARLIER_IDENTITY_PREFIX + server.origin + "|" + u
         assertNotNull(phone.state.get(keptU), "U's key stays on record")
-        m.step { entry.dismissNotice(first) }
+        m.step { entry.dismissAccountDeletedNotice(first) }
 
         // U served under another key: refused, no offer.
         sameIdOtherKey(server, u)

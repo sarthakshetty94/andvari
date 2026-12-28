@@ -20,6 +20,7 @@ import {
   POSTURE_UNAVAILABLE,
 } from "./copy";
 import { Field } from "./Field";
+import { shownName } from "./itemtext";
 import { Announcer, Msg } from "./Msg";
 import { RecoveryPostureCard } from "./RecoveryPostureCard";
 import { passwordChangeText } from "./reauthtext";
@@ -114,11 +115,11 @@ export function EscrowPrompt({ settings, shared, storage = browserStorage }: { s
     <div className={`msg ${unsigned ? "err" : "info"} top-prompt`} style={{ display: "block" }} role="alert">
       {unsigned ? (
         <>
-          <strong>{fill(ESCROW_UNSIGNED_TITLE, name, prompt.origin)}</strong>
+          <strong>{fill(ESCROW_UNSIGNED_TITLE, shownName(name), prompt.origin)}</strong>
           <p>{ESCROW_UNSIGNED_BODY}</p>
         </>
       ) : (
-        <strong>{fill(ESCROW_KEEP_QUESTION, name, prompt.origin)}</strong>
+        <strong>{fill(ESCROW_KEEP_QUESTION, shownName(name), prompt.origin)}</strong>
       )}
       {err && <Msg kind="err">{err}</Msg>}
       <Field label="Master password">

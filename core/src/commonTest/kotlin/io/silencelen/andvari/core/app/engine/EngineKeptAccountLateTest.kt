@@ -92,11 +92,22 @@ class EngineKeptAccountLateTest {
     /** Cache files that are only recorded. */
     private class Files : VaultCacheFiles {
         val deleted = ArrayList<String>()
-        override fun open(fileName: String, userId: String): VaultCache = InMemoryVaultCache()
+        /** The names of the files that an opening made and no deletion has taken since. */
+        private val made = HashSet<String>()
+        override fun open(fileName: String, userId: String): VaultCache = InMemoryVaultCache().also { made += fileName }
         override fun delete(fileName: String): Boolean {
             deleted += fileName
+            made -= fileName
             return true
         }
+        /** As a platform's check of its files: a copy may be at rest where a file of that name was made and not deleted since. */
+        override fun copyMayBeAtRest(fileName: String): Boolean? = fileName in made
+        /** As a platform reads the mark of a stop: a name with no file reads false, and no file is opened or made for it. */
+        override fun stopMarked(fileName: String, userId: String): Boolean? =
+            if (fileName in made) super.stopMarked(fileName, userId) else false
+        /** As a platform reads the changes that wait in a file: a name with no file reads false, and no file is opened or made for it. */
+        override fun holdsUnsent(fileName: String, userId: String): Boolean? =
+            if (fileName in made) super.holdsUnsent(fileName, userId) else false
     }
 
     /** The platform's files for the content's kept records (its waiting changes among them). */

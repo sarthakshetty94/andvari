@@ -579,7 +579,7 @@ class IphoneSettingsServerTest {
         lines.forEachIndexed { i, line ->
             val row = b.line(lineIds[i])
             assertEquals(IphoneText.of(line).shown(), row.text.shown(), "line ${i + 1}")
-            assertEquals(IphoneLineLook.ERROR, row.look, "line ${i + 1}: the error look")
+            assertEquals(IphoneLineLook.PLAIN, row.look, "line ${i + 1}: the plain look")
         }
         assertEquals(inst.label.name.ifEmpty { inst.label.origin }, b.line(SettingsServerBed.Q_NAME).text.shown(), "the name, else the address")
         assertEquals(IphonePressStyle.DANGER, b.row<IphoneRow.Press>(SettingsServerBed.YES).style, "the yes as elsewhere")

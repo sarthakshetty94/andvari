@@ -503,6 +503,12 @@ internal abstract class RestoreTestKit {
             return null
         }
 
+        /** The keyboard's focus goes through what the dialog over the page says, from the top. */
+        fun goesThroughTheWords() = alone {
+            frames()
+            goThroughTheWords(owners, ::frames)
+        }
+
         /** Presses [start] or its nearest parent that takes a click, as a click on it does; false when none does. */
         private fun click(start: SemanticsNode?): Boolean {
             var n: SemanticsNode? = start

@@ -117,7 +117,7 @@ import { buildKnownLoginDigests, knownLoginDigest, LOCKED_PENDING_TTL_MS, reoffe
 import { QuickUnlock, PIN_KDF_MIN_MEM_BYTES, PIN_KDF_MIN_OPS, type BeginRedeemOk, type QuBiometric, type QuCoKey, type QuDeps, type QuRecord, type QuStore } from "./quickunlock";
 import { canonicalizeServerUrl, NO_SERVER_ORIGIN, nsKey, originKeyFor, originMatchPattern, setServerUrl, SERVER_URL_KEY } from "./serverurl";
 import { heldSavesRecord, heldSavesStore } from "./heldsaves";
-import { idbKv, openBoundedIdb, removeByPrefix, trustedStore, type KvArea } from "./trustedkv";
+import { idbKv, mayHold, openBoundedIdb, removeByPrefix, trustedStore, type KvArea } from "./trustedkv";
 import { type HeldJudgement, heldLogJudgement, type LogStanding, vaultLogRecordsOf } from "./vaultloghold";
 import { sharedWriteHead, stampLogHead, type GateStanding, type ItemLogHead } from "./writegate";
 import { CHECK_SETTLES, choosable, type ListedVault, type RowOwner, rowOwner, type RowReason, type SaveVaultRow, shownVaultName, vaultRowReason } from "./savevault";
@@ -132,6 +132,7 @@ import { quickUnlockCompartment, restrictStorageAccess, type StorageAccessAreas,
 import { armGate, withRedeemInFlight } from "./locksequence";
 import { ConflictCopyNamesSourceFile, conflictCopyFileId, conflictCopyId, conflictCopyName, conflictCopyPutId, conflictMoveId, namesSourceFile, putBackId } from "./conflictcopy";
 import { FLUSH_DEBOUNCE_MS, TEARDOWN_FLUSH_TIMEOUT_MS, mergeUsage, parseUsage, planFlush, recordUse, serializeUsage, type ServerLedger, type UsageMap } from "./usage";
+import { serverLeftovers } from "./serverleftovers";
 import { applyServerSwitch, isTrustRecord, moveNamespaceRecords, purgeOriginRecords, purgeServerDataFor } from "./serverswitch";
 import { BUILD_TARGET, selfUpdateChannelAllowed } from "./buildtarget";
 import { appServerToAdopt, appServerToForget, askAppServerDetailed, IOS_APP_BUNDLE_ID, nativeSender, parseAppServerReply, type AppServerAnswer } from "./appserver";
@@ -180,7 +181,7 @@ const nsk = (key: string): string => nsKey(currentOriginKey, key);
  *  convenience below lives here; a call that fails (no IndexedDB: Firefox private browsing) reads as "no record". */
 const trusted = trustedStore();
 /** Saves pressed while locked, counted per account until each is settled (heldsaves.ts). */
-const heldSaves = heldSavesStore(trusted, () => crypto.randomUUID());
+const heldSaves = heldSavesStore(trusted);
 /** A15: chrome.storage.local, by name, for exactly two jobs: the one-time migration's input and the purge's sweep of
  *  pre-A15 leftovers. Nothing else reads it (storagefence.test.ts). */
 const legacyLocal = chrome.storage.local as unknown as KvArea;
@@ -335,6 +336,7 @@ const PASSIVE_MSGS = new Set<Req["type"]>([
   "serverInfo", // A15: the popup header / options render — not user activity
   "appServer", // Safari: the popup asks for the app's server on every open — not user activity
   "appServerAnswer", // Safari: …and relays the app's answer when the worker's own ask did not get one
+  "serverLeftovers", // Safari: …and asks what may be left of a server the app had before
   "serverDiag",
 ]);
 
@@ -469,7 +471,7 @@ interface Session {
    *  save banner can name the destination vault (decrypted on demand under a HELD key, never a server label). */
   vaultMeta?: Map<string, string>;
   /** vaultId → when the server says the vault was made (ms), from the last full sync: drawn only to tell apart two rows
-   *  of the save switch whose names read the same (savevault.ts rowLines). */
+   *  of the save switch whose names look the same (savevault.ts rowLines). */
   vaultMade?: Map<string, number>;
   /** UVK custody, MEMORY-ONLY (breaker B1) — retained for the unlocked lifetime so quick-unlock enroll
    *  can wrap it; NEVER written to storage.session/local. Absent on a snapshot-restored session (SW was
@@ -506,6 +508,9 @@ interface Session {
   /** The deletions the last pull served (deletionsOf), also those of items never seen here, for which the marks above keep
    *  none: an item or a conflict copy deleted since gets no copy from here (copyOwed). In this worker's memory only. */
   tombstones?: ReadonlySet<string>;
+  /** The read of the vault that gave the items (the unlock's or the last pull's): the server's revision then, and the
+   *  step at which it was asked for (nextStep). In this worker's memory only. */
+  readAt?: { rev: number; asked: number };
   /** By item id, the rows of the last pull that this browser did not take: kept off or set aside for their lower counter, or
    *  closed to it. The server holds them, and a save not settled yet is looked for over them (finishSentSave). In this
    *  worker's memory only. */
@@ -514,7 +519,8 @@ interface Session {
    *  (api.ts grantedVaultIds). In this worker's memory only. */
   grantedVaults?: ReadonlySet<string> | null;
   /** The items are those a stopped worker left, and no pull came since. They may be older than the marks the questions were
-   *  left with, since those are written first: no question gets a mark from them (markInVault). */
+   *  left with, since those are written first: no question gets a mark from them (markInVault), and none is dropped because
+   *  they hold its login (capturedCredential). */
   itemsRestored?: true;
   /** The vaults whose older meta record (a lower metaV) this session did not take, for the status answer. */
   metaKeptNewer?: string[];
@@ -577,7 +583,7 @@ interface SessionSnapshot {
   /** A11 (q14): vault meta ciphertext (no key material); absent in an older snapshot = names refill at the next sync. */
   vaultMeta?: Record<string, string>;
   /** When the server says each vault was made (ms), from the last full sync; absent in an older snapshot = refilled at
-   *  the next sync. Drawn only to tell apart two vaults in the save switch whose names read the same. */
+   *  the next sync. Drawn only to tell apart two vaults in the save switch whose names look the same. */
   vaultMade?: Record<string, number>;
   /** Session.ownerContacts; absent in an older snapshot = owners read as not connected until the next full unlock. */
   ownerContacts?: Record<string, OwnerContact>;
@@ -653,9 +659,15 @@ interface TabState {
    *  `updatesRev`: the revision of the saved login that the Update question was built over. The press names it, so a
    *  version another device saved since then gets its copy (pressOver); this browser's own later save of that login moves
    *  it along (questionsGoOn). A number and nothing else of the login; never sent to a page.
-   *  `inVault`: the open vault held this login when this browser last read it (markInVault): a lock that takes the question
-   *  doesn't say that it was lost. */
-  pending?: (PendingSave & { password: string; frameId: number; uri?: string; updatesVaultId?: string | null; updatesRev?: number; approvedAt?: number; lockedAt?: number; quiet?: boolean; offeredAt?: number; lost?: LostPut; newVaultId?: string; inPersonal?: boolean; userId?: string; server?: string; counted?: string; inVault?: true }) | undefined;
+   *  `inVault`: the open vault held this login when it was last read, and that read isn't too old for it (markInVault,
+   *  readBefore): a lock that takes the question doesn't say that it was lost.
+   *  `sinceRead`: it, or the same login caught before it, was caught while locked or had its Save pressed, and no read of
+   *  the vault asked for since then is known to be stored (readBefore).
+   *  `tookOwn`: its own server took an earlier save of this login, which was on its way when the site sent the login again. At another
+   *  address it is saved only by a press there (reofferPendingSaves).
+   *  `offers`: the numbers of its newest offers, 100 at most (wasOffered, OFFERS_KEPT).
+   *  `no`: a number of its own, drawn at random when it was caught. The same login caught again has it too (noteUnstored). */
+  pending?: (PendingSave & { password: string; no?: number; frameId: number; offers?: number[]; uri?: string; updatesVaultId?: string | null; updatesRev?: number; approvedAt?: number; lockedAt?: number; quiet?: boolean; offeredAt?: number; lost?: LostPut; newVaultId?: string; inPersonal?: boolean; userId?: string; server?: string; counted?: string; inVault?: true; sinceRead?: true; tookOwn?: true }) | undefined;
   /** S3 per-frame card-form registry: frameId → { the origin the browser reports for the frame (cardrelease.ts
    *  frameOriginOf), ALL its card forms' kinds in document order (Tier 2 §2), the form holding the field the person
    *  chose there and when }. METADATA ONLY (never card values). Only a frame whose origin is a payment provider's
@@ -713,7 +725,7 @@ const cardReports = new Map<number, { top: boolean; origins: Set<string>; hints:
  *  Cleared in doLock ([X2-A2b]), the onUpdated "loading" handler, and onRemoved. */
 const pendingCardSave = new Map<
   number,
-  { host: string; number: string; expMonth: string; expYear: string; cardholderName: string; postalCode?: string; frameId: number; updatesItemId?: string; updatesItemName?: string; updatesRev?: number; lost?: LostPut }
+  { host: string; number: string; expMonth: string; expYear: string; cardholderName: string; postalCode?: string; frameId: number; offers: number[]; updatesItemId?: string; updatesItemName?: string; updatesRev?: number; lost?: LostPut }
 >();
 /** C1 [S2] — tabs whose recorded `topOrigin` is KNOWN-STALE but not yet erased. The onUpdated
  *  "loading" handler can only `delete st.topOrigin` AFTER `await ensureLoaded()`, so between
@@ -1633,13 +1645,16 @@ let switchChain: Promise<void> = Promise.resolve();
  * Safari only: commit the andvari app's server origin (adoptAppAnswer). The app ran its own Trust Gate and card checks,
  * and the Safari extension inherits them through the app's snapshot (design §12.2), so no pin is made here.
  * Canonicalize, persist to the trusted store FIRST — a choice that cannot be kept changes nothing — then run the
- * origin-clean switch on the chain, answering only once it applied.
+ * origin-clean switch on the chain, answering only once it applied. Where that server was still to be forgotten, the same
+ * write says that the app has named it again, so that what is kept for it stays from here on (serverleftovers.ts).
  */
 async function commitServerUrl(raw: unknown): Promise<{ ok: boolean; url?: string; code?: "invalid" | "storage" }> {
   const canonical = typeof raw === "string" ? canonicalizeServerUrl(raw) : null;
   if (canonical === null || canonical === NO_SERVER_ORIGIN) return { ok: false, code: "invalid" };
   try {
-    await setServerUrl(canonical, trusted);
+    await leftovers.chosen(originKeyFor(canonical), async (also) => {
+      await setServerUrl(canonical, trusted, also);
+    });
   } catch {
     return { ok: false, code: "storage" };
   }
@@ -1866,7 +1881,6 @@ async function forgetServer(): Promise<Res<"forgetServer">> {
   // locked go here.
   for (const [id, st] of tabs) dropHeldLogin(id, st);
   persistTabs();
-  countsForgotten((p) => p.server === originKey);
   await purgeOriginNamespace(originKey).catch(() => {});
   currentPin = null;
   cardWithheld = false;
@@ -1910,8 +1924,9 @@ async function followServerChange(msg: Extract<Req, { type: "followServerChange"
   if (there.kind !== "none") return { ok: false, code: "pin_conflict" };
   if (!(await hostPermitted(moved.origin))) return { ok: false, code: "no_permission" };
   // §4.4 "A namespace's trust records move with its pin": the marks, vault records, homes, device records and the rest
-  // go to the new namespace with the new pin, in one write; the choice follows; the old namespace goes last, once the
-  // switch took. A failure before the choice is kept takes the copy back, so the old origin stays as it was.
+  // go to the new namespace with the new pin, in one write (the counts of Saves pressed while locked go with the switch,
+  // setOrigin); the choice follows; the old namespace goes last, once the switch took. A failure before the choice is kept
+  // takes the copy back, so the old origin stays as it was.
   const fromKey = currentOriginKey;
   let written: string[];
   try {
@@ -1926,7 +1941,7 @@ async function followServerChange(msg: Extract<Req, { type: "followServerChange"
     return { ok: false, code: "storage" };
   }
   const out = await switchToPinned(moved.origin, moved.stored, fromKey);
-  if (out.ok) await purgeOriginNamespace(fromKey).catch(() => {});
+  if (out.ok) await purgeOriginNamespace(fromKey, { moved: true }).catch(() => {});
   return out;
 }
 
@@ -2260,6 +2275,14 @@ let systemSavesPasswords: boolean | null = null;
 const appServerDiag: Pick<ServerDiag, "native" | "nativeError" | "app" | "adopt"> = { native: "not_asked", nativeError: null, app: null, adopt: null };
 /** How long an ask waits for worker start before it gives up (start is bounded step by step; this bounds the whole). */
 const APP_SERVER_START_WAIT_MS = 12_000;
+/** What may be left here of a server the app had before (serverleftovers.ts). The server in use is left alone here: where it
+ *  couldn't be forgotten, that is tried again when the app answers once more that it has none. Where the trusted store
+ *  didn't open, this worker can't tell which server is kept as the one in use, so it removes nothing at all. */
+const leftovers = serverLeftovers(
+  trusted,
+  () => crypto.randomUUID(),
+  async (key) => key !== currentOriginKey && trustedStoreOk && (await purgeOriginNamespace(key)),
+);
 
 /** What the popup's Details shows. Reads variables only, so it answers while worker start is still running. */
 function serverDiag(): ServerDiag {
@@ -2272,16 +2295,19 @@ function serverDiag(): ServerDiag {
 }
 
 /**
- * The trusted store cannot keep a choice in this worker life (no IndexedDB, or it does not answer), and the app named
- * its server. Use it for this worker life without keeping it: the same origin-clean switch, and the block lifts once
+ * The trusted store did not take the choice (no IndexedDB, no answer, or a write it refused), and the app named its
+ * server. Use it for this worker life without keeping it: the same origin-clean switch, and the block lifts once
  * the switch applied. A15 holds: the origin came from the app's own storage through the native handler, which no page
- * or content script can write, and the app ran the Trust Gate on it. The cost is that nothing is remembered, so every
- * worker start asks the app again and stays on its start state until the app answers.
+ * or content script can write, and the app ran the Trust Gate on it. The cost is that this choice is not remembered:
+ * every worker start asks the app again, and until the app answers it has the choice that the store still holds from
+ * before, or none. Where that server was still to be forgotten, it stays so: this worker removes nothing of it any more,
+ * and a later one goes on (serverleftovers.ts).
  */
 async function adoptAppServerUnkept(canonical: string): Promise<boolean> {
   switchChain = switchChain.then(() => applyServerChange(canonical)).catch(() => {});
   await switchChain;
   if (serverUrl !== canonical) return false;
+  leftovers.used(currentOriginKey);
   dialBlock = null;
   await registerAutofillScripts();
   return true;
@@ -2289,35 +2315,42 @@ async function adoptAppServerUnkept(canonical: string): Promise<boolean> {
 
 /**
  * Safari: the app has no server now, so the one this extension adopted from it goes too (spec 03 §13: an account deleted
- * in the app leaves the device as a fresh install, with nothing of the account's server). The kept choice goes FIRST,
- * with the remembered email (as "Forget this server" does: nothing here names the account afterwards): if the store
- * holds them and will not let them go, nothing changes and the next ask tries again. Then the app's vault is closed, the
- * worker returns to the placeholder origin through the origin-clean switch, whatever it kept under the old origin is
- * removed, and the block a first install starts with stands again until the app names a server. True when no server is
- * in effect afterwards.
+ * in the app leaves the device as a fresh install, with nothing of the account's server). The app's vault closes at once:
+ * that needs no store, and the stores can be slow. Of what is stored, the kept choice goes FIRST, with the remembered
+ * email (as with "Forget this server", so that nothing here names the account afterwards): if the store holds them and will
+ * not let them go, the server stays in effect and the next ask tries again. Then the worker returns to the placeholder
+ * origin through the origin-clean switch, whatever it kept under the old origin is removed, and the block a first install
+ * starts with stands again until the app names a server. Answers false where a server is still in effect afterwards, true
+ * where none is and all that was kept for it went, and "data_left" where none is but something of it may be left here: a
+ * store refused or couldn't be read ([purgeOriginNamespace]), or the trusted one didn't open in this worker life, so that
+ * a choice kept by an earlier worker may still stand in it.
  */
-async function forgetAppServer(): Promise<boolean> {
+async function forgetAppServer(): Promise<boolean | "data_left"> {
   const oldKey = currentOriginKey;
   // A sign-in or a quick unlock in flight is left from here, as "Forget this server" leaves it.
   redeemGen++;
+  lastSessionAccount = null; // the server's accounts go with it
+  APP_VAULT?.close();
+  // Noted before anything goes from a store: where this worker is stopped halfway, the popup's next opening goes on.
+  await leftovers.add(oldKey);
+  let whole = true;
   try {
     await trusted.remove([SERVER_URL_KEY, LAST_EMAIL_KEY]);
   } catch {
     if (trustedStoreOk) return false;
-    // No store in this worker life: the server was never kept, only used (adoptAppServerUnkept).
+    whole = false; // no store in this worker life: this worker only used the server (adoptAppServerUnkept)
   }
-  lastSessionAccount = null; // the server's accounts go with it
-  APP_VAULT?.close();
   switchChain = switchChain.then(() => applyServerChange(NO_SERVER_ORIGIN)).catch(() => {});
   await switchChain;
   if (!noServerChosen()) return false;
-  await purgeOriginNamespace(oldKey).catch(() => {});
+  whole = (await purgeOriginNamespace(oldKey).catch(() => false)) && whole;
+  if (whole) await leftovers.gone(oldKey);
   dialBlock = { kind: "unsettled" };
   // A block that stands dials nothing, a live socket included (as at worker start).
   events?.close();
   events = null;
   await registerAutofillScripts();
-  return true;
+  return whole ? true : "data_left";
 }
 
 /**
@@ -2372,13 +2405,20 @@ function adoptAppAnswer(answer: AppServerAnswer, via: string, askedAt: number): 
       return { app: dialBlock === null && !noServerChosen() ? "set" : "unavailable" };
     }
     newestAppAnswerAt = askedAt;
-    const adopt = appServerToAdopt(answer, dialBlock === null ? serverUrl : null, BUILD_TARGET);
+    // A server that couldn't be forgotten is still in effect. Where the app names it again, it is adopted once more, so that
+    // what is kept for it stays from here on.
+    const again = answer.kind === "set" && trustedStoreOk && (await leftovers.stillToForget(originKeyFor(answer.url)));
+    const adopt = appServerToAdopt(answer, dialBlock === null && !again ? serverUrl : null, BUILD_TARGET);
     if (adopt === null) {
       // The app has no server (an account deleted in it leaves the device as a fresh install): the one adopted from it
       // goes from here too.
       if (appServerToForget(answer, !noServerChosen(), BUILD_TARGET)) {
         const forgotten = await forgetAppServer();
-        appServerDiag.adopt = `${forgotten ? "forgotten: the app has no server" : "the app has no server, but this one could not be forgotten"}${via}`;
+        appServerDiag.adopt = `${
+          forgotten === "data_left"
+            ? "the app has no server, but some of what andvari kept for the one before may still be in this browser"
+            : forgotten ? "forgotten: the app has no server" : "the app has no server, but this one could not be forgotten"
+        }${via}`;
         return { app: "none" };
       }
       if (answer.kind === "set") appServerDiag.adopt = `already in effect${via}`;
@@ -2393,7 +2433,7 @@ function adoptAppAnswer(answer: AppServerAnswer, via: string, askedAt: number): 
       return { app: applied ? "set" : "unavailable" };
     }
     if (r.code === "storage" && (await adoptAppServerUnkept(adopt))) {
-      appServerDiag.adopt = `adopted for this session (the store did not keep it)${via}`;
+      appServerDiag.adopt = `adopted, but the store did not take the choice this time${via}`;
       return { app: "set" };
     }
     appServerDiag.adopt = `not adopted (${r.code ?? "unknown"})${via}`;
@@ -2420,6 +2460,17 @@ async function adoptRelayedAppServer(msg: Extract<Req, { type: "appServerAnswer"
   if (typeof msg.nativeSave === "boolean") systemSavesPasswords = msg.nativeSave;
   const askedAt = typeof msg.askedAt === "number" && Number.isFinite(msg.askedAt) ? msg.askedAt : 0;
   return adoptAppAnswer(answer, " (the popup's answer)", askedAt);
+}
+
+/**
+ * Safari: the popup asks at every opening whether something may be left here of a server the app had before. One more
+ * try to remove it comes first. It takes its turn with the app's answers, so that nothing is removed of a server that the
+ * app names again meanwhile.
+ */
+function serverLeftoversNow(): Promise<Res<"serverLeftovers">> {
+  const next = appAdoptChain.then(() => leftovers.again());
+  appAdoptChain = next.catch(() => {});
+  return next.then((tell) => ({ tell }));
 }
 
 // Safari: the earlier build's own session is retired first (ownSessionRetired), under the origin it was made at. A
@@ -2462,8 +2513,14 @@ async function applyServerChange(nextUrl: string, movedFrom?: string): Promise<v
     setOrigin: (u) => {
       serverUrl = u;
       currentOriginKey = originKeyFor(u);
-      // The same server at another address: the logins caught there go along, those being saved too.
-      if (movedFrom !== undefined) for (const p of loginsInHand()) if (p.server === movedFrom) p.server = currentOriginKey;
+      // The same server at another address: the logins caught there go along, those being saved too, and in the same step
+      // the counts of the Saves pressed while locked, by their own queue. A press before this step is counted at the old
+      // address and carried, one after it is counted at the new one.
+      if (movedFrom !== undefined) {
+        for (const p of loginsInHand()) if (p.server === movedFrom) p.server = currentOriginKey;
+        for (const save of [...savesUnderWay.values(), ...cardsUnderWay.values(), ...settlingSaves, ...[...savedCaptures.values()].flat()]) if (save.at === movedFrom) save.at = currentOriginKey;
+        void heldSaves.carry(movedFrom, currentOriginKey);
+      }
       persistTabs(); // sealed for this server now, so a login caught at the one before outlives a stop of the worker here
     },
     registerAutofill: registerAutofillScripts,
@@ -2475,8 +2532,12 @@ async function applyServerChange(nextUrl: string, movedFrom?: string): Promise<v
  *  origin's key. Removes that origin's namespaced keys everywhere (the trusted store + storage.local's pre-A15
  *  leftovers + storage.session + the IDB co-key) and touches nothing else; safe for current and
  *  non-current origins alike. A15: by prefix as well as by the fixed list, so the per-user records
- *  (item homes, the personal wrap, a pending change) go too — the fixed list never had them. */
-export async function purgeOriginNamespace(originKey: string, opts: { keepTrust?: boolean } = {}): Promise<void> {
+ *  (item homes, the personal wrap, a pending change) go too — the fixed list never had them.
+ *  `moved`: the server is followed to its new address. The counts of Saves pressed while locked went along by their own
+ *  queue (setOrigin), and those that could not go stay, for the popup at the new address to tell (heldSavesLost).
+ *  Every removal is tried, whatever the others did. Answers whether all of it went: false where a store refused one or couldn't be read, so
+ *  that something may be left there. A store that this browser doesn't have holds nothing (mayHold). */
+export async function purgeOriginNamespace(originKey: string, opts: { keepTrust?: boolean; moved?: boolean } = {}): Promise<boolean> {
   // H59 (2026-09-13 audit): KLKEY belongs on this list and was missing from it — the classic
   // "control written for the set of keys that existed at the time, reopened by an addition"
   // (the known-logins digest landed 2026-08-18, after this purge path). The record is exactly
@@ -2490,15 +2551,16 @@ export async function purgeOriginNamespace(originKey: string, opts: { keepTrust?
   // list stays SINGLE on purpose, so a future namespaced key cannot be swept from one area and
   // forgotten in the other.
   const keys = [QKEY, KLKEY, DKEY, BKEY, UKEY, ULAST, USEQ, UQUIET].map((k) => nsKey(originKey, k));
+  let whole = true;
   try {
     await chrome.storage.local.remove(keys);
   } catch {
-    /* best-effort */
+    whole = false;
   }
   try {
     await sessionSeal.removeKeys(keys); // A16: through the seal, so a sealed write still in flight for this origin is dropped
   } catch {
-    /* storage.session unavailable */
+    whole = false;
   }
   // Removing the record is only half the wipe: the HMAC key is ALSO cached in SW memory, and a
   // later refreshKnownLogins() for this origin would re-mint the very digests we just erased
@@ -2508,14 +2570,22 @@ export async function purgeOriginNamespace(originKey: string, opts: { keepTrust?
   if (originKey === currentOriginKey) knownLoginsKey = null;
   // A15: every `ns.<originKey>.` record in every store, per-user ones included (serverswitch.purgeOriginRecords).
   // "Remove data for this server" (keepTrust) keeps the trust records (isTrustRecord).
-  await purgeOriginRecords(originKey, [trusted, legacyLocal, sessionSeal.purgeArea()], opts.keepTrust === true ? isTrustRecord : null);
-  // A count being written meanwhile came back after that removal (heldsaves.ts).
-  if (opts.keepTrust !== true) await heldSaves.forget(nsKey(originKey, heldSavesRecord(""))).catch(() => {});
+  const swept =
+    await purgeOriginRecords(originKey, [trusted, legacyLocal, sessionSeal.purgeArea()], opts.keepTrust === true ? isTrustRecord : null);
+  // The counts of Saves pressed while locked are left out there: they go by their own queue, after a press being counted.
+  // The saves that went to this server, or are on their way there, write its key to no mark from here on.
+  if (opts.keepTrust !== true && opts.moved !== true) {
+    for (const save of [...savesUnderWay.values(), ...settlingSaves]) if (save.at === originKey) save.at = null;
+    const gone = new Set(await heldSaves.forgetServer(originKey).catch(() => []));
+    countsForgotten((p) => p.counted !== undefined && gone.has(p.counted));
+    if (await heldSaves.stillNames(originKey).catch(mayHold)) whole = false;
+  }
   try {
     await idbRun<void>("readwrite", (s) => s.delete(nsKey(originKey, IDB_KEY)));
-  } catch {
-    /* IDB unavailable */
+  } catch (e) {
+    if (mayHold(e)) whole = false;
   }
+  return whole && swept;
 }
 
 // Re-offer a pending save once the post-login navigation lands. Belt: the content script also
@@ -2607,7 +2677,7 @@ atLoad("tabs.onRemoved", () => chrome.tabs.onRemoved.addListener((tabId) => {
   reuseAskLast.delete(tabId); // H02: same lifetime as the chip throttle
   reuseNotices.delete(tabId);
   chipRepairLast.delete(tabId);
-  savedOffers.delete(tabId);
+  savedCaptures.delete(tabId);
   void (async () => {
     await ensureLoaded();
     if (tabs.delete(tabId)) persistTabs();
@@ -2628,6 +2698,7 @@ function ensureLoaded(): Promise<void> {
     await serverReady; // api/originKey/namespace reflect the persisted origin before any state hydrates
     let snap = (await sessionSeal.get("session", currentOriginKey)) as SessionSnapshot | undefined;
     const tabsRead = (await sessionSeal.get("tabs", currentOriginKey)) as Record<string, TabState> | undefined;
+    const wrong = await wronglyHeld(tabsRead, Promise.race([readNote(), delay(LOCK_STORE_WAIT_MS).then(() => null)]));
     // §4.1 rule 1 (no token replay across a serverUrl change): a snapshot minted against another
     // origin is DROPPED, not hydrated — the user re-unlocks at the new server. A pre-0.16 snapshot
     // (no `origin` field) fails the same check: fail closed, never guess.
@@ -2723,7 +2794,9 @@ function ensureLoaded(): Promise<void> {
     }
     const t = tabsRead;
     if (t) {
-      tabs = new Map(Object.entries(t).map(([id, st]) => [Number(id), st]));
+      const { written, records } = tabsRecord(t);
+      tabs = new Map(Object.entries(records).map(([id, st]) => [Number(id), st]));
+      tabsAtRest = [{ written, held: heldNumbers(tabs.values()) }];
       // [U14] the Tier-2 registry shape ({forms}) deliberately broke the additive rule — a record
       // persisted by the pre-update build ({fields}) is DISCARDED here, never reinterpreted
       // (fail-closed; the popup's rescan broadcast restores fresh records within one open).
@@ -2735,6 +2808,10 @@ function ensureLoaded(): Promise<void> {
         }
         if (Object.keys(reg).length === 0) delete st.cardForms;
       }
+      // No vault is known to hold these any more, though this record still says so (noteUnstored).
+      const mended = [...tabs.values()].flatMap(({ pending: p }) => (p?.inVault === true && wrong.has(p.no) ? [p] : []));
+      for (const p of mended) delete p.inVault;
+      if (mended.length > 0) persistTabs();
     }
     refreshCaptureBadges(); // the toolbar's capture mark comes from the restored tab records, never a page's memory
     if (session !== null) markInVault(); // a mark that the items restored don't bear out goes: a key may be gone, or the newest marks never written
@@ -2801,6 +2878,15 @@ function persistSession(): Promise<void> {
   // is exactly "items changed or were (re)installed", so this is the one rebuild choke point.
   void refreshKnownLogins();
   return sessionSeal.set("session", currentOriginKey, snap).then(() => {});
+}
+
+/** persistSession after a read of the vault: once the items are stored, `sinceRead` ends for the logins last wanted
+ *  before that read (readStored). That is right too where the browser keeps no session at rest: a worker started later is
+ *  locked then, and its unlock reads the vault again. */
+async function persistRead(): Promise<void> {
+  const read = session?.readAt;
+  await persistSession();
+  readStored(read);
 }
 
 /** The digest HMAC key, cached across rebuilds within one SW life. null after sign-out (the
@@ -2873,8 +2959,8 @@ function gateReoffer(tabId: number, st: TabState): (PendingSave & { password: st
 }
 
 /** Design §4.4: the captures not saved to the vault (Res<"status">.unsavedCaptures): every
- *  tab's pending login save, captured while unlocked or while locked, and every tab's pending card save. Not a login that the
- *  vault holds all the same (markInVault): a lock doesn't say that it was lost either. */
+ *  tab's pending login save, captured while unlocked or while locked, and every tab's pending card save. Not a login caught at
+ *  this address that the vault is known to hold all the same (markInVault): a lock doesn't say that it was lost either. */
 function unsavedCaptures(): number {
   let n = pendingCardSave.size;
   for (const st of tabs.values()) if (st.pending !== undefined && st.pending.inVault !== true) n++;
@@ -2894,9 +2980,66 @@ function onceTabsWritten(work: () => void): void {
     else refusedTabsWrite.push(work);
   });
 }
+/** The tabs' records that can lie at rest, each with its number and the numbers of the logins that it says a vault holds: the newest that the browser is known to have
+ *  taken, and those written since that it hasn't answered yet. Where the browser refuses one, an older one stands. */
+let tabsAtRest: { written?: number; held: ReadonlySet<number | undefined> }[] = [];
+const heldNumbers = (records: Iterable<TabState>): ReadonlySet<number | undefined> => new Set([...records].flatMap(({ pending: p }) => (p?.inVault === true ? [p.no] : [])));
+/** A tabs' record as it was read, with its own number apart from the tabs. */
+function tabsRecord(read: unknown): { written?: number; records: Record<string, TabState> } {
+  const { written, ...records } = { ...(read as { written?: number }) };
+  return { written, records: records as Record<string, TabState> };
+}
+/** In the trusted store: the number of each such record that wrongly says a vault holds a login, with the numbers of those logins (noteUnstored). */
+const UNSTORED_KEY = "unstoredLogins";
+type Unstored = readonly { record?: number; logins: readonly number[] }[];
+/** Whether such a note may stand, also one that an earlier worker left: true until a read has told (readNote). */
+let unstoredNoted = true;
+/** The newest read of it: it is written or removed only after that. */
+let noteRead: Promise<Unstored | null> = Promise.resolve([]);
+/** Reads the note: null where the trusted store can't say. */
+const readNote = (): typeof noteRead =>
+  (noteRead = trusted.get([UNSTORED_KEY]).then((r) => {
+    unstoredNoted = UNSTORED_KEY in r;
+    return (r[UNSTORED_KEY] as Unstored | undefined) ?? [];
+  }).catch(() => null));
+/** Notes the logins that a tabs' record calls held though no vault is known to hold them now, as when another device deleted one. It runs as each newer record is
+ *  written, before the browser has answered, and again once it has. Where the browser refuses that record, or stops andvari first, an older one stands, and a
+ *  worker that is started later goes by this note too (wronglyHeld). A login is noted by its number, which says nothing of it, and with the number of the record,
+ *  so a note that is left over says nothing of a newer record. */
+function noteUnstored(): void {
+  const waits = [...tabs.values()].flatMap(({ pending: p }) => (p !== undefined && p.inVault !== true && p.counted === undefined ? [p.no] : []));
+  const notes = tabsAtRest.map(({ written, held }) => ({ record: written, logins: waits.filter((no) => held.has(no)) })).filter(({ logins }) => logins.length > 0);
+  if (!trustedStoreOk || (notes.length === 0 && !unstoredNoted)) return;
+  void noteRead.then(() => {
+    if (notes.length > 0) unstoredNoted = true;
+    return notes.length > 0 ? trusted.set({ [UNSTORED_KEY]: notes }) : unstoredNoted ? trusted.remove([UNSTORED_KEY]) : undefined;
+  }).then(() => void (unstoredNoted = notes.length > 0), () => undefined);
+}
+/** The logins that the tabs' record [read] wrongly calls held, as an earlier worker [noted] for this very record. That answer is waited for only where the record calls
+ *  one held. Where the store can't say, none of them counts as held: a lock can then count a login as lost although a vault holds it. */
+async function wronglyHeld(read: unknown, noted: typeof noteRead): Promise<ReadonlySet<number | undefined>> {
+  const { written, records } = tabsRecord(read), held = heldNumbers(Object.values(records));
+  const notes = held.size > 0 ? await noted : [];
+  return notes === null ? held : new Set(notes.find(({ record }) => record === written)?.logins);
+}
+/** How many logins of the tabs' record [copied], which a lock took as it lay at rest, are lost, by the note as it stood then ([noted]): no Save pressed on them is
+ *  counted at rest (`counted`), and no vault is known to hold them. Those of the tabs [known] aren't among them: this worker held them itself. */
+async function lostIn(copied: unknown, noted: typeof noteRead, known: ReadonlySet<number>): Promise<number> {
+  const wrong = await wronglyHeld(copied, noted);
+  const logins = Object.entries(tabsRecord(copied).records).flatMap(([id, st]) => (known.has(Number(id)) || typeof st?.pending !== "object" ? [] : [st.pending]));
+  return logins.filter((p) => p.counted === undefined && (p.inVault !== true || wrong.has(p.no))).length;
+}
 function persistTabs(): void {
   // A16: sealed (a pending save holds a page's password); the value is captured now, and writes land in call order.
-  tabsWritten = sessionSeal.set("tabs", currentOriginKey, Object.fromEntries([...tabs].map(([id, st]) => [String(id), st]))).then(() => true, () => false);
+  const written = nextOfferSeq(), record = { written, held: heldNumbers(tabs.values()) };
+  tabsWritten = sessionSeal.set("tabs", currentOriginKey, { ...Object.fromEntries([...tabs].map(([id, st]) => [String(id), st])), written }).then(() => true, () => false);
+  tabsAtRest.push(record);
+  noteUnstored();
+  void tabsWritten.then((kept) => {
+    const at = tabsAtRest.indexOf(record);
+    if (at >= 0) tabsAtRest.splice(kept ? 0 : at, kept ? at : 1); // taken: those before it are gone; else this one never lay there
+    noteUnstored();
+  });
   for (const work of refusedTabsWrite.splice(0)) onceTabsWritten(work);
   refreshCaptureBadges(); // a login capture kept or gone moves the toolbar's capture mark with it
 }
@@ -3277,26 +3420,20 @@ async function resolvePopupLogin(action: "save" | "savePersonal" | "dismiss", se
   }
 }
 
-/** Each held card capture's number, given at its first read: a new capture is a new record, so a new number. */
-const cardViewSeq = new WeakMap<object, number>();
-function cardSeqOf(rec: HeldCard): number {
-  let n = cardViewSeq.get(rec);
-  if (n === undefined) {
-    n = nextOfferSeq();
-    cardViewSeq.set(rec, n);
-  }
-  return n;
-}
+/** The number a held card is shown under now, that of its newest offer (offeredAgain): a new capture is a new record, so a new
+ *  number. */
+const cardSeqOf = (rec: HeldCard): number => rec.offers[rec.offers.length - 1]!;
 
 /** The card captures a popup Save or Not now is acting on (the login's twin). */
 const popupCardsResolving = new WeakSet<object>();
 /** The cards whose Save is being carried out, on the page's road and the popup's: another card may have taken the tab's one
- *  slot since (questionsGoOn). Memory only, as the held cards are. */
-const cardsUnderWay = new Set<HeldCard>();
-async function cardUnderWay<T>(rec: HeldCard, save: Promise<T>): Promise<T> {
-  cardsUnderWay.add(rec);
+ *  slot since (questionsGoOn). Each with the key of the server it goes to, the new one once the person followed its move. Memory
+ *  only, as the held cards are. */
+const cardsUnderWay = new Map<HeldCard, { at: string | null }>();
+async function cardUnderWay<T>(rec: HeldCard, save: () => Promise<T>): Promise<T> {
+  cardsUnderWay.set(rec, { at: currentOriginKey });
   try {
-    return await save;
+    return await save();
   } finally {
     cardsUnderWay.delete(rec);
   }
@@ -3318,7 +3455,7 @@ async function resolvePopupCard(action: "save" | "dismiss", sender: chrome.runti
   if (!shown || seq !== cardSeqOf(rec) || pendingCardSave.get(tabId) !== rec || popupCardsResolving.has(rec)) return { ok: false, error: "a press of an older banner", pending: (await heldCardView(tabId)).pending };
   popupCardsResolving.add(rec);
   try {
-    const resolve = (): Promise<Res<"resolvePendingCardSave">> => cardUnderWay(rec, resolveHeldCard(action, sender, tabId, rec));
+    const resolve = (): Promise<Res<"resolvePendingCardSave">> => cardUnderWay(rec, () => resolveHeldCard(action, sender, tabId, rec));
     const r = await (action === "save" ? onePress(rec, resolve) : resolve());
     if (r.ok && rec.toolbarOnly === true) settleBeforeRead(tabId, "card");
     refreshCaptureBadge(tabId); // a saved or dismissed card takes its mark with it; a refused one keeps it, as does a newer card
@@ -3464,6 +3601,9 @@ async function doLock(reason: "idle" | "manual" | "signout" = "manual", seen?: {
   // another account. Taken in this synchronous step, with the session: the redeem clears its mark when it gives way.
   const redeemAtLock = redeemClient !== null && redeemClient === api;
   const ownerAtLock = tokenOwner; // whose pair the client holds as this lock begins (endAbandonedSignIn's token)
+  // Where this worker has no tab records in memory, their copy is counted below, by the note as it stands now, since any write of those records from here on can remove
+  // it. That's only for a lock that says what was lost.
+  const noted = sayLost && api.getTokens().access === null ? readNote() : undefined;
   // A refresh of the session's pair got no answer and its mark stands: the record armed below holds no token (the client
   // hides it), and the lock earns no further try. The token is kept for the next sign-in's name, as a living worker's
   // "no try left" keeps it; the quick unlock then ends as that end does (finishRedeem). A sign-out keeps nothing.
@@ -3487,15 +3627,16 @@ async function doLock(reason: "idle" | "manual" | "signout" = "manual", seen?: {
   // tabs held one, and how many cards: nothing of what they held).
   const capturedTabs = new Set<number>();
   // A login whose Save was pressed while locked is left out of that number: its press is counted at rest, and its own
-  // account is told at its next unlock (heldSavesLost), never the locked popup (toldAtRest). So is one that the vault held
-  // when it was last read (markInVault).
+  // account is told at its next unlock, at any address whose vault isn't known to hold it (heldSavesLost), never the locked
+  // popup. Left out too is one that the vault is known to hold (markInVault).
   let notLost = 0;
   // And the marks of the toolbarOnly captures among them, which this lock ends (lockCaptureMarks).
   const erasedMarks = new Map<number, Set<CaptureKind>>();
   for (const [tabId, st] of tabs) {
     if (st.pending === undefined) continue;
     capturedTabs.add(tabId);
-    if (toldAtRest(st.pending, userAtLock) || st.pending.inVault === true) notLost++;
+    if (st.pending.counted !== undefined || st.pending.inVault === true) notLost++;
+    if (st.pending.inVault === true) markSaved(tabId, st.pending, userAtLock ?? undefined, currentOriginKey, st.pending.lost === undefined);
     if (st.pending.toolbarOnly === true) erasedMarks.set(tabId, new Set<CaptureKind>(["login"]));
   }
   for (const id of pendingCardSave.keys()) if (heldCard(id)?.toolbarOnly === true) erasedMarks.set(id, new Set<CaptureKind>([...(erasedMarks.get(id) ?? []), "card"]));
@@ -3591,21 +3732,32 @@ async function doLock(reason: "idle" | "manual" | "signout" = "manual", seen?: {
       const tabId = Number(id);
       // A cold worker: a login captured in an earlier worker life is in the lock's copy only.
       if (!capturedTabs.has(tabId) && st !== null && typeof st === "object" && st.pending !== undefined) {
-        if (!toldAtRest(st.pending, userAtLock ?? snapshotUserId(copy.session)) && st.pending.inVault !== true) lostCaptures++;
         if (st.pending.toolbarOnly === true) copiedToolbar.add(tabId);
       }
       if (tabs.has(tabId) || st === null || typeof st !== "object" || (st.topOrigin === undefined && st.cardForms === undefined)) continue;
       tabs.set(tabId, { topOrigin: st.topOrigin, cardForms: st.cardForms });
     }
   }
+  // Not by the marks alone: that record can be older than what andvari knew last (noteUnstored). Where the trusted store takes longer than this lock waits, for the note
+  // or for the key that opens the copy, the count goes on, and the popup says the number once it's known.
+  const late = noted === undefined || "tabs" in copy ? undefined : custodyLoaded.then(() => erase.opened(currentOriginKey)).then((opened) => opened.tabs);
+  const counting = noted === undefined ? Promise.resolve(0) : Promise.resolve(late ?? copiedTabs).then((copied) => lostIn(copied, noted, capturedTabs));
+  const soon = await Promise.race([counting, delay(LOCK_STORE_WAIT_MS).then(() => null)]);
+  if (soon !== null) lostCaptures += soon;
+  else void counting.then((n) => (n > 0 ? addLostCaptures(n) : undefined)).catch(() => undefined);
   // This count tells only the captures this lock erased. A mark whose capture was lost before it (in a stop of the
   // worker) is no capture the lock erased: it stays lost, told to its tab and said by the popup's read there.
   // The marks of the logins known only from the lock's copy end, as their page lines close below, only on a tab that
   // holds no toolbarOnly login now: a newer one caught during the lock's waits keeps its mark.
-  copiedMarks([...copiedToolbar].filter((id) => !holdsCapture(id, "login")));
   // The page line of a toolbarOnly login known only from the lock's copy closes as the others did at the erase, while
   // the tab holds no toolbarOnly login now: a newer one caught during the lock's waits keeps its page line.
-  for (const id of copiedToolbar) if (!holdsCapture(id, "login")) tellCaptureDone(id, "login");
+  const endCopied = (ids: Iterable<number>): void => {
+    const gone = [...ids].filter((id) => !holdsCapture(id, "login"));
+    copiedMarks(gone);
+    for (const id of gone) tellCaptureDone(id, "login");
+  };
+  if (late === undefined) endCopied(copiedToolbar);
+  else void late.then((copied) => endCopied(Object.entries(tabsRecord(copied).records).flatMap(([id, st]) => (st?.pending?.toolbarOnly === true ? [Number(id)] : [])))).catch(() => undefined);
   const markedTabs = await Promise.race([marksEnded, delay(LOCK_STORE_WAIT_MS).then(() => null)]);
   // A tab whose mark this lock ended gets its default badge and title back, also one this worker life never painted.
   // Past the bound, the marks work goes on, and its tabs are repainted once it ends.
@@ -3685,6 +3837,7 @@ async function doLock(reason: "idle" | "manual" | "signout" = "manual", seen?: {
   // stays lock-invariant even after the SW idles out. Skipped when nothing survived.
   if (tabs.size > 0) persistTabs();
   else if (refusedTabsWrite.length > 0) persistTabs(); // an empty record, for what waits for a write (onceTabsWritten)
+  else noteUnstored(); // no login is left that a note could be about
   // Write the reason AFTER the snapshot's removal (a notice only from the idle path — web parity); manual/signout
   // renders no reason line. storage.session clears on browser exit. Plain (A16): no secret, only a reason line.
   if (reason === "idle") {
@@ -4005,6 +4158,7 @@ async function resync(): Promise<void> {
     // decrypted with, nor installed into, the session that holds the worker now.
     const asker = session;
     const ended = writesEnded;
+    const asked = nextStep();
     const sync = await api.sync(0);
     if (writesInFlight > 0 || session !== asker) return; // a write started mid-sync — its result would be clobbered
     // One that also ended meanwhile may be missing from this answer, which would take the item just saved off the list: the
@@ -4068,6 +4222,7 @@ async function resync(): Promise<void> {
     pullInstalled = pull;
     session.keptOffRevs = homed.keptOff;
     session.tombstones = deletionsOf(sync);
+    session.readAt = { rev: sync.rev, asked };
     session.keptOffRows = keptOffRowsOf(sync, session.items);
     if (homed.said.length > 0) session.itemReplay = withItemReplay(session.itemReplay ?? [], homed.said);
     session.wrongVault = homed.wrongVault;
@@ -4075,7 +4230,7 @@ async function resync(): Promise<void> {
     session.vaultMade = vaultMadeOf(sync.vaults);
     // A6 (§1.7): a new grant waits for a full client; the count needs no UVK, so it stays honest after an eviction.
     session.waitingGrants = waitingGrantCount(sync.grants, new Set(session.vaultKeys.keys()), session.personalVaultId);
-    persistSession();
+    persistRead();
     if (stashOwed === session) void clearOwedStash(session); // a stash an unlock could not clear
     // G04: a landed full snapshot (cursor 0) is the one moment we hold the COMPLETE live item set,
     // so this is the only flush allowed to prune the usage ledger — never the debounce/lock flushes.
@@ -4557,7 +4712,7 @@ async function dispatch(msg: Req, sender: chrome.runtime.MessageSender): Promise
     }
     case "dismissHeldSavesLost": {
       if (session === null) return { ok: false } satisfies Res<"dismissHeldSavesLost">;
-      await heldSaves.dismiss(heldSavesName(session.userId), msg.count, msg.tell);
+      await heldSaves.settle(Array.isArray(msg.marks) ? msg.marks : []); // the Saves that line told, and no other
       return { ok: true } satisfies Res<"dismissHeldSavesLost">;
     }
     case "dismissCopyNotices": {
@@ -4656,6 +4811,11 @@ async function dispatch(msg: Req, sender: chrome.runtime.MessageSender): Promise
       return syncAppServer();
     case "appServerAnswer":
       return adoptRelayedAppServer(msg);
+    case "serverLeftovers":
+      return serverLeftoversNow();
+    case "dismissServerLeftovers":
+      await leftovers.dismiss(msg.tell);
+      return { ok: true } satisfies Res<"dismissServerLeftovers">;
     case "serverDiag":
       return serverDiag();
     case "scheduleClipboardClear":
@@ -4714,7 +4874,7 @@ async function dispatch(msg: Req, sender: chrome.runtime.MessageSender): Promise
       // and only with the seq of the view it showed (resolvePopupCard). A page keeps its own rules.
       if (sender.tab === undefined && !isExtensionPageSender(sender, EXTENSION_BASE)) return { ok: false, error: "nothing pending" } satisfies Res<"resolvePendingCardSave">;
       rememberPopupWindow(sender, msg.windowId);
-      return sender.tab === undefined ? resolvePopupCard(msg.action, sender, msg.seq) : resolvePendingCardSave(msg.action, sender);
+      return sender.tab === undefined ? resolvePopupCard(msg.action, sender, msg.seq) : resolvePendingCardSave(msg.action, sender, typeof msg.seq === "number" ? msg.seq : undefined);
     }
     case "pendingCardSaveView":
       rememberPopupWindow(sender, msg.windowId);
@@ -5074,7 +5234,7 @@ async function forgetEarlierAccount(email: unknown): Promise<Res<"forgetEarlierA
   // records changed since the refusal, and nothing is forgotten on what was not offered.
   if (bound !== null && bound !== u) return { ok: false, code: "not_offered" };
   if (session !== null && session.userId === u) return { ok: false, code: "open" }; // opened while the reads were out
-  const names = [addressName, heldSavesName(u), nsk(`itemHomes:${u}`), nsk(`itemVs:${u}`), nsk(`personalWrap:${u}`), nsk(`accountStateMemory:${u}`), ...heldLogs, ...heldCopyRecords, vaultLogTurnName(currentOriginKey, u), ...(device === null ? [] : [nsk(deviceKey(device))])];
+  const names = [addressName, nsk(heldSavesRecord(u)), nsk(`itemHomes:${u}`), nsk(`itemVs:${u}`), nsk(`personalWrap:${u}`), nsk(`accountStateMemory:${u}`), ...heldLogs, ...heldCopyRecords, vaultLogTurnName(currentOriginKey, u), ...(device === null ? [] : [nsk(deviceKey(device))])];
   if ((bio as { userId?: unknown } | undefined)?.userId === u) names.push(nsk(BKEY));
   // The earlier account's default vault for new logins (keyed by its id): the record goes with the removal where it is
   // the only entry; otherwise every other account's entry is written back without it.
@@ -5105,7 +5265,7 @@ async function forgetEarlierAccount(email: unknown): Promise<Res<"forgetEarlierA
   persistTabs();
   countsForgotten((p) => p.userId === u && caughtHere(p));
   // A count that was being written came back after the removal above (heldsaves.ts). Nothing held is left to press Save on.
-  await heldSaves.forget(heldSavesName(u)).catch(() => {});
+  await heldSaves.forget(currentOriginKey, heldSavesRecord(u)).catch(() => {});
   earlierOffer = null;
   rememberNotice = { originKey: currentOriginKey, email: n };
   rememberSaid.delete(rememberNoticeName(n)); // a new forgetting is said again
@@ -5314,134 +5474,166 @@ function storedFileCap(): number | undefined {
  *  someone else's abandoned click into their own vault. */
 const APPROVED_SAVE_TTL_MS = 10 * 60_000;
 
-/** The counted Saves already settled in this worker's life, by their mark. */
+/** The marks of the counted Saves that were settled in this worker's life, or that name another address by now: no login caught
+ *  later takes one over. (One that was settled because another device has changed or deleted its item isn't here: no login in
+ *  hand has that mark.) */
 const settledSaves = new Set<string>();
-/** The counted Saves whose settling is being written, by their record's name: still in the number at rest, and not lost. */
-const settlingSaves = new Map<string, number>();
-/** The marks that the record of a save at rest still names (sentsaves.ts). Where a lock keeps such a record from being
- *  written again without its mark, the account's next unlock settles the count from it, and the save's late answer does not. */
-const countsAtRest = new Set<string>();
+/** The answer to a Save that is still being written (settleOnceTabsWritten): its mark, and in [at] the key of the server
+ *  whose vault took the login or was seen to hold it (null once that server is forgotten). With no [at], the person said
+ *  no, let the login go with a lock or a sign-out, or pressed Save on it again, and that press has a mark of its own
+ *  (countAnsweredSave). The popup goes by it already (heldSavesLost). [replaced]: another device has changed or deleted
+ *  that item since, so it is the answer only where the Save is counted at that server (HeldSavesStore.savedAt). */
+interface SettlingSave {
+  readonly mark: string;
+  at?: string | null;
+  readonly replaced?: boolean;
+}
+const settlingSaves = new Set<SettlingSave>();
 /** A press whose count is being written, by its capture: a second press on that capture waits for it and adds none. */
 const countingSaves = new WeakMap<object, Promise<boolean>>();
-/** The logins being written to a vault, each with the tab it was caught in. Such a login may have left its tab's slot (a
- *  lock, a closed tab, a newer login caught there) while its save is on the way, and it is not lost until the answer says
- *  so. */
-const savesUnderWay = new Map<NonNullable<TabState["pending"]>, number>();
+/** The logins being written to a vault, each with the tab it was caught in, the session its save began under, and the key of the
+ *  server it goes to: that server's new one once the person followed its move, and none once the server was forgotten. Such a
+ *  login may have left its tab's slot (a lock, a closed tab, a newer login caught there) while its save is on the way, and it
+ *  is not lost until the answer says so. */
+const savesUnderWay = new Map<NonNullable<TabState["pending"]>, { readonly tab: number; readonly under: Session | null; at: string | null }>();
 /** Every login a tab holds, and every one being written to a vault. */
 const loginsInHand = (): Set<NonNullable<TabState["pending"]>> => new Set([...[...tabs.values()].flatMap((st) => st.pending ?? []), ...savesUnderWay.keys()]);
-/** The newest login of each tab that a vault holds, in this worker's life, by the number of its offer: it landed, or was
- *  there already. Its banner may still stand on the page. A login caught later has a higher number. */
-const savedOffers = new Map<number, number>();
-function markSaved(tabId: number, p: NonNullable<TabState["pending"]>): void {
-  savedOffers.set(tabId, Math.max(p.offerSeq ?? 0, savedOffers.get(tabId) ?? 0));
+/** The newest logins and cards of each tab that a vault holds, in this worker's life: for each, the frame that caught it, the
+ *  numbers of its offers, the id of the account whose vault it is ([user]) and the key of its server ([at], the new one once the
+ *  person followed the server's move), and nothing else. Each landed, or was there already, and its banner may still stand on the
+ *  page. [noPress]: it was there already when andvari locked, and no press of its banner is known here. */
+interface SavedCapture extends Offered {
+  user: string | undefined;
+  at: string;
+  noPress?: boolean;
 }
-/** Whether a page's press under the number [pressSeq] can be for a login of its tab that a vault holds, or that is on its
- *  way there: one offered under that number, or a later one. An older login that lost its place in the tab to such a one
- *  passes too; its press is answered as one on nothing held, which doesn't say that it was saved. A page from before the
- *  offers had numbers sends none: then any such login of the tab counts. */
-function savedOrUnderWay(tabId: number, pressSeq: number | undefined): boolean {
-  const meant = (seq: number | undefined): boolean => seq !== undefined && (pressSeq === undefined || pressSeq <= seq);
-  return meant(savedOffers.get(tabId)) || [...savesUnderWay].some(([p, tab]) => tab === tabId && meant(p.offerSeq ?? 0));
+const savedCaptures = new Map<number, SavedCapture[]>();
+function markSaved(tabId: number, p: Offered, user: string | undefined, at: string = currentOriginKey, noPress = false): void {
+  savedCaptures.set(tabId, [...(savedCaptures.get(tabId) ?? []).slice(-9), { frameId: p.frameId, offers: p.offers, user, at, noPress }]);
 }
-/** The popup's status waits for the number at rest this long at most; a later opening asks again. */
+/** Whether a page may be told that [p] is saved with nothing more said: no vault is open, or the one that holds it is. */
+const inVaultInFront = (p: SavedCapture): boolean => session === null || (session.userId === p.user && p.at === currentOriginKey);
+/** What a banner can be drawn for: a login or a card, with the frame that caught it and the numbers of its offers. */
+interface Offered {
+  frameId: number;
+  offers?: number[];
+}
+/** Whether a press of [sender] can be for [p]: one from the frame that caught it, the top frame, or the popup. */
+const mayAnswer = (sender: chrome.runtime.MessageSender, p: Offered): boolean => sender.tab === undefined || sender.frameId === p.frameId || sender.frameId === 0;
+/** Whether a page's press under the number [pressSeq] is for a login of its tab that its frame may answer for, and that a vault
+ *  holds or that is on its way there. A page from before the offers had numbers sends none: then any such login counts. */
+function savedOrUnderWay(tabId: number, sender: chrome.runtime.MessageSender, pressSeq: number | undefined): boolean {
+  const meant = (p: Offered): boolean => mayAnswer(sender, p) && (pressSeq === undefined || wasOffered(p, pressSeq));
+  return (savedCaptures.get(tabId) ?? []).some(meant) || [...savesUnderWay].some(([p, { tab }]) => tab === tabId && meant(p));
+}
+/** The popup's status waits for the marks at rest this long at most; a later opening asks again. */
 const HELD_SAVES_READ_MS = 500;
-/** The record of [userId] at [server], the one connected to now unless named: a Save is settled where it was counted. */
-const heldSavesName = (userId: string, server = currentOriginKey): string => nsKey(server, heldSavesRecord(userId));
 
 /** Whether Save was pressed on [p] while locked: that press is counted, or its count is being written. */
 const savePressed = (p: NonNullable<TabState["pending"]>): boolean => p.counted !== undefined || countingSaves.has(p);
 
-/** Save was pressed while locked on [p]: true once the press is counted at rest for the account [p] belongs to. False
- *  where this login can't wait for the unlock: it belongs to no known account, or the count could not be kept. */
+/** The marks of the Saves counted in this worker's life that no unlock or press has taken up yet (underWay). Once one is
+ *  taken up, its mark leaves, even if that only asks for an Update and sends nothing. */
+const unsentMarks = new Set<string>();
+/** Save was pressed while locked on [p]: true once the press is counted at rest for the account [p] belongs to. A login
+ *  that was caught again stands under the count of an earlier press (takesOver), and that count serves this press too, as
+ *  long as nothing has taken it up (unsentMarks). Once a save has set out with it, that save's answer settles the count
+ *  and says nothing of this press: another device may have deleted the login since. So from then on this press gets a
+ *  count of its own, and the earlier one is settled. The same goes after a stop of the worker, since nobody knows then
+ *  what has set out. False where this login can't wait for the unlock: it belongs to no known account, or its count could
+ *  not be kept. */
 function countAnsweredSave(p: NonNullable<TabState["pending"]>): Promise<boolean> {
-  if (p.counted !== undefined) return Promise.resolve(true);
   if (typeof p.userId !== "string" || p.userId === "") return Promise.resolve(false);
+  if (p.counted !== undefined && unsentMarks.has(p.counted)) return Promise.resolve(true);
   let counting = countingSaves.get(p);
   if (counting === undefined) {
-    const name = heldSavesName(p.userId);
-    counting = heldSaves.add(name).then(async (kept) => {
+    const mark = crypto.randomUUID();
+    const before = p.counted;
+    p.counted = undefined;
+    counting = heldSaves.add(currentOriginKey, heldSavesRecord(p.userId), mark).then(async (kept) => {
       if (p.counted !== undefined) {
         // It took over an earlier press on the same login while its own was written (takesOver): one login, one count.
-        if (kept) await heldSaves.settle(name);
+        if (kept) await heldSaves.settle([mark]);
         return true;
       }
-      if (kept) p.counted = crypto.randomUUID();
-      else countingSaves.delete(p);
-      return kept;
+      if (!kept) {
+        countingSaves.delete(p);
+        return false;
+      }
+      p.counted = mark;
+      if (!savesUnderWay.has(p)) unsentMarks.add(mark);
+      if (before !== undefined) settleAnsweredSave({ ...p, counted: before });
+      if (p.inVault === true && session !== null) markInVault(); // the vault that opened meanwhile holds that login
+      return true;
     });
     countingSaves.set(p, counting);
   }
   return counting;
 }
 
-/** The Save pressed on [p] while locked is settled: it landed, the vault held that login already, or the person said no.
- *  Called once [p] has left its tab's slot, and the count goes down only when that is written: a stop in between tells one
- *  too many and never one too few. Nothing happens for a capture nobody pressed Save on while locked. */
-function settleAnsweredSave(p: { counted?: string; userId?: string; server?: string }): void {
-  const { counted, userId } = p;
+/** The Save pressed on [p] while locked has its answer: the vault at the server [at] took that login or was seen to hold
+ *  it, or, with no [at], the person said no or a newer press has a mark of its own. Its mark at rest follows
+ *  (heldsaves.ts): it goes. Where that Save is counted at another address of its account, whose own vault may lack the
+ *  login, the mark names [at] instead, unless the same login was caught again and still waits in a tab. That is written
+ *  only once the tab records are (settleOnceTabsWritten): a stop in between tells one too many and never one too few.
+ *  Nothing happens for a capture nobody pressed Save on while locked. */
+function settleAnsweredSave(p: NonNullable<TabState["pending"]>, at?: string): void {
+  const { counted } = p;
   if (counted === undefined) {
     void countingSaves.get(p)?.then((kept) => {
-      if (kept && p.counted !== undefined) settleAnsweredSave(p); // no mark by now: a pull settled it already (saveFound)
+      if (kept && p.counted !== undefined) settleAnsweredSave(p, at); // no mark by now: it has its answer already
     });
     return;
   }
-  if (typeof userId !== "string" || settledSaves.has(counted)) return;
-  settledSaves.add(counted);
-  const name = heldSavesName(userId, p.server);
-  settlingSaves.set(name, (settlingSaves.get(name) ?? 0) + 1);
-  // A newer capture of the same login can hold this mark too (takesOver). Settled, it means nothing there: a worker started
-  // later would take that capture for a Save still open, and another login's loss would go untold.
-  const newer = [...tabs.values()].map((st) => st.pending).filter((q) => q !== undefined && q !== p && q.counted === counted);
-  for (const q of newer) if (q !== undefined) q.counted = undefined;
-  if (newer.length > 0) persistTabs();
-  settleOnceTabsWritten(name, countOffRecords(counted));
-}
-
-/** The mark [counted] leaves the record of the save that Save became (sentsaves.ts), before the count goes down: a worker
- *  started later would settle it once more from there, and another login's loss would go untold. False where the store
- *  refused that write, or where a lock or that store kept the records from being read: the count then stays, one too many. With
- *  the vault locked already no record can be read or written, and the count goes down all the same. */
-async function countOffRecords(counted: string): Promise<boolean> {
-  const s = session;
-  if (s !== null && heldLoadedFor !== s) await loadHeldCopies(s);
-  if (s !== null && (session !== s || heldLoadedFor !== s)) return false;
-  const writes: Promise<boolean>[] = [];
-  for (const [id, save] of [...sentSaves]) {
-    if (s === null || save.counted !== counted) continue;
-    const { counted: _settled, copyId: _here, ...rest } = save;
-    sentSaves.set(id, { ...save, counted: undefined });
-    writes.push(keepHeldRecord(s, id, rest, sentPrefix(s.userId)));
+  // Settled, the mark means nothing in a newer capture of the same login, which can hold it too (takesOver). Where the vault at
+  // another address holds the login, the Save stays open, and a capture at its own server that has the mark still stands for it.
+  if (at === undefined || p.server === undefined || p.server === at) {
+    settledSaves.add(counted);
+    const newer = [...tabs.values()].flatMap((st) => st.pending ?? []).filter((q) => q !== p && q.counted === counted);
+    for (const q of newer) markGone(q);
+    if (newer.length > 0) persistTabs();
+  } else if ([...tabs.values()].some(({ pending: q }) => q !== undefined && q !== p && q.counted === counted)) {
+    return; // caught again, the login still waits in a tab: the vault at [at] can lose it before that tab does
   }
-  if ((await Promise.all(writes)).includes(false) && countsAtRest.has(counted)) return false;
-  countsAtRest.delete(counted);
-  return true;
+  settleOnceTabsWritten(counted, at);
 }
 
-/** One Save fewer in the record [name], once the tab records are written and its mark has left the record of its save
- *  ([offRecords]). A function of its own: what waits here can outlive a lock (the browser refused the write), and made where
- *  the login is at hand it would keep that login, and its password. */
-function settleOnceTabsWritten(name: string, offRecords: Promise<boolean>): void {
-  onceTabsWritten(() => void offRecords.then((off) => (off ? heldSaves.settle(name) : undefined)).then(() => settlingSaves.set(name, (settlingSaves.get(name) ?? 1) - 1)));
+/** The answer to the Save [mark] is written once the tab records are. A function of its own: what waits here can outlive a
+ *  lock (the browser refused the write), and made where the login is at hand it would keep that login, and its password. */
+function settleOnceTabsWritten(mark: string, at?: string, replaced = false): void {
+  const answer: SettlingSave = { mark, at, replaced };
+  settlingSaves.add(answer);
+  if (!replaced) settledSaves.add(mark); // a login caught from here on doesn't take this mark over
+  const write = async (): Promise<void> => {
+    if (answer.at === undefined) await heldSaves.settle([mark]);
+    else if (answer.at !== null) await heldSaves.savedAt(mark, answer.at, replaced);
+    settlingSaves.delete(answer);
+  };
+  onceTabsWritten(() => void write());
 }
 
-/** The counts at rest of the logins that [of] picks were removed with their server or their account. A save of such a login
- *  that is still on its way settles nothing there any more, where another login may be counted by then; and its press no
- *  longer stands for the same login caught again (takesOver), which is counted by itself. */
+/** [p] stands for no counted Save any more: a press on it while locked is counted by itself. */
+function markGone(p: NonNullable<TabState["pending"]>): void {
+  p.counted = undefined;
+  countingSaves.delete(p);
+}
+
+/** The counts of the logins in hand that [of] picks were removed with their server or their account: those logins stand for no
+ *  counted Save any more. */
 function countsForgotten(of: (p: NonNullable<TabState["pending"]>) => boolean): void {
-  for (const p of savesUnderWay.keys()) if (p.counted !== undefined && of(p)) settledSaves.add(p.counted);
+  const gone = [...loginsInHand()].filter((p) => p.counted !== undefined && of(p));
+  for (const p of gone) markGone(p);
+  if (gone.length > 0) persistTabs();
 }
 
-/** The vault that is open holds [p] already. That settles its Save only at the server it was caught at: the same account can
- *  open at another address too (a copy of its server), and its own vault still lacks the login then. */
-function settleInOpenVault(p: NonNullable<TabState["pending"]>): void {
-  if (caughtHere(p)) settleAnsweredSave(p);
-}
-
-/** [save] writes [p], caught in [tabId], to a vault: until it is answered, [p] is in hand (heldSavesLost). */
-async function underWay<T>(tabId: number, p: NonNullable<TabState["pending"]>, save: Promise<T>): Promise<T> {
-  savesUnderWay.set(p, tabId);
+/** [save] writes [p], caught in [tabId], to the vault at the server in force: until it is answered, [p] is in hand
+ *  (heldSavesLost). */
+async function underWay<T>(tabId: number, p: NonNullable<TabState["pending"]>, save: (goes: { readonly at: string | null }) => Promise<T>): Promise<T> {
+  const goes = { tab: tabId, under: session, at: currentOriginKey };
+  savesUnderWay.set(p, goes);
+  if (p.counted !== undefined) unsentMarks.delete(p.counted);
   try {
-    return await save;
+    return await save(goes);
   } finally {
     savesUnderWay.delete(p);
   }
@@ -5461,28 +5653,31 @@ function onePress<T>(held: object, save: () => Promise<T>): Promise<T> {
   return answer;
 }
 
-/** The Saves of [s]'s account that were pressed while locked and then lost, for the popup of its open vault: the number at
- *  rest, less those a tab still holds, those being written, those whose save has no answer yet and those being settled.
- *  Empty when there are none, or the store does not answer. */
+/** The marks of the Saves of [s]'s account that were pressed while locked and then lost, for the popup of its open vault:
+ *  those counted at any address it opened at, since a person who typed the server's new one may never open the old one
+ *  again. Not among them: a mark that names this address, what a tab still holds, what is being written, a save here that
+ *  has no answer yet (unless its vault is gone, finishSentSave), and one whose answer is being written (settlingSaves),
+ *  where that is the person's no or a newer press's own mark, or where it says that the vault at the server it is counted
+ *  at took the login, or that the one here has it. Empty when there are none, or the store does not answer. */
 async function heldSavesLost(s: Session): Promise<Pick<Res<"status">, "heldSavesLost">> {
-  const name = heldSavesName(s.userId);
-  // The records of the saves come first: the number read after them is then never older than they are.
+  const here = currentOriginKey;
+  // The records of the saves come first: the marks read after them are then never older than they are.
   await loadHeldCopies(s);
-  const rec = await heldSaves.read(name);
-  if (rec === null || session !== s || heldLoadedFor !== s) return {};
-  const held = new Set<string>();
+  const open = await heldSaves.open(heldSavesRecord(s.userId), here);
+  if (open === null || session !== s || heldLoadedFor !== s) return {};
   // A save whose answer was lost may have landed. A later pull says so, and nothing is told of its login until then.
-  for (const { counted } of sentSaves.values()) if (counted !== undefined && !settledSaves.has(counted)) held.add(counted);
-  for (const p of loginsInHand()) if (p.counted !== undefined && p.userId === s.userId && caughtHere(p) && !settledSaves.has(p.counted)) held.add(p.counted);
-  const count = rec.count - held.size - (settlingSaves.get(name) ?? 0);
-  return count > 0 ? { heldSavesLost: { count, tell: rec.tell } } : {};
+  const inHand = new Set([...sentSaves.values(), ...loginsInHand()].map((of) => of.counted));
+  const answered = (mark: string, server: string): boolean => [...settlingSaves].some((a) => a.mark === mark && (a.at === undefined || a.at === server || (a.at === here && a.replaced !== true)));
+  const lost = open.filter(({ mark, server }) => !inHand.has(mark) && !answered(mark, server)).map(({ mark }) => mark);
+  return lost.length > 0 ? { heldSavesLost: lost } : {};
 }
 
 /** The popup showed how many logins this Lock or Sign out deletes, and the person pressed again: the ones whose Save was
  *  pressed while locked are let go with the rest, and nothing is told of them later. Here the count goes down first and the
- *  lock then drops them. */
+ *  lock then drops them. A login caught at this address that its vault is known to hold isn't in that number (unsavedCaptures):
+ *  the person didn't let it go. */
 function letAnsweredSavesGo(): void {
-  for (const { pending: p } of tabs.values()) if (p !== undefined) settleAnsweredSave(p);
+  for (const { pending: p } of tabs.values()) if (p !== undefined && p.inVault !== true) settleAnsweredSave(p);
 }
 
 /** Whether [a] and [b] are the same login caught twice, field for field. */
@@ -5499,11 +5694,10 @@ function sameLoginHeld(before: NonNullable<TabState["pending"]>, p: NonNullable<
  *  another device called it since; or a login for the page has it under the user name that was caught, the copy that keeps a
  *  replaced version included. Where no user name was caught, that of the login named counts. With none named, any login for the
  *  page with that password does (resolveSaveAction takes it so); with one named that is gone, none does. An item that the
- *  server serves otherwise than it is held here (Session.keptOffRows) says nothing, nor does a vault at another address than
- *  that of [p]. */
-function inOpenVault(p: NonNullable<TabState["pending"]>): boolean {
+ *  server serves otherwise than it is held here (Session.keptOffRows) says nothing. */
+function openVaultHolds(p: NonNullable<TabState["pending"]>): boolean {
   const s = session;
-  if (s === null || !pendingIsFor(p, s) || !caughtHere(p)) return false;
+  if (s === null || !pendingIsFor(p, s)) return false;
   const asServed = (i: DecryptedItem): boolean => s.keptOffRows?.has(i.itemId) !== true;
   const holds = (i: DecryptedItem): boolean => (i.doc.login?.password ?? "") === p.password;
   const [named] = openedForUse(s.items.filter((i) => i.itemId === p.updatesItemId && asServed(i)));
@@ -5514,17 +5708,23 @@ function inOpenVault(p: NonNullable<TabState["pending"]>): boolean {
   return openedForUse(matchesFor(pendingPage(p)).filter(asServed)).some((i) => (anyone || (i.doc.login?.username ?? "") === username) && holds(i));
 }
 
-/** Each question that stands is marked where the open vault holds its login, and the mark goes where it doesn't. Runs with
- *  every write of the session, so with every change of its items: a pull, a save that landed, a key that went. The marks are
- *  written first, and the items a stopped worker left only take marks away until a pull comes (Session.itemsRestored): a stop
- *  in between, or a store with no room for the items, tells one too many and never one too few. A Save pressed on such a login
- *  while locked has what it asked for: it is settled, once the login stands at rest without its count. */
+/** The same, for a vault at the address [p] was caught at: only that one marks the question and settles its count
+ *  (markInVault). */
+const inOpenVault = (p: NonNullable<TabState["pending"]>): boolean => caughtHere(p) && openVaultHolds(p);
+
+/** Each question that stands is marked where the open vault holds its login, and the mark goes where it doesn't. A read that
+ *  is too old for the login (readBefore) marks nothing. Runs with every write of the session, so with every change of its
+ *  items: a pull, a save that landed, a key that went. The marks are written first, and the items a stopped worker left only
+ *  take marks away until a pull comes (Session.itemsRestored): a stop in between, or a store with no room for the items,
+ *  tells one too many and never one too few. A Save pressed on such a login while locked has what it asked for: it is
+ *  settled, once the login stands at rest without its count. */
 function markInVault(): void {
-  const settled: { counted?: string; userId?: string; server?: string }[] = [];
+  const settled: NonNullable<TabState["pending"]>[] = [];
   let moved = false;
   for (const { pending: p } of tabs.values()) {
     if (p === undefined) continue;
     const holds = inOpenVault(p);
+    if (holds && readBefore(p)) continue; // only a read asked for since then can say it
     if (holds ? session?.itemsRestored === true || (p.inVault === true && p.counted === undefined) : p.inVault !== true) continue;
     moved = true;
     if (!holds) {
@@ -5532,31 +5732,47 @@ function markInVault(): void {
       continue;
     }
     p.inVault = true;
-    settled.push({ counted: p.counted, userId: p.userId, server: p.server });
+    settled.push({ ...p });
     p.counted = undefined;
   }
   if (!moved) return;
   persistTabs();
-  for (const save of settled) settleAnsweredSave(save);
+  for (const save of settled) settleAnsweredSave(save, currentOriginKey);
 }
 
 /** [p] is the login of [before] caught again (the site asked to sign in once more): it takes over the Save the person already
  *  pressed while locked, its count and, while still locked, its approval with that press's own time. How long the login itself
- *  is held runs from the newer sign-in. False where it is another login, or where [p] is counted by itself. */
+ *  is held runs from the newer sign-in. A save of that login on its way to the vault at another address no longer stands for
+ *  that press: its answer then names nothing, since that vault can lose the login before [p] is lost. False where nobody
+ *  pressed Save on [before], where [p] is another login or was caught at another address, where that Save is settled or names
+ *  another address by now, or where [p] is counted by itself. */
 function takesOver(before: NonNullable<TabState["pending"]>, p: NonNullable<TabState["pending"]>): boolean {
   if (before.counted === undefined || settledSaves.has(before.counted) || p.counted !== undefined || !sameLoginHeld(before, p)) return false;
   p.counted = before.counted;
   if (p.lockedAt !== undefined) p.approvedAt = before.approvedAt;
+  for (const [saving, { at }] of savesUnderWay) if (saving !== p && saving.counted === p.counted && at !== p.server) markGone(saving);
   return true;
 }
 
-/** [p] takes the one slot of [tabId]. Where it is a login caught again, the one before it stands in that slot or, after a
- *  lock, is still on its way to the vault, and its press stands for both. Another login that stood there is lost, and told
- *  where its Save was pressed while locked. */
+/** [p] takes the one slot of [tabId]. Where it is a login caught again at the same address, the one before it stands in that
+ *  slot or, after a lock, is still on its way to a vault, and its press stands for both (takesOver); a press on a banner drawn
+ *  for that one is for [p] too. Another login that stood there is lost; it is told where it still stood for a Save pressed
+ *  while locked. */
 function takeCaptureSlot(tabId: number, st: TabState, p: NonNullable<TabState["pending"]>): void {
-  if (st.pending !== undefined) takesOver(st.pending, p);
-  for (const [saving, tab] of savesUnderWay) if (tab === tabId) takesOver(saving, p);
-  if (session?.itemsRestored !== true && inOpenVault(p)) p.inVault = true;
+  for (const before of [st.pending, ...[...savesUnderWay].flatMap(([saving, { tab }]) => (tab === tabId ? saving : []))]) {
+    if (before === undefined) continue;
+    if (sameLoginHeld(before, p)) {
+      p.no = before.no;
+      if (before.tookOwn === true) p.tookOwn = true;
+      if (before.sinceRead === true) p.sinceRead = true; // also where a later read isn't stored yet (readStored)
+      p.offers = [...new Set([...(before.offers ?? []), ...(p.offers ?? [])])].slice(-OFFERS_KEPT);
+    }
+    takesOver(before, p);
+  }
+  p.no ??= nextOfferSeq();
+  if (session === null) p.sinceRead = true;
+  lastWanted.set(p, nextStep());
+  if (session?.itemsRestored !== true && inOpenVault(p) && !readBefore(p)) p.inVault = true;
   st.pending = p;
 }
 
@@ -5566,15 +5782,16 @@ function takeCaptureSlot(tabId: number, st: TabState, p: NonNullable<TabState["p
 function slotSaved(tabId: number, st: TabState, saved: NonNullable<TabState["pending"]>, itself = false): void {
   const now = st.pending;
   if (tabs.get(tabId) !== st || now === undefined || (now !== saved && (itself || !sameLoginHeld(saved, now)))) return;
+  if (now !== saved) markSaved(tabId, now, session?.userId);
   st.pending = undefined;
   persistTabs();
 }
 
-/** A vault holds [p], which stands in the slot of [tabId]: nothing of it is left to save or to offer. */
-function dropSavedLogin(tabId: number, st: TabState, p: NonNullable<TabState["pending"]>): void {
+/** The vault of the account [user] holds [p], which stands in the slot of [tabId]: nothing of it is left to save or to offer. */
+function dropSavedLogin(tabId: number, st: TabState, p: NonNullable<TabState["pending"]>, user: string | undefined): void {
   dropHeldLogin(tabId, st);
   persistTabs();
-  markSaved(tabId, p);
+  markSaved(tabId, p, user);
 }
 
 /** E1-5: re-offer any save captured while locked the moment we unlock — otherwise the pending stays
@@ -5582,10 +5799,18 @@ function dropSavedLogin(tabId: number, st: TabState, p: NonNullable<TabState["pe
  *  Unlock-prompt (2026-08-12): a pending the user ALREADY clicked Save on while locked
  *  (`approvedAt`, fresh within APPROVED_SAVE_TTL_MS) skips the re-ask and commits now — the second
  *  Save click was pure friction. A stale approval is dropped and falls through to the banner. Only a save into the
- *  personal vault lands so: one whose vault is a shared one is offered again by name (commitPendingSave). */
-function reofferPendingSaves(): void {
+ *  personal vault lands so: one whose vault is a shared one is offered again by name (commitPendingSave).
+ *  Where the open vault holds a login, but was read before that login was caught or its Save pressed (readBefore),
+ *  another device may have deleted it since. Such a login waits until the vault has been read once more, and has its turn
+ *  then ([waited]). Where that read doesn't come in time, the page is asked. */
+function reofferPendingSaves(waited?: WeakSet<object>): void {
+  const s = session;
+  const wait = new WeakSet<object>(); // held weakly: these are the logins themselves, and the wait can outlive a lock
+  let waiting = 0;
+  if (waited === undefined) for (const { pending: p } of tabs.values()) if (p !== undefined && readBefore(p) && openVaultHolds(p)) (wait.add(p), waiting++);
+  if (s !== null && waiting > 0) void pulledNow(s).then(() => session === s && reofferPendingSaves(wait));
   for (const [tabId, st] of tabs) {
-    if (!st.pending) continue;
+    if (!st.pending || (waited === undefined ? wait.has(st.pending) : !waited.has(st.pending))) continue;
     // A capture belongs to the account known when it was caught. Another account that opens the vault, or a capture
     // made with no account known, is never offered it nor lands it: it is dropped here, the sealed tab record with it.
     if (!pendingIsFor(st.pending, session)) {
@@ -5600,6 +5825,18 @@ function reofferPendingSaves(): void {
       persistTabs();
       continue;
     }
+    // An earlier save of this login landed once the vault had been read, and nobody wanted the login again since that
+    // read: the vault has it.
+    if (landedSinceRead(st.pending)) {
+      const known = st.pending;
+      dropSavedLogin(tabId, st, known, session?.userId);
+      settleAnsweredSave(known, currentOriginKey);
+      continue;
+    }
+    const unread = readBefore(st.pending) && openVaultHolds(st.pending);
+    // The page is asked where that second read didn't come, and at another address where the login's own vault took it
+    // once already (commitPendingSave): it is saved only by a press then.
+    if (unread || (st.pending.tookOwn === true && !caughtHere(st.pending))) st.pending.approvedAt = undefined;
     if (st.pending.approvedAt !== undefined) {
       if (Date.now() - st.pending.approvedAt <= APPROVED_SAVE_TTL_MS) {
         void commitApprovedSave(tabId, st, st.pending);
@@ -5613,10 +5850,10 @@ function reofferPendingSaves(): void {
     // loop closes; capture-time ran this same check against an empty vault and couldn't). A changed
     // password falls through to the offer, which resolveSaveAction will land as an Update (A11: only of a
     // personal-vault item; a match the "Save" banner never named in another vault becomes a new personal item).
-    if (captureTarget(matchesFor(pendingPage(st.pending)), st.pending.username, st.pending.password).samePassword) {
+    if (!unread && captureTarget(matchesFor(pendingPage(st.pending)), st.pending.username, st.pending.password).samePassword) {
       const known = st.pending;
-      dropSavedLogin(tabId, st, known);
-      settleInOpenVault(known);
+      dropSavedLogin(tabId, st, known, session?.userId);
+      settleAnsweredSave(known, currentOriginKey);
       continue;
     }
     // Handed to a live session: the locked-life stamps are spent (a later re-lock drops the
@@ -5663,17 +5900,51 @@ function pendingIsFor(p: { userId?: string }, s: Session | null): boolean {
   return s !== null && typeof p.userId === "string" && p.userId !== "" && p.userId === s.userId;
 }
 
+/** By a login that its site sent again while its save was on the way: the server's revision at which that save landed. In
+ *  this worker's memory only: whatever a later worker reads of the vault, it reads after that. */
+const landedAgain = new WeakMap<NonNullable<TabState["pending"]>, number>();
+/** The order of this worker's steps, which a clock that is set back can't change. */
+let steps = 0;
+const nextStep = (): number => ++steps;
+/** By login: the step at which it took its tab's slot, or Save was last pressed on it. */
+const lastWanted = new WeakMap<NonNullable<TabState["pending"]>, number>();
+/** Whether the open vault, [p]'s own, took that login after it was read, so that its items can't show it yet: an earlier
+ *  save of it landed at a later revision than that read's (landedAgain), and the login was neither caught nor its Save
+ *  pressed since that read was asked for. Where it was, the landing can be older than that: another device may have
+ *  deleted the login in between, and only a later read says whether the vault holds it. */
+function landedSinceRead(p: NonNullable<TabState["pending"]>): boolean {
+  const at = landedAgain.get(p);
+  const read = session?.readAt;
+  if (at === undefined || read === undefined || !pendingIsFor(p, session) || !caughtHere(p)) return false;
+  return at > read.rev && (lastWanted.get(p) ?? Infinity) < read.asked;
+}
+
+/** Whether [p] took its tab's slot, or Save was last pressed on it, after [read] was asked for, or no read is known. */
+const wantedSince = (p: NonNullable<TabState["pending"]>, read: Session["readAt"]): boolean => read === undefined || (lastWanted.get(p) ?? 0) >= read.asked;
+/** Whether the last read of the vault is too old to say that it holds [p]: the login was caught while andvari was locked,
+ *  or its Save was pressed (`sinceRead`), and that read had been asked for before (lastWanted). Another device may have
+ *  deleted the login in between, so only a read asked for since then can say it. A worker that was started later doesn't
+ *  know when the vault was read: until its own first read, `sinceRead` alone decides. */
+function readBefore(p: NonNullable<TabState["pending"]>): boolean {
+  return p.sinceRead === true && wantedSince(p, session?.readAt);
+}
+/** What [read] found is stored, so a worker started from now on goes by it too: `sinceRead` ends for the logins last
+ *  wanted before that read. Not earlier, since the items stored until then can be older. */
+function readStored(read: Session["readAt"]): void {
+  let moved = false;
+  for (const { pending: p } of tabs.values()) {
+    if (p?.sinceRead !== true || wantedSince(p, read)) continue;
+    delete p.sinceRead;
+    moved = true;
+  }
+  if (moved) persistTabs();
+}
+
 /** Whether [p] was caught at the server andvari is connected to now. Its account can open at another address too (the
  *  server's new one typed by hand, or a copy of it), and is offered the login there; its count stays with its own server. A
  *  Safari build hands its captures to the app, whatever server the app uses. */
 function caughtHere(p: { server?: string }): boolean {
   return BUILD_TARGET === "safari" || p.server === undefined || p.server === currentOriginKey;
-}
-
-/** Whether a lock may leave the loss of [p] to the count at rest. Not where it ends the vault of the login's own account
- *  ([userAtLock]) at another address: no unlock there reads that count, so the lock's own line has to say it. */
-function toldAtRest(p: NonNullable<TabState["pending"]>, userAtLock: string | null): boolean {
-  return p.counted !== undefined && (caughtHere(p) || p.userId !== userAtLock);
 }
 
 /**
@@ -5748,7 +6019,7 @@ async function commitApprovedSave(tabId: number, st: TabState, pending: NonNulla
   try {
     // A request that fails as a whole (the server refuses this version, for one) is thrown, not answered. It is a save that
     // failed like any other: offered again.
-    const { res, wrote, offerUpdate } = await underWay(tabId, pending, commitPendingSave(tabId, st, pending, true)).catch(
+    const { res, wrote, offerUpdate } = await underWay(tabId, pending, (goes) => commitPendingSave(tabId, st, pending, goes, true)).catch(
       (): Awaited<ReturnType<typeof commitPendingSave>> => ({ res: { ok: false, code: "failed", error: "the server refused the request" }, wrote: false }),
     );
     mayBeSaved = (res.ok && offerUpdate !== true) || res.code === "cannot_tell";
@@ -5789,7 +6060,8 @@ async function commitApprovedSave(tabId: number, st: TabState, pending: NonNulla
  *  same login is then not saved twice (its answer was lost), and another password for the same user name becomes that
  *  login's Update offer. Where the vault can't be read in time, or doesn't hold it, nothing is saved without a press: the
  *  page is asked again. Until then the tab counts as being saved, so that no press saves the waiting login past this
- *  check. The same login doesn't wait here once [first] has landed at its own server (commitPendingSave). */
+ *  check. Where [first] landed at its own server after this session had read the vault, and the same login was last
+ *  wanted before that read, that login has left its tab already (commitPendingSave). */
 async function commitNextApproved(tabId: number, first: NonNullable<TabState["pending"]>, mayBeSaved: boolean): Promise<void> {
   if (mayBeSaved) await Promise.race([resync().catch(() => {}), delay(VAULT_READ_WAIT_MS)]);
   approvedCommitsInFlight.delete(tabId);
@@ -5798,8 +6070,8 @@ async function commitNextApproved(tabId: number, first: NonNullable<TabState["pe
   const seen = mayBeSaved && sameAccount && captureTarget(matchesFor(pendingPage(first)), first.username, first.password).samePassword;
   if (seen) {
     // Its answer may have been lost: the vault says now what became of it.
-    markSaved(tabId, first);
-    settleInOpenVault(first);
+    markSaved(tabId, first, session.userId);
+    settleAnsweredSave(first, currentOriginKey);
   }
   // Looked up now: a lock and an unlock during that read can have left another login waiting here.
   const st = tabs.get(tabId);
@@ -5971,6 +6243,7 @@ async function hydrateSession(
     // time (a first sign-in otherwise left one more listed row per failure). Before, the row id was written before any check.
     if (device.current()) await rememberDevice(device.dev, s.deviceId);
 
+    const asked = nextStep();
     const sync = await api.sync(0);
     if (gen !== redeemGen || session) {
       await endAbandonedSignIn(from, minted, s.userId, mine, true); // a switch/lock landed during sync — install nothing
@@ -6000,6 +6273,7 @@ async function hydrateSession(
         itemReplay: homed.said,
         keptOffRevs: homed.keptOff,
         tombstones: deletionsOf(sync),
+        readAt: { rev: sync.rev, asked },
         keptOffRows: keptOffRowsOf(sync, homed.items),
         grantedVaults: sync.grantedVaultIds,
         vaultKeys,
@@ -6057,7 +6331,7 @@ async function hydrateSession(
     // worker; one that stops before the next lock comes back locked. Likewise a record the re-stamp above could not
     // write, which before was not said at all.
     if (!stillOpen()) return { ok: false, code: "aborted" };
-    const sessionSaved = await persistSession().then(
+    const sessionSaved = await persistRead().then(
       () => true,
       () => false,
     );
@@ -6493,6 +6767,7 @@ async function finishRedeem(begin: BeginRedeemOk, gen: number): Promise<RedeemDa
           await checkKnownAccount(null, begin.userId, identity.publicKey);
           if (gen !== redeemGen) return { ok: false, code: "aborted" };
 
+          const asked = nextStep();
           const sync = await api.sync(0);
           await fetchPolicyInto(() => gen === redeemGen); // breaker B6: re-fetch autoLockSeconds — done BEFORE the final owns-check so
           if (gen !== redeemGen) return { ok: false, code: "aborted" };
@@ -6520,6 +6795,7 @@ async function finishRedeem(begin: BeginRedeemOk, gen: number): Promise<RedeemDa
               itemReplay: homed.said,
               keptOffRevs: homed.keptOff,
               tombstones: deletionsOf(sync),
+              readAt: { rev: sync.rev, asked },
               keptOffRows: keptOffRowsOf(sync, homed.items),
               grantedVaults: sync.grantedVaultIds,
               vaultKeys,
@@ -6557,7 +6833,7 @@ async function finishRedeem(begin: BeginRedeemOk, gen: number): Promise<RedeemDa
           // before the next lock comes back locked, and then the master password opens it); the record is still updated,
           // so it holds no live pair while the vault is open, and the next lock arms it with the pair in use then.
           const installed = session;
-          const sessionSaved = await persistSession().then(
+          const sessionSaved = await persistRead().then(
             () => true,
             () => false,
           );
@@ -9043,17 +9319,30 @@ function publicPending(p: PendingSave & { password: string; updatesVaultId?: str
   };
 }
 
-let lastOfferSeq = 0;
-/** The number of a new offer of a pending save: one no earlier offer carried (rising with the clock, so a new worker
- *  life does not repeat one). Kept on the pending, it tells a press made on an older banner apart (commitPendingSave). */
+/** The number of a new offer of a login or a card. It's kept with that login or card, so that a press on another one's banner can be told
+ *  apart (wasOffered). It's drawn at random, so that none comes twice, also after the browser stopped the worker or the clock was set back.
+ *  Two numbers are only ever compared for being the same: neither of them is the newer one. */
 function nextOfferSeq(): number {
-  lastOfferSeq = Math.max(lastOfferSeq + 1, Date.now());
-  return lastOfferSeq;
+  const drawn = crypto.getRandomValues(new Uint32Array(2));
+  return (drawn[0]! >>> 11) * 2 ** 32 + drawn[1]!;
 }
 
+/** How many numbers of its offers a login or a card keeps. */
+const OFFERS_KEPT = 100;
+/** A new offer of [p], a login or a card a tab holds: its number, kept with those of its offers before (wasOffered). A page
+ *  that loads again and again is offered it each time, so the oldest go. */
+function offeredAgain(p: { offers?: number[] }): number {
+  const n = nextOfferSeq();
+  p.offers = [...(p.offers ?? []).slice(1 - OFFERS_KEPT), n];
+  return n;
+}
+/** Whether a banner that names the offer [seq] was drawn for [p]. Only the numbers kept with [p] say so: a login that lost its
+ *  place in the tab while its save was on the way can be offered again after the newer one there. */
+const wasOffered = (p: { offers?: number[] }, seq: number | undefined): boolean => seq !== undefined && p.offers?.includes(seq) === true;
+
 /** A new offer of [p] to its tab, under a new number. */
-function offerOf(p: PendingSave & { password: string }): TabMsg {
-  p.offerSeq = nextOfferSeq();
+function offerOf(p: PendingSave & { password: string; offers?: number[] }): TabMsg {
+  p.offerSeq = offeredAgain(p);
   persistTabs();
   return { type: "offerPendingSave", pending: publicPending(p) };
 }
@@ -9098,8 +9387,6 @@ function metaVOf(vk: Uint8Array | undefined, vaultId: string, metaBlob: string):
   }
 }
 
-/** vaultId → when the server says the vault was made (ms), from a full sync's vault rows (only a positive whole time kept;
- *  shown only to tell apart two save-switch rows whose names read the same). */
 /** A snapshot's owner contacts, each record kept only in its own shape (two strings); anything else is left out. */
 function snapOwnerContacts(raw: unknown): Record<string, OwnerContact> | undefined {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
@@ -9135,6 +9422,8 @@ function snapWholeNumbers(raw: unknown): Map<string, number> {
   return out;
 }
 
+/** vaultId → when the server says the vault was made (ms), from a full sync's vault rows (only a positive whole time kept;
+ *  shown only to tell apart two save-switch rows whose names look the same). */
 function vaultMadeOf(vaults: readonly { vaultId: string; createdAt?: unknown }[] | undefined): Map<string, number> {
   const m = new Map<string, number>();
   for (const v of vaults ?? []) if (typeof v.createdAt === "number" && Number.isSafeInteger(v.createdAt) && v.createdAt > 0) m.set(v.vaultId, v.createdAt);
@@ -9155,8 +9444,8 @@ function destinationOf(vaultId: string): { vaultName: string | null; vaultShared
 
 /** [X2-A7] the MASKED public shape — the raw PAN (and expiry/frameId) never leave the SW. The
  *  banner shows `cardSubtitle` ("Visa ••4242"), SW-recomputed from the number, never a stored field. */
-function publicPendingCard(p: { host: string; number: string; updatesItemId?: string; updatesItemName?: string }): PendingCardSave {
-  return { host: p.host, cardSubtitle: cardSubtitle(p.number), updatesItemId: p.updatesItemId, updatesItemName: p.updatesItemName };
+function publicPendingCard(p: HeldCard): PendingCardSave {
+  return { host: p.host, cardSubtitle: cardSubtitle(p.number), updatesItemId: p.updatesItemId, updatesItemName: p.updatesItemName, seq: cardSeqOf(p) };
 }
 
 /** Content senders carry their tab; the popup asks about the active tab. */
@@ -9238,12 +9527,15 @@ async function capturedCredential(
     // Unchanged password (a re-login of a known item — 2a) — every successful re-login would banner otherwise.
     if (st.pending) {
       const before = st.pending;
+      const same = sameLoginCaught(before, { host, username, password: msg.password, uri: bound.uri });
+      // Only a later read can say that the vault still holds it. The items that a stopped worker left can be older than the question, too.
+      if ((readBefore(before) || session?.itemsRestored === true) && (same || openVaultHolds(before))) return { ok: true };
       st.pending = undefined;
       tabs.set(tabId, st);
       persistTabs();
-      if (sameLoginCaught(before, { host, username, password: msg.password, uri: bound.uri })) {
-        markSaved(tabId, before); // the vault holds it
-        settleInOpenVault(before);
+      if (same) {
+        markSaved(tabId, before, session?.userId); // the vault holds it
+        settleAnsweredSave(before, currentOriginKey);
       }
     }
     return { ok: true };
@@ -9268,7 +9560,7 @@ async function capturedCredential(
   // gate refuses it now; an update goes where the login lives.
   const aim = updatable === undefined && caughtUnder !== null ? await aimNewLogin(caughtUnder) : null;
   if (session !== caughtUnder) return { ok: true };
-  const pending: PendingSave & { password: string; frameId: number; uri: string; updatesVaultId?: string | null; updatesRev?: number; lockedAt?: number; quiet?: boolean; offeredAt?: number; newVaultId?: string; userId?: string; server?: string } = {
+  const pending: PendingSave & { password: string; frameId: number; uri: string; offers?: number[]; updatesVaultId?: string | null; updatesRev?: number; lockedAt?: number; quiet?: boolean; offeredAt?: number; newVaultId?: string; userId?: string; server?: string } = {
     host,
     username,
     updatesItemId: updatable?.itemId ?? null,
@@ -9287,7 +9579,6 @@ async function capturedCredential(
     // The notice only for a shared vault the gate refuses; a writable one is an Update offer that names it.
     vaultShared: shared !== undefined || (aim !== null && !aim.personal),
     ...(aim !== null ? { newVaultId: aim.vaultId, vaultRefused: aim.refused } : {}),
-    offerSeq: nextOfferSeq(),
     // The page built no Save press (its engine cannot confirm that nothing on the page covers andvari's buttons). Kept
     // with the capture in the sealed tab record, so that where there is a key store (sessionseal.ts) the popup's road
     // and the toolbar mark outlive a stop of the worker. Absent where the page can build its Save press, as on Chrome,
@@ -9317,6 +9608,9 @@ async function capturedCredential(
     if (earlier.lost !== undefined) (pending as typeof pending & { lost?: LostPut }).lost = earlier.lost;
     if (earlier.updatesRev !== undefined) pending.updatesRev = earlier.updatesRev;
   }
+  // A press on a banner drawn for that one is for this one, also where the question is another by now.
+  if (earlier !== undefined && sameLoginCaught(earlier, pending)) pending.offers = earlier.offers;
+  pending.offerSeq = offeredAgain(pending);
   // Locked-capture posture. A pending minted while locked holds a
   // plaintext page password in storage.session, so it carries a TTL stamp (LOCKED_PENDING_TTL_MS,
   // enforced by every re-offer gate + the unlock re-offer). If the known-logins digest recognizes
@@ -9398,16 +9692,33 @@ async function resolvePendingSave(
   const tabId = checked !== undefined ? checked.tabId : await contextTabId(sender);
   const st = checked !== undefined ? checked.st : tabId === undefined ? undefined : tabs.get(tabId);
   const pending = checked !== undefined ? checked.pending : st?.pending;
-  if (tabId === undefined || !st || !pending) {
+  // A newer login may have taken the tab's slot since the banner was drawn: a press there is for no login that is held, and the
+  // newer one is still held and offered. (A Save that names no offer is for the one held.) A frame that can't answer for a login
+  // isn't told that the number is, or was, that one's: its answer is the same whatever it names.
+  const older = pending !== undefined && (action === "dismiss" || pressSeq !== undefined) && !wasOffered(pending, pressSeq) && mayAnswer(sender, pending);
+  if (tabId === undefined || !st || !pending || older) {
+    const onItsWay = [...savesUnderWay].find(([p, { tab }]) => tab === tabId && wasOffered(p, pressSeq) && mayAnswer(sender, p));
+    const saving = onItsWay?.[0];
     // Not now on the banner of a login whose save is on its way, after a lock took it from the tab: that save goes on, but its
-    // press no longer stands for the same login caught again (takesOver), which the page is then asked about. Only from where
-    // a login's banner can be answered, as below: the frame that caught it, the top frame, or the popup.
-    const notNow = action === "dismiss";
-    if (notNow) for (const [saving, tab] of savesUnderWay) if (tab === tabId && (sender.tab === undefined || sender.frameId === saving.frameId || sender.frameId === 0)) saving.approvedAt = undefined;
+    // press no longer stands for the same login caught again (takesOver), which the page is then asked about.
+    if (action === "dismiss" && saving !== undefined) saving.approvedAt = undefined;
+    // Save on another banner of a login whose Save has no answer yet: that press's answer, as onePress gives it, but no question of
+    // that login and no vault's name, since the tab may show another site's page by now. Not while locked: a lock ends no save that
+    // is on its way, and that answer can take long, so the page gets the plain line to try again.
+    const first = saving === undefined ? undefined : (pressesUnderWay.get(saving) as ReturnType<typeof commitPendingSave> | undefined);
+    if (action !== "dismiss" && session !== null && sender.tab !== undefined && tabId !== undefined && onItsWay !== undefined && first !== undefined) {
+      const { pending: _question, savedIn: _vault, alsoMaybeIn: _earlier, ...said } = pressSaid(tabId, onItsWay[0], onItsWay[1].under, (await first).res);
+      return said;
+    }
+    // Save on the banner of a login that a vault holds by now: it's saved, maybe in another account than the one open now, or at
+    // another server.
+    const kept = action === "dismiss" || tabId === undefined ? undefined : savedCaptures.get(tabId)?.find((p) => wasOffered(p, pressSeq) && mayAnswer(sender, p));
+    if (kept !== undefined && inVaultInFront(kept)) return { ok: true };
+    if (kept !== undefined && kept.noPress !== true) return { ok: true, otherAccount: true };
     // The login a page's banner offered is no longer held (its bound took it, or a lock). While locked, neither another
     // press nor an unlock can save it, so the page says what can. Not of a login that a vault holds already, or that is on
     // its way there.
-    const saved = tabId !== undefined && savedOrUnderWay(tabId, pressSeq);
+    const saved = tabId !== undefined && savedOrUnderWay(tabId, sender, pressSeq);
     if (session === null && sender.tab !== undefined && action !== "dismiss" && !saved) return { ok: false, code: "locked_not_kept", error: "nothing pending" };
     return { ok: false, error: "nothing pending" };
   }
@@ -9435,6 +9746,12 @@ async function resolvePendingSave(
     settleAnsweredSave(pending);
     return { ok: true };
   }
+  // Before this function waits for anything: that the vault held the login when it was last read says nothing from this
+  // press on (readBefore), neither for a lock nor for a worker started later.
+  lastWanted.set(pending, nextStep());
+  pending.sinceRead = true;
+  delete pending.inVault;
+  persistTabs();
   // "Save in your personal vault instead": this one login goes to the personal vault; the switch and the default stay.
   if (action === "savePersonal") pending.inPersonal = true;
 
@@ -9461,7 +9778,7 @@ async function resolvePendingSave(
     if (counted && session === null) pending.approvedAt = Date.now();
     // The same login caught again while the count was written is the one this press was for: it takes the press over.
     const newer = tabs.get(tabId)?.pending;
-    const kept = counted && newer !== undefined && (newer === pending || takesOver(pending, newer));
+    const kept = counted && newer !== undefined && (newer === pending || (newer.counted !== undefined && newer.counted === pending.counted) || takesOver(pending, newer));
     if (kept) persistTabs();
     if (session === null) {
       if (kept) return { ok: false, code: "locked", error: "locked" };
@@ -9471,7 +9788,7 @@ async function resolvePendingSave(
         persistTabs();
       }
       // It went to a vault meanwhile, with the earlier save of the same login that was on its way.
-      if (savedOrUnderWay(tabId, pressSeq)) return { ok: false, error: "nothing pending" };
+      if (savedOrUnderWay(tabId, sender, pressSeq)) return { ok: false, error: "nothing pending" };
       return { ok: false, code: "locked_not_kept", error: "not kept for the unlock" };
     }
     // The vault was opened while the count was written: the press goes on with the vault open, on the login it was for.
@@ -9486,21 +9803,30 @@ async function resolvePendingSave(
   // toast (or its banner re-offer on failure) tells the user what actually happened.
   if (approvedCommitsInFlight.has(tabId)) return { ok: false, code: "failed", error: "auto-commit in flight" };
 
+  pending.approvedAt = undefined; // this press has it in hand now: the unlock's second pass doesn't save it, too
   // The popup's save clears the tab's slot only while it still holds the checked record (commitPendingSave).
   const under = session;
   const { res } = await onePress(pending, () =>
-    underWay(tabId, pending, commitPendingSave(tabId, st, pending, false, pressSeq, checked !== undefined)).catch((e: unknown): Awaited<ReturnType<typeof commitPendingSave>> => {
+    underWay(tabId, pending, (goes) => commitPendingSave(tabId, st, pending, goes, false, pressSeq, checked !== undefined)).catch((e: unknown): Awaited<ReturnType<typeof commitPendingSave>> => {
       if (session === under) throw e;
       return { res: { ok: false, code: "failed", error: String(e) }, wrote: false }; // the server refused the whole request, and a lock came
     }),
   );
-  // A lock that landed during a page's press, before the save was sent, took the login with it: neither an unlock nor a
-  // second press can finish that save, so the page is told neither. A lost answer keeps its own words, that of an earlier
-  // press too, since that save may have landed. (The popup shows its locked view on "locked", which promises nothing of the
-  // save.)
-  if ((res.code === "locked" || res.code === "failed") && session !== under && checked === undefined && tabs.get(tabId)?.pending !== pending) {
-    return { ok: false, code: pending.lost !== undefined ? "cannot_tell" : "locked_not_kept", error: res.error ?? "locked" };
+  return checked === undefined ? pressSaid(tabId, pending, under, res) : res;
+}
+
+/** What a page is told of its Save of [p], pressed under the session [under], where the save answered [res]. A lock that landed
+ *  before the save was sent took the login with it: neither an unlock nor a second press can finish that save, so the page is
+ *  told neither, nor is it asked about that login again. Where another account's vault is open by then, the page is told so. A lost
+ *  answer keeps its own words, that of an earlier press too, since that save may have landed. (The popup shows its locked view on
+ *  "locked", which promises nothing of the save.) An answer shared with a press in the popup can bring the question that stands in the
+ *  tab by now: only one about [p] itself goes to the page, whose frame may not see another's. */
+function pressSaid(tabId: number, p: NonNullable<TabState["pending"]>, under: Session | null, res: Res<"resolvePendingSave">): Res<"resolvePendingSave"> {
+  const unsent = !res.ok && (res.code === undefined || res.code === "locked" || res.code === "failed" || res.pending !== undefined);
+  if (unsent && session !== under && tabs.get(tabId)?.pending !== p) {
+    return { ok: false, code: p.lost !== undefined ? "cannot_tell" : "locked_not_kept", error: res.error ?? "locked", ...(session !== null && !pendingIsFor(p, session) ? { otherAccount: true } : {}) };
   }
+  if (res.pending !== undefined && !wasOffered(p, res.pending.offerSeq)) return { ok: false, error: "nothing pending" };
   return res;
 }
 
@@ -9543,6 +9869,7 @@ async function commitPendingSave(
   tabId: number,
   st: TabState,
   pending: NonNullable<TabState["pending"]>,
+  goes: { readonly at: string | null },
   atUnlock = false,
   pressSeq?: number,
   onlyHeld = false,
@@ -9558,14 +9885,22 @@ async function commitPendingSave(
     return { res: { ok: false, error: "nothing pending" }, wrote: false };
   }
   if (!session.personalVaultId) return { res: { ok: false, code: "no_personal_vault", error: "no personal vault" }, wrote: false }; // A9 review MEDIUM-1
-  const owner = session;
-  // Judged now: the server in force may be another one by the time the save lands (settleInOpenVault).
-  const settles = caughtHere(pending);
+  const owner = session, startedAt = currentOriginKey;
+  const ownServer = caughtHere(pending); // judged now: another one may be in force by the time the save lands
+  // Where it goes, read once it landed (underWay): nothing is said of a server that was forgotten meanwhile.
+  const landed = (p: NonNullable<TabState["pending"]>): void => {
+    if (goes.at !== null) settleAnsweredSave(p, goes.at);
+  };
   // An earlier save of this login with no answer yet is settled first: the decision below then reads what it left.
   const settled = await earlierSaveSettled(pending.updatesItemId, pending.lost?.mutationId);
   if (settled !== true) return { res: { ok: false, code: settled, error: "an earlier save of this login has no answer yet" }, wrote: false };
   if (!(await firstTryRead(pending.lost))) return { res: { ok: false, code: "cannot_tell", error: "the vault could not be read after the first try" }, wrote: false };
+  // Where the login that the question names is gone, the decision below goes by the site's logins alone. So this does,
+  // too.
+  const holds = (): boolean => openVaultHolds(pending) || captureTarget(matchesFor(pendingPage(pending)), pending.username, pending.password).samePassword;
+  const unread = readBefore(pending) && holds() && !(await pulledNow(owner)); // no read says whether the vault still holds it
   if (session !== owner) return { res: { ok: false, code: "locked", error: "locked" }, wrote: false };
+  if (unread) return { res: saveFailure(undefined), wrote: false };
   // Re-decide save-vs-update NOW (the capture-time decision is stale if the vault was LOCKED then —
   // matchesFor was empty ⇒ updatesItemId null). resolveSaveAction only auto-updates on UNAMBIGUOUS
   // same-account signals: it NEVER runs the ambiguous "lone host login" (2b) fallback here (a
@@ -9607,8 +9942,8 @@ async function commitPendingSave(
     // 2a re-login of a known item (reachable via the locked-at-capture path, where the :967
     // unchanged-password suppress couldn't run) — nothing to save; don't mint a duplicate.
     slotSaved(tabId, st, pending);
-    markSaved(tabId, pending);
-    if (settles) settleAnsweredSave(pending);
+    markSaved(tabId, pending, owner.userId);
+    landed(pending);
     return { res: { ok: true }, wrote: false };
   }
   if (decision.kind === "update") {
@@ -9621,7 +9956,7 @@ async function commitPendingSave(
       return { res: { ok: true }, wrote: false, offerUpdate: true };
     }
     // Only a press of the Update offer standing now, of this very login, updates it: the press carries that offer's
-    // number. A press with no number, of a banner drawn before it (its older number), or of a banner that named no
+    // number. A press with no number, of a banner drawn before it (an earlier offer's number), or of a banner that named no
     // login or another one (a "Save this login" drawn while locked and pressed before the unlock offered the Update)
     // writes nothing: the capture becomes this login's Update offer under a new number, and the page is handed it to draw.
     if (decision.target.itemId !== pending.updatesItemId || pressSeq === undefined || pressSeq !== pending.offerSeq) {
@@ -9632,6 +9967,7 @@ async function commitPendingSave(
     }
   }
   let result: Res<"resolvePendingSave">;
+  let landedAt: number | undefined; // the revision it landed at, where this session has ended by then
   if (decision.kind === "update") {
     // Update = the same doc with ONLY the password swapped — uris tail, totp, notes, favorite,
     // attachments all ride the spread, put against the revision the question was built over (pressOver).
@@ -9640,7 +9976,8 @@ async function commitPendingSave(
     if (whole === null) return { res: { ok: false, code: "failed", error: "the login could not be opened" }, wrote: false };
     const doc: ItemDoc = { ...whole, login: { ...whole.login, password: pending.password } };
     // The answer goes to a page: the copy's outcome without a name (copyToastOf).
-    const { copy, lost, ...put } = await putExisting(decision.target, doc, "save", pressOver(pending, decision.target), settles ? pending.counted : undefined);
+    const { copy, lost, landedAt: at, ...put } = await putExisting(decision.target, doc, "save", pressOver(pending, decision.target), pending.counted);
+    landedAt = at;
     if (lost !== undefined) {
       pending.lost = lost; // the next press of this same capture goes under the same id, so it is taken once
       if (tabs.get(tabId) === st && st.pending === pending) persistTabs();
@@ -9673,7 +10010,7 @@ async function commitPendingSave(
       pending.vaultName = aim?.name ?? null;
       pending.vaultShared = true;
       pending.vaultRefused = true;
-      pending.offerSeq = nextOfferSeq();
+      pending.offerSeq = offeredAgain(pending);
       if (session === owner) {
         tabs.set(tabId, st);
         persistTabs();
@@ -9689,7 +10026,7 @@ async function commitPendingSave(
       const ownPress = pressSeq !== undefined && pressSeq === pending.offerSeq && pending.newVaultId === vaultId && pending.vaultShared === true && pending.vaultRefused !== true;
       if (atUnlock || !ownPress) {
         if (!stillHeld()) return standingNow();
-        pending.offerSeq = nextOfferSeq();
+        pending.offerSeq = offeredAgain(pending);
         pending.newVaultId = vaultId;
         pending.vaultName = aim.name;
         pending.vaultShared = true;
@@ -9701,15 +10038,15 @@ async function commitPendingSave(
         return { res: { ok: false, code: "shared_vault", error: "a shared vault needs its own press", pending: publicPending(pending) }, wrote: false };
       }
     }
-    const made = await putNewLogin(pending.host, pending.username, pending.password, pending.uri ?? `https://${pending.host}`, sameTry(pending.lost), vaultId, settles ? pending.counted : undefined);
+    const made = await putNewLogin(pending.host, pending.username, pending.password, pending.uri ?? `https://${pending.host}`, sameTry(pending.lost), vaultId, pending.counted);
     if (made.code === "shared_vault" && vaultId !== owner.personalVaultId) return await refusedNow();
     if (made.ok && session === owner) {
       // The toast's sentence follows the kind of the vault it landed in (its id against the personal vault's), never the
       // name; the name is only filled in.
       const shared = vaultId !== owner.personalVaultId;
       made.savedShared = shared;
-      const landed = shared ? ((await aimVault(owner, vaultId))?.name ?? null) : shownVaultName(null, true);
-      if (landed !== null) made.savedIn = landed;
+      const into = shared ? ((await aimVault(owner, vaultId))?.name ?? null) : shownVaultName(null, true);
+      if (into !== null) made.savedIn = into;
       // An earlier try whose answer was lost went to another vault (this one went under ids of its own, newIds): that vault may
       // hold the login too, and the toast says so.
       const earlier = sameTry(pending.lost)?.vaultId;
@@ -9726,7 +10063,8 @@ async function commitPendingSave(
       }
     }
     // The answer goes to a page: the copy's outcome without a name (copyToastOf), as an update's.
-    const { lost: _ids, copy, ...said } = made;
+    const { lost: _ids, copy, landedAt: at, ...said } = made;
+    landedAt = at;
     const copyToast = copyToastOf(copy);
     result = copyToast === undefined ? said : { ...said, copyToast };
   }
@@ -9734,27 +10072,33 @@ async function commitPendingSave(
   // the record from before it, so it is not put back (it would bring the dropped fields back with it).
   // The write landed in [owner]'s account. When another account is open by the
   // time it answers, the page must not just say "saved" over a vault that does not hold it: it says where it went.
-  // It landed, whatever happened to its tab or to the session meanwhile: a Save pressed while locked is settled by it. Where
-  // the lock left the save's record at rest with that Save's mark, the account's next unlock settles it from there.
+  // It landed, whatever happened to its tab or to the session meanwhile: a Save pressed while locked has its answer.
   if (session !== owner) {
-    const settle = (p: NonNullable<TabState["pending"]>): void => {
-      if (p.counted === undefined || !countsAtRest.has(p.counted)) settleAnsweredSave(p);
-    };
-    if (result.ok && settles) settle(pending);
-    if (result.ok) markSaved(tabId, pending);
-    // The site may have sent the same login again since the lock. The vault it belongs to holds it now, so an unlock neither
-    // saves nor offers it a second time, also one that read that vault before this save landed.
+    if (result.ok) landed(pending);
+    if (result.ok) markSaved(tabId, pending, owner.userId, goes.at ?? startedAt);
+    // The site may have sent the same login again since the lock. Where the open vault was read before this save landed,
+    // and nobody wanted that login again since that read, the vault has it by now, and the login leaves its tab
+    // (landedSinceRead). Otherwise it stays: another device may have deleted it, and a later read of the vault says
+    // whether it's there. If andvari is locked, the next unlock saves nothing for the press that this save answers. A
+    // newer press still counts, but in a vault at another address the page is asked first (reofferPendingSaves).
     const now = tabs.get(tabId);
     const again = now?.pending;
-    if (result.ok && settles && now !== undefined && again !== undefined && !savesUnderWay.has(again) && sameLoginHeld(pending, again)) {
-      dropSavedLogin(tabId, now, again);
-      settle(again);
+    if (result.ok && ownServer && now !== undefined && again !== undefined && !savesUnderWay.has(again) && sameLoginHeld(pending, again)) {
+      if (landedAt !== undefined) landedAgain.set(again, landedAt);
+      if (landedSinceRead(again)) {
+        dropSavedLogin(tabId, now, again, owner.userId);
+        landed(again);
+      } else {
+        again.tookOwn = true;
+        if (session === null && !savePressed(again)) again.approvedAt = undefined;
+        persistTabs();
+      }
     }
     return { res: result.ok && session !== null && session.userId !== owner.userId ? { ...result, otherAccount: true } : result, wrote: result.ok };
   }
   if (result.ok) slotSaved(tabId, st, pending, onlyHeld);
-  if (result.ok) markSaved(tabId, pending);
-  if (result.ok && settles) settleAnsweredSave(pending);
+  if (result.ok) markSaved(tabId, pending, owner.userId);
+  if (result.ok) landed(pending);
   return { res: result, wrote: result.ok };
 }
 
@@ -9814,6 +10158,7 @@ async function captureCard(
     cardholderName: (msg.fields.cardholderName ?? "").trim(),
     postalCode: (msg.fields.postalCode ?? "").trim() || undefined,
     frameId,
+    offers: [] as number[],
     updatesItemId: existing?.itemId,
     updatesItemName: existing?.doc.name,
     updatesRev: existing?.rev, // as a login's: the press names the revision this question is built over
@@ -9825,9 +10170,12 @@ async function captureCard(
   // As for a login: a lost first try's ids, and the revision the question was built over, ride along only while the card
   // caught is the same, field for field.
   const earlier = pendingCardSave.get(tabId);
-  const same = earlier !== undefined && earlier.host === rec.host && earlier.number === rec.number && earlier.expMonth === rec.expMonth && earlier.expYear === rec.expYear && earlier.cardholderName === rec.cardholderName && earlier.postalCode === rec.postalCode && earlier.updatesItemId === rec.updatesItemId;
+  const again = earlier !== undefined && earlier.host === rec.host && earlier.number === rec.number && earlier.expMonth === rec.expMonth && earlier.expYear === rec.expYear && earlier.cardholderName === rec.cardholderName && earlier.postalCode === rec.postalCode;
+  const same = again && earlier.updatesItemId === rec.updatesItemId;
   if (same && earlier.lost !== undefined) (rec as typeof rec & { lost?: LostPut }).lost = earlier.lost;
   if (same && earlier.updatesRev !== undefined) rec.updatesRev = earlier.updatesRev;
+  if (again) rec.offers = earlier.offers; // and a press on a banner drawn for that one is for this one
+  offeredAgain(rec);
   pendingCardSave.set(tabId, rec); // [X2-A4] single-slot per tab — a new capture REPLACES
   refreshCaptureBadge(tabId); // set for a toolbarOnly card; a replaced one's mark goes with it
   return { ok: true, pending: publicPendingCard(rec) };
@@ -9838,14 +10186,23 @@ async function captureCard(
 async function resolvePendingCardSave(
   action: "save" | "dismiss",
   sender: chrome.runtime.MessageSender,
+  pressSeq?: number,
 ): Promise<Res<"resolvePendingCardSave">> {
   const tabId = await contextTabId(sender);
-  const rec = tabId === undefined ? undefined : heldCard(tabId);
+  const held = tabId === undefined ? undefined : heldCard(tabId);
+  // As a login's: a press on the banner of a card caught before this one is for none that is held.
+  const rec = held !== undefined && (action === "dismiss" || pressSeq !== undefined) && !wasOffered(held, pressSeq) ? undefined : held;
+  if (action === "save" && !rec && tabId !== undefined && savedCaptures.get(tabId)?.some((p) => wasOffered(p, pressSeq) && sender.frameId === p.frameId && inVaultInFront(p))) return { ok: true };
   if (tabId === undefined || !rec) return { ok: false, error: "nothing pending" };
-  const resolve = (): Promise<Res<"resolvePendingCardSave">> => cardUnderWay(rec, resolveHeldCard(action, sender, tabId, rec));
+  // Only a press on the newest question updates a saved card, as for a login (commitPendingSave), since that one names the card. Any other
+  // press writes nothing, and the page is handed the newest question to draw.
+  if (action === "save" && sender.frameId === rec.frameId && rec.updatesItemId !== undefined && pressSeq !== cardSeqOf(rec)) return { ok: false, code: "failed", error: "a press of an older banner", offer: publicPendingCard(rec) };
+  const resolve = (): Promise<Res<"resolvePendingCardSave">> => cardUnderWay(rec, () => resolveHeldCard(action, sender, tabId, rec));
   // A press from another frame than the card's is refused there, and never hears what became of the card.
   const r = await (action === "save" && sender.frameId === rec.frameId ? onePress(rec, resolve) : resolve());
   refreshCaptureBadge(tabId); // a saved or dismissed card takes its mark with it; a refused one keeps it
+  // This press can share the answer of one in the popup. Where a lock came, an earlier try of the card may have landed (resolveHeldCard).
+  if (!r.ok && r.code === "locked" && rec.lost !== undefined) return { ok: false, code: "cannot_tell", error: "locked" };
   return r;
 }
 
@@ -9861,8 +10218,9 @@ async function resolveHeldCard(action: "save" | "dismiss", sender: chrome.runtim
   }
   if (!session) return { ok: false, code: "locked", error: "locked" };
   if (!session.personalVaultId) return { ok: false, code: "no_personal_vault", error: "no personal vault" }; // A9 review MEDIUM-1
-  // The session this Save began in: a newer card is acted on below only while it is still the session.
-  const startedUnder = session;
+  // The session this Save began in, and its server: a newer card is acted on below only while it is still the session.
+  const startedUnder = session, startedAt = currentOriginKey;
+  const goes = cardsUnderWay.get(rec);
   if (!luhnValid(rec.number)) {
     pendingCardSave.delete(tabId);
     return { ok: false, code: "failed", error: "invalid card number" };
@@ -9913,6 +10271,7 @@ async function resolveHeldCard(action: "save" | "dismiss", sender: chrome.runtim
   }
   // A save drops the card only while the tab's slot still holds it: a newer card caught while the write was on the wire
   // stays held and offered.
+  if (result.ok) markSaved(tabId, rec, startedUnder.userId, goes?.at ?? startedAt);
   if (result.ok && pendingCardSave.get(tabId) === rec) pendingCardSave.delete(tabId);
   // The rest runs only under the session this Save began in. A lock, a sign-out or a sign-in since then erased the card
   // this write held, so a card held now was caught under another session (maybe of another account or server): the
@@ -9931,7 +10290,7 @@ async function resolveHeldCard(action: "save" | "dismiss", sender: chrome.runtim
         newer.updatesItemId = madeCard.itemId;
         newer.updatesItemName = madeCard.doc.name;
         newer.updatesRev = madeCard.rev;
-        cardViewSeq.set(newer, nextOfferSeq());
+        offeredAgain(newer);
       }
     }
     // A newer card is the card just saved only when its Save would write the very same card: it is then dropped as saved
@@ -10117,7 +10476,7 @@ async function rowReasonsNow(s: Session, ids: readonly string[], owners?: Map<st
   for (const id of want) {
     const j = judged?.logs.get(id);
     // [owners]: each vault's owner from the same held verified state the row is judged on (savevault.ts rowOwner).
-    if (owners !== undefined) owners.set(id, rowOwner(j !== undefined && "state" in j.standing ? j.standing.state : null, s.userId, s.ownerContacts));
+    if (owners !== undefined) owners.set(id, rowOwner(j !== undefined && "state" in j.standing ? j.standing.state : null, s.userId, s.ownerContacts, s.email));
     // No held log could be read at all: the extension's own "unavailable", never "still checking".
     const standing: GateStanding | undefined = judged === null ? { kind: "unavailable" } : j?.standing;
     out.set(id, vaultRowReason({ ...writeGateFacts(s, id, standing), partRead: j?.partRead ?? false, checkOpen: (s.checkSettles?.get(id) ?? 0) < CHECK_SETTLES }));
@@ -10350,13 +10709,12 @@ async function putItem(
   const recordGoes = (): void => {
     if (over === undefined) return;
     void (session !== null && sentPrefix(session.userId) + mutationId === recordName ? dropSentSave(session, mutationId) : dropEndedSave(recordName));
-    markNamedNoMore(kept?.counted);
   };
   let firstSent = false; // nothing was sent under this id before
   try {
     // Kept before the save leaves: whatever cuts its answer short, the next unlock or pull settles it from this record.
     if (over !== undefined) {
-      // A Save that a pull settled meanwhile leaves no mark there: the count would go down once more for it.
+      // A Save that is settled by now leaves no mark there.
       const counted = kept?.counted !== undefined && !settledSaves.has(kept.counted) ? { counted: kept.counted } : {};
       const rec = await openSentSave(over, mutationId, { itemId, vaultId, baseRev: baseItemRev, ...counted }, blob);
       firstSent = rec.sums.length === 1 && kept?.again !== true;
@@ -10559,7 +10917,7 @@ function pressOver(asked: { readonly updatesRev?: number; readonly lost?: LostPu
  *  press still has to keep it. */
 function questionsGoOn(itemId: string, from: number, rev: number): void {
   let moved = false;
-  for (const q of new Set([...loginsInHand(), ...pendingCardSave.values(), ...cardsUnderWay])) {
+  for (const q of new Set([...loginsInHand(), ...pendingCardSave.values(), ...cardsUnderWay.keys()])) {
     if (q.updatesItemId !== itemId || q.updatesRev === undefined || q.updatesRev < from || q.updatesRev >= rev) continue;
     q.updatesRev = rev;
     moved = true;
@@ -10567,8 +10925,9 @@ function questionsGoOn(itemId: string, from: number, rev: number): void {
   if (moved) persistTabs();
 }
 
-/** What a save's put answers: [lost] is set where its answer was lost (code `cannot_tell`). */
-type NewPutResult = { ok: boolean; code?: SaveErrorCode; error?: string; reason?: string; storageFull?: "yours" | "theirs"; lost?: LostPut; savedIn?: string; savedShared?: boolean; alsoMaybeIn?: { shared: boolean; name?: string }; copy?: CopyOutcome };
+/** What a save's put answers: [lost] is set where its answer was lost (code `cannot_tell`), [landedAt], for the worker alone, where
+ *  its session had ended by then: the server's revision that it landed at. */
+type NewPutResult = { ok: boolean; code?: SaveErrorCode; error?: string; reason?: string; storageFull?: "yours" | "theirs"; lost?: LostPut; savedIn?: string; savedShared?: boolean; alsoMaybeIn?: { shared: boolean; name?: string }; copy?: CopyOutcome; landedAt?: number };
 
 /** {@link putItem} of a NEW item under [ids]: its answer, or, where the answer was lost, the `cannot_tell` result.
  *  [counted]: the mark of the Save pressed while locked that it comes from. It then keeps a record of itself, so that a pull
@@ -11148,7 +11507,6 @@ async function loadHeldCopies(s: Session): Promise<void> {
         const save = readSentSave(JSON.parse(new TextDecoder().decode(open(key, fromB64(value), adConflictCopy(s.userId, id)))));
         if (save === null) continue;
         sentSaves.set(id, save.line !== undefined && noCopySaid(save.line) ? { ...save, copyId: save.line } : save); // its line was read above
-        if (save.counted !== undefined) countsAtRest.add(save.counted);
       } catch {
         /* left as it is */
       }
@@ -11250,13 +11608,7 @@ async function openSentSave(s: Session, id: string, of: Omit<SentSave, "sums">, 
   const sum = envelopeSum(blob);
   const save: SentSave = { ...of, sums: sent.includes(sum) ? sent : [...sent, sum] };
   sentSaves.set(id, save);
-  const { counted } = of;
-  const named = counted === undefined || countsAtRest.has(counted);
-  if (counted !== undefined) countsAtRest.add(counted);
-  const kept = keepHeldRecord(s, id, save, sentPrefix(s.userId)).then((atRest) => {
-    if (!atRest && !named && counted !== undefined) countsAtRest.delete(counted); // no record at rest names the mark
-  });
-  await within(kept, SENT_SAVE_WAIT_MS);
+  await within(keepHeldRecord(s, id, save, sentPrefix(s.userId)), SENT_SAVE_WAIT_MS);
   return save;
 }
 
@@ -11264,15 +11616,8 @@ async function openSentSave(s: Session, id: string, of: Omit<SentSave, "sums">, 
  *  unlock or sign-in settles it. */
 async function dropSentSave(s: Session, id: string): Promise<void> {
   if (session !== s) return;
-  const counted = sentSaves.get(id)?.counted;
   sentSaves.delete(id);
-  markNamedNoMore(counted);
   await dropHeldRecord(s, id, sentPrefix(s.userId));
-}
-
-/** A record that named the mark [counted] is gone: no record at rest names it any more, unless another one still does. */
-function markNamedNoMore(counted: string | undefined): void {
-  if (counted !== undefined && ![...sentSaves.values()].some((save) => save.counted === counted)) countsAtRest.delete(counted);
 }
 
 /** A save answered once its session had ended, and known to have replaced nothing: its record [name] goes by that name
@@ -11384,7 +11729,7 @@ async function earlierSaveSettled(itemId: string | null, again?: string): Promis
  * nobody can tell any more, the popup says that. It goes unsaid where it replaced nothing, and where the item was deleted
  * since: the versions are with the deletion. It waits while the history does not answer, and while its vault's key is not
  * held; the Save pressed while locked that it came from doesn't wait for a vault that the account has no more. Found, the
- * save settles that Save (saveFound).
+ * save is that Save's answer (saveFound).
  */
 async function finishSentSave(s: Session, id: string): Promise<void> {
   const save = sentSaves.get(id);
@@ -11399,21 +11744,17 @@ async function finishSentSave(s: Session, id: string): Promise<void> {
   if (!s.vaultKeys.has(save.vaultId)) {
     // A shared vault that this account has no more: nobody here can tell whether the save landed, and the account doesn't
     // reach what that vault holds. So the Save pressed while locked that it came from is lost to it, and the popup says so
-    // unless a tab still holds that login. First no record at rest may name that Save any more: a later worker would take it
-    // from there for one still waiting, and another login's loss would go untold. A version that the save may have replaced
-    // still waits for that vault, unsaid.
+    // unless a tab still holds that login. A version that the save may have replaced still waits for that vault, unsaid.
     const { counted, ...rest } = save;
     if (counted === undefined || !s.grantedVaults || save.vaultId === s.personalVaultId || s.grantedVaults.has(save.vaultId)) return;
-    if (!(await keepHeldRecord(s, id, rest, sentPrefix(s.userId))) && countsAtRest.has(counted)) return;
-    if (!stands()) return;
+    if (save.baseRev === 0) return await dropSentSave(s, id); // it made the item, so nothing else is left to settle
     sentSaves.set(id, rest);
-    markNamedNoMore(counted);
-    if (save.baseRev === 0) await dropSentSave(s, id); // it made the item, so nothing else is left to settle
+    await keepHeldRecord(s, id, rest, sentPrefix(s.userId));
     return;
   }
   const live = s.items.find((i) => i.itemId === save.itemId && i.vaultId === save.vaultId);
   if (live === undefined && deletedSince(s, save.vaultId, save.itemId)) {
-    if (save.baseRev === 0) saveFound(s, save); // no other save made that item, so this one landed
+    if (save.baseRev === 0) saveFound(save, true); // no other save made that item, so this one landed
     return await dropSentSave(s, id);
   }
   // The row as the server has it, also where this browser did not take it (Session.keptOffRows).
@@ -11425,7 +11766,7 @@ async function finishSentSave(s: Session, id: string): Promise<void> {
   const endBy = (versions: readonly ItemVersion[] | null) => {
     const rev = landedAt(save, row, versions);
     if (rev !== undefined && save.marked !== true) questionsGoOn(save.itemId, save.baseRev, rev);
-    if (rev !== undefined || (save.baseRev === 0 && row !== undefined)) saveFound(s, save);
+    if (rev !== undefined || (save.baseRev === 0 && row !== undefined)) saveFound(save, rev === undefined || rev !== row?.rev);
     return sentSaveEnd(save, row, versions);
   };
   let versions: ItemVersion[] | null = null;
@@ -11455,10 +11796,24 @@ async function finishSentSave(s: Session, id: string): Promise<void> {
   if (stands()) await sentSaveCopied(s, id, by); // looked at again: it may have been sent once more meanwhile
 }
 
-/** A pull found [save] in the vault though its answer was lost, or the browser stopped andvari before it came: the Save
- *  pressed while locked that it came from is settled. */
-function saveFound(s: Session, save: SentSave): void {
-  if (save.counted !== undefined) settleAnsweredSave({ counted: save.counted, userId: s.userId, server: currentOriginKey });
+/** A pull found [save] in this server's vault though its answer was lost, or the browser stopped andvari before it came: the
+ *  Save pressed while locked that it came from has its answer. Where another device has changed or deleted that item since
+ *  ([replaced]), that is so only at the server the Save is counted at: its vault took that version, which the item's history
+ *  or the deletion holds as long as the server keeps them. At any other address the Save stays open, for its login may be gone
+ *  from its tab too. Where a tab still holds the login, and it was caught at this address, it no longer stands for that Save, so
+ *  a lock counts it. One caught at another address leaves its tab if this vault holds it now, as at the unlock, and its mark
+ *  names this address. Otherwise it stays there with its count: this vault can have lost it since, and then it has to be told
+ *  here too. */
+function saveFound(save: SentSave, replaced: boolean): void {
+  const { counted } = save;
+  if (counted === undefined) return;
+  const held = [...loginsInHand()].find((p) => p.counted === counted);
+  if (held === undefined) settleOnceTabsWritten(counted, currentOriginKey, replaced);
+  else if (caughtHere(held)) settleAnsweredSave({ ...held }, currentOriginKey);
+  else if (!savesUnderWay.has(held) && captureTarget(matchesFor(pendingPage(held)), held.username, held.password).samePassword) {
+    for (const [tabId, st] of tabs) if (st.pending === held) dropSavedLogin(tabId, st, held, session?.userId);
+    settleAnsweredSave(held, currentOriginKey);
+  }
 }
 
 /** What makes the copy a save's record leads to a late one: the server's mark on a save, whoever made it, or the lost answer to
@@ -12308,7 +12663,8 @@ async function putExisting(target: DecryptedItem, doc: ItemDoc, kind: CopyLeftOu
   if (session === owner) persistSession(); // ended meanwhile: its items are gone, nothing of them is written
   copySaidNext = { kind, savedName: target.doc.name }; // taken by the call below in its first step
   const copy = await materializeConflictCopy(r, target.vaultId, owner); // H20: no-op unless status === "conflict"
-  return copy === undefined ? { ok: true } : { ok: true, copy };
+  const landed: NewPutResult = session === owner ? { ok: true } : { ok: true, landedAt: r.newItemRev };
+  return copy === undefined ? landed : { ...landed, copy };
 }
 
 /** `uri` is the stored site uri (H124: `capturedSiteUri` — http stays http); `host` names the item. [lost]: its first try,
@@ -12334,7 +12690,7 @@ async function putNewLogin(host: string, username: string, password: string, uri
   // Work that outlives a lock: a lock, a sign-out or another account's sign-in while this write was on the
   // wire ended [owner]. The write landed under its account (the next unlock there pulls it); the new login is never
   // added to the session that holds the worker now, which may be another account's.
-  if (session !== owner) return { ok: true };
+  if (session !== owner) return { ok: true, landedAt: r.newItemRev };
   const rev = r.newItemRev ?? 1; // matchable immediately:
   owner.items = itemsUnderHeldKeys([...owner.items, { itemId, vaultId, rev, formatVersion: LOGIN_FORMAT_VERSION, ...r.sealed }], owner.vaultKeys);
   persistSession();
@@ -12501,7 +12857,7 @@ async function linkUri(msg: Extract<Req, { type: "linkUri" }>, sender: chrome.ru
   if (whole === null) return { ok: false, error: "the login could not be opened" };
   const doc: ItemDoc = { ...whole, login: { ...whole.login, uris: [...kept, uri] } };
   // The answer may go to a page: nothing of a conflict copy (its names) rides it, nor a lost try's ids.
-  const { copy: _copy, lost: _lost, ...linked } = await putExisting(it, doc);
+  const { copy: _copy, lost: _lost, landedAt: _at, ...linked } = await putExisting(it, doc);
   void _copy;
   void _lost;
   return linked;

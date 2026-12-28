@@ -1,5 +1,7 @@
 package io.silencelen.andvari.core.app.content
 
+import io.silencelen.andvari.core.app.CopyKey
+import io.silencelen.andvari.core.app.CopyLine
 import io.silencelen.andvari.core.app.FillSnapshotStore
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -280,6 +282,57 @@ class LockCut internal constructor(
     val line: String get() = ContentCopy.lockCut(this)
 }
 
+/** What is known of how a backup ended. [atRest] is the number the note's record keeps for it. */
+internal enum class BackupEnd(val atRest: Int) {
+    /** It wasn't saved. */
+    NOT_SAVED(1),
+
+    /** The file was made and handed over, and no answer came whether it was saved. */
+    UNKNOWN(2),
+}
+
+/**
+ * One backup, from its start ([UnsavedAtLock.backupBegins]) until its end is known or told, so that an answer counts for its
+ * own backup and no other. [notes] is the note that holds it: another one once a followed move joined two.
+ */
+internal class BackupRun(notes: UnsavedAtLock) {
+    @kotlin.concurrent.Volatile
+    var notes: UnsavedAtLock = notes
+    var end = BackupEnd.NOT_SAVED
+
+    /**
+     * It is known that it wasn't saved: the app's answer said so, or making it failed. Before that, "not saved" is only what
+     * will be true if the app ends now.
+     */
+    var failed = false
+}
+
+/**
+ * What an account's note tells until the person closes it ([UnsavedAtLock.untold]): how the last backup ended, where nobody
+ * was told, and how many changes and deletions only an earlier run of the app held. Kinds and numbers, and no name. The open
+ * vault says it in these lines; a question that ends the account says it by kind ([UnsavedAtLock.UntoldKind]).
+ */
+internal class Untold(val backup: BackupEnd? = null, val changes: Int = 0, val deletions: Int = 0) {
+    /** The line of the last backup. */
+    val backupLine: CopyLine? get() = when (backup) {
+        null -> null
+        BackupEnd.NOT_SAVED -> CopyLine.of(CopyKey.BACKUP_CUT_SHORT)
+        BackupEnd.UNKNOWN -> CopyLine.of(CopyKey.BACKUP_CUT_SHORT_UNKNOWN)
+    }
+
+    /** The lines of the two numbers, changes first. */
+    val inMemoryLines: List<CopyLine> get() = listOfNotNull(
+        counted(changes, CopyKey.WAITED_IN_MEMORY_ONE, CopyKey.WAITED_IN_MEMORY),
+        counted(deletions, CopyKey.DELETIONS_WAITED_IN_MEMORY_ONE, CopyKey.DELETIONS_WAITED_IN_MEMORY),
+    )
+
+    private fun counted(n: Int, one: CopyKey, many: CopyKey): CopyLine? = if (n == 0) null else CopyLine.of(if (n == 1) one else many, n.toString())
+
+    /** What a line's Close names, so that it closes that line and not one with other words that took its place meanwhile. */
+    val backupId: String get() = "noted-backup-${backup?.atRest ?: 0}"
+    val inMemoryId: String get() = "noted-in-memory-$changes-$deletions"
+}
+
 /**
  * Changes the person made that a lock overtook before this device kept them
  * ([io.silencelen.andvari.core.client.items.LockedBeforeKept]): a plain save (no files) not yet sealed, and the batches
@@ -304,6 +357,12 @@ class LockCut internal constructor(
  * out that is neither reported shown ([shown]) nor given back ([giveBack]). A holder made in a new process starts
  * from it: what it holds is told from the counts alone, and since this process never held their names, nothing is
  * counted twice. A record that cannot be read counts as holding nothing; nothing throws.
+ *
+ * Two more things are kept here and in [rest]. No report ever clears them: they are told until the person closes them
+ * ([untold]), and the person's own sign-out takes them, because its question says them ([dropUntold]). A backup is noted
+ * from its start ([backupBegins]), so that a lock, a page that goes and an app that ends in the middle of it are all told.
+ * Once a later one is saved, it is told no longer. The numbers of the changes and deletions that only this process's memory
+ * holds ([onlyInMemory]) are told by the next process, if this one ends first.
  */
 class UnsavedAtLock internal constructor(
     /** The record at rest of this holder ([ContentStores.UNSAVED]); null: none, this holder alone. */
@@ -370,6 +429,25 @@ class UnsavedAtLock internal constructor(
      * content takes (the app let the editor go) stays here for [pendingEditor] to read.
      */
     private var pending: PendingEditor? = null
+
+    /**
+     * The backup this process is making, or has made and handed over, until its end is known. It lies in [rest] from the
+     * start. While it stands here, the vault's list says nothing of it ([untold]); a question whose yes ends the account does
+     * ([untilClosed]). Declared before [load] runs, as the three below it.
+     */
+    private var running: BackupRun? = null
+
+    /** The last backup that went with nobody told how it ended, or the one an earlier run of the app left in [rest]: [untold]. */
+    private var left: BackupRun? = null
+
+    /** The changes, then the deletions, that only this process's memory holds ([onlyInMemory]). Not told by this process. */
+    private var inMemory: Pair<Int, Int> = NONE
+
+    /** The same two numbers as an earlier run of the app left them in [rest]: [untold]. */
+    private var wasInMemory: Pair<Int, Int> = NONE
+
+    /** Called, outside this holder's lock, once a late answer for a backup changed what [untold] says: the open content draws it. */
+    internal var untoldChanged: (() -> Unit)? = null
 
     init {
         synchronized(lock) { load() }
@@ -619,6 +697,169 @@ class UnsavedAtLock internal constructor(
     /** [taken]'s sentence alone. */
     internal fun take(): String? = taken()?.text
 
+    // ---- told until the person closes it ----
+
+    /** What stands to be told until it is closed: how the last backup ended, and an earlier run's two numbers. */
+    internal fun untold(): Untold = synchronized(lock) { Untold(left?.end, wasInMemory.first, wasInMemory.second) }
+
+    /**
+     * What a question says of it, by kind: the yes that ends the account here deletes it. It also ends a backup that is still
+     * being made, and nobody is told anymore how one ends that waits for its answer. One that was handed over, or that failed,
+     * is the last backup by now; while one is still being made, that is the one before it.
+     */
+    internal fun untilClosed(): Set<UntoldKind> = synchronized(lock) { kindsUntilClosed() }
+
+    private fun kindsUntilClosed(): Set<UntoldKind> {
+        val now = running
+        val made = now != null && (now.failed || now.end == BackupEnd.UNKNOWN)
+        val kinds = HashSet<UntoldKind>()
+        (if (made) now else left)?.let { kinds += if (it.end == BackupEnd.UNKNOWN) UntoldKind.BACKUP_UNKNOWN else UntoldKind.BACKUP_NOT_SAVED }
+        if (now != null && !made) kinds += UntoldKind.BACKUP_BEING_MADE
+        if (wasInMemory != NONE) kinds += UntoldKind.HELD_IN_MEMORY
+        return kinds
+    }
+
+    /**
+     * A backup starts. "Not saved" lies in [rest] before anything of it is made. One that still stands here, with no answer
+     * of how it ended, is told from now on.
+     */
+    internal fun backupBegins(): BackupRun = synchronized(lock) {
+        running?.let { left = it }
+        BackupRun(this).also {
+            running = it
+            persist()
+        }
+    }
+
+    /** The file of [run] is made and handed over: until an answer comes, nobody can tell whether it was saved. */
+    internal fun backupHandedOver(run: BackupRun) = ended(run, BackupEnd.UNKNOWN, failed = false)
+
+    /** The answer for [run]: it wasn't saved. */
+    internal fun backupNotSaved(run: BackupRun) = ended(run, BackupEnd.NOT_SAVED, failed = true)
+
+    private fun ended(run: BackupRun, end: BackupEnd, failed: Boolean) {
+        val told = synchronized(lock) {
+            run.failed = failed
+            val here = run === running || run === left
+            val other = here && run.end != end
+            if (here) {
+                run.end = end
+                // Also where that end lies in [rest] already: the write as the backup started can have been refused.
+                persist()
+            }
+            other && run === left
+        }
+        if (told) changed()
+    }
+
+    /** The answer for [run]: it was saved. Nothing is left to tell of it, nor of an earlier one. A later one's note stays. */
+    internal fun backupSaved(run: BackupRun) {
+        val late = synchronized(lock) {
+            val late = run === left
+            if (late || run === running) {
+                if (!late) running = null
+                left = null
+                persist()
+            }
+            late
+        }
+        if (late) changed()
+    }
+
+    /** The person knows how [run] ended, or stopped it: its note goes. An earlier one's stays. */
+    internal fun backupKnown(run: BackupRun) = synchronized(lock) {
+        if (run === running) {
+            running = null
+            persist()
+        }
+    }
+
+    /** [run] went with nobody told how it ended (a lock, a page that went): it is told, in the place of an earlier one. */
+    internal fun backupGivenUp(run: BackupRun) = synchronized(lock) {
+        if (run === running) {
+            running = null
+            left = run
+            persist()
+        }
+    }
+
+    /** The vault opens over this note. A backup that still stands here as being made is an earlier opening's, so it is told. */
+    internal fun vaultOpens() = synchronized(lock) {
+        running?.let { left = it }
+        running = null
+    }
+
+    /** The person closed the line of the last backup. */
+    internal fun backupClosed() = synchronized(lock) {
+        if (left != null) {
+            left = null
+            persist()
+        }
+    }
+
+    /**
+     * How many [changes] and [deletions] only this process's memory holds now; 0 and 0: none. In [rest] before this returns,
+     * and written only when a number changes. Never told by this process, which still holds them; if it ends first, the next
+     * one tells them ([untold]). Nothing throws.
+     */
+    internal fun onlyInMemory(changes: Int, deletions: Int) = synchronized(lock) {
+        val now = changes.coerceAtLeast(0) to deletions.coerceAtLeast(0)
+        if (now != inMemory) {
+            inMemory = now
+            persist()
+        }
+    }
+
+    /** The person closed the line of an earlier run's two numbers. This run's own stay. */
+    internal fun onlyInMemoryClosed() = synchronized(lock) {
+        if (wasInMemory != NONE) {
+            wasInMemory = NONE
+            persist()
+        }
+    }
+
+    /** Whether this holder holds a backup with no known end, or either of the two pairs of numbers, told or not. */
+    internal fun holdsUntold(): Boolean = synchronized(lock) { running != null || left != null || inMemory != NONE || wasInMemory != NONE }
+
+    /** The account signed out, after its question said what [untilClosed] says: all of it goes, here and at rest. */
+    internal fun dropUntold() = synchronized(lock) {
+        val had = running != null || left != null || inMemory != NONE || wasInMemory != NONE
+        forgetUntold()
+        if (had) persist()
+    }
+
+    /** Cleared in memory; the caller writes [rest]. */
+    private fun forgetUntold() {
+        running = null
+        left = null
+        inMemory = NONE
+        wasInMemory = NONE
+    }
+
+    /**
+     * What [from] holds of a backup and of the two numbers comes here, at a move that keeps this holder. [from]'s backup takes
+     * the place of this one's where it is the [later] one, and otherwise only an empty place; the numbers are added, each to
+     * its own kind. A followed move closes the content first ([CloseRoad.MOVE], before [ContentStores.carry]). So a backup that
+     * [from] still counts as being made was cut short by that close. Without [write], the caller writes [rest] next.
+     */
+    internal fun joinUntold(from: UnsavedAtLock, later: Boolean, write: Boolean = true) {
+        val (backup, now, before) = synchronized(from.lock) { Triple(from.running ?: from.left, from.inMemory, from.wasInMemory).also { from.forgetUntold() } }
+        if (backup == null && now == NONE && before == NONE) return
+        synchronized(lock) {
+            if (backup != null && (later || (running == null && left == null))) {
+                backup.notes = this
+                left = backup
+            }
+            inMemory = added(inMemory, now)
+            wasInMemory = added(wasInMemory, before)
+            if (write) persist()
+        }
+    }
+
+    private fun changed() {
+        runCatching { untoldChanged?.invoke() }
+    }
+
     internal fun clear() = synchronized(lock) {
         names.clear()
         importKept = 0
@@ -634,6 +875,7 @@ class UnsavedAtLock internal constructor(
         linesKind = null
         unshown = 0
         dropEditorMarks()
+        forgetUntold()
         persist()
     }
 
@@ -777,9 +1019,107 @@ class UnsavedAtLock internal constructor(
         }
     }
 
-    /** True when this holder has anything to tell or anything told and not yet reported. Neither mark counts. */
+    /** True when this holder has anything to tell or anything told and not yet reported. No mark counts, nor what [holdsUntold] says. */
     internal fun holdsAny(): Boolean = synchronized(lock) {
         names.isNotEmpty() || restSaves > 0 || importKept > 0 || importLost > 0 || cuts.isNotEmpty() || ends.isNotEmpty() || out.isNotEmpty()
+    }
+
+    /**
+     * What this holder still has to tell, or told and not yet reported shown, by kind only ([UntoldKind]): no name and no
+     * number. The mark of unshown lines and both marks of an open editor count here, and so does what stands until the person
+     * closes it ([untilClosed]). Read for a question whose yes deletes this holder, whether the account's vault is open here or
+     * not.
+     */
+    internal fun untoldKinds(): Set<UntoldKind> = synchronized(lock) {
+        val kinds = HashSet<UntoldKind>()
+        for (c in cuts + out.flatMap { it.rawCuts }) kinds += UntoldKind.of(c.kind)
+        if (names.isNotEmpty() || restSaves > 0 || importLost > 0 || ends.isNotEmpty() || editorMark > 0 || restEditor > 0 ||
+            out.any { it.names.isNotEmpty() || it.restSaves > 0 || it.importLost > 0 || it.ends.isNotEmpty() }
+        ) kinds += UntoldKind.NOT_SAVED
+        if (unshown > 0) kinds += UntoldKind.MESSAGES
+        kinds + kindsUntilClosed()
+    }
+
+    /**
+     * What this note still has to tell and a sign-out deletes, by kind only ([UntoldKind]): no name and no number. It is
+     * what [dropEditors], [dropNotices] and [dropUntold] take:
+     * - the editors that a lock closed ([LockCutKind.EDIT], [LockCutKind.ADDING]) and the ends of the offer's saves
+     *   ([OFFER_ENDS]), with those that a notice has said and no report covers yet: the vault's close puts these back before
+     *   the sign-out
+     * - the editors that any other close ended ([ends]), and one that a wipe or a move closed and no content took again
+     *   ([pending])
+     * - both marks of an open editor
+     * - the mark of lines not reported shown, and the lines and notices kept in memory for the next opening
+     * - what stands until the person closes it ([untilClosed]), with a backup that is still being made
+     *
+     * Everything else stays, and the account's next opening here tells it, so it doesn't count. Every question of a sign-out
+     * reads this, whether the account's vault is open or not.
+     */
+    internal fun untoldAtSignOut(): Set<UntoldKind> = synchronized(lock) {
+        val kinds = HashSet<UntoldKind>()
+        for (c in cuts + out.flatMap { it.rawCuts }) {
+            if (c.kind == LockCutKind.EDIT || c.kind == LockCutKind.ADDING || c.kind in OFFER_ENDS) kinds += UntoldKind.of(c.kind)
+        }
+        if (ends.isNotEmpty() || out.any { it.ends.isNotEmpty() } || pending != null || editorMark > 0 || restEditor > 0) {
+            kinds += UntoldKind.NOT_SAVED
+        }
+        if (unshown > 0 || lines.isNotEmpty() || notices.isNotEmpty()) kinds += UntoldKind.MESSAGES
+        kinds + kindsUntilClosed()
+    }
+
+    /**
+     * The kinds of what a note still has to tell, in the order in which a question says them ([lines]): no name and no
+     * number, because anyone may be reading. No entry's name begins with a word that starts an Objective-C method
+     * family (new, alloc, copy, mutableCopy, init): the Swift export would rename it.
+     */
+    internal enum class UntoldKind(val key: io.silencelen.andvari.core.app.CopyKey) {
+        /** The last backup wasn't saved. */
+        BACKUP_NOT_SAVED(CopyKey.BACKUP_CUT_SHORT_IN_QUESTION),
+        /** The last backup was handed over, and nobody knows whether it was saved. */
+        BACKUP_UNKNOWN(CopyKey.BACKUP_CUT_SHORT_UNKNOWN_IN_QUESTION),
+        /** A backup is being made and hasn't been handed over yet: the yes ends it. */
+        BACKUP_BEING_MADE(CopyKey.BACKUP_STILL_BEING_MADE),
+        DELETION(io.silencelen.andvari.core.app.CopyKey.UNTOLD_DELETION),
+        NOT_SAVED(io.silencelen.andvari.core.app.CopyKey.UNTOLD_NOT_SAVED),
+        UNFINISHED(io.silencelen.andvari.core.app.CopyKey.UNTOLD_UNFINISHED),
+        /** A password the weak-password offer made for a login: its save ended, or it was sent and its answer was lost. */
+        PASSWORD_MADE(io.silencelen.andvari.core.app.CopyKey.UNTOLD_NEW_PASSWORD),
+        MESSAGES(io.silencelen.andvari.core.app.CopyKey.UNTOLD_MESSAGES),
+        /**
+         * The note's own record is there, but it cannot be read, or its bytes do not read as a note
+         * ([ContentStores.untoldNamed]): what it holds cannot be told, so it is never said as nothing.
+         */
+        UNKNOWN(io.silencelen.andvari.core.app.CopyKey.UNTOLD_UNKNOWN),
+        /** Changes or deletions that only the app's memory held when an earlier run of it ended. */
+        HELD_IN_MEMORY(CopyKey.WAITED_IN_MEMORY_IN_QUESTION),
+        ;
+
+        companion object {
+            /** What is said of a backup. */
+            val OF_A_BACKUP: Set<UntoldKind> = setOf(BACKUP_NOT_SAVED, BACKUP_UNKNOWN, BACKUP_BEING_MADE)
+
+            /**
+             * The kind that a piece of work a lock cut short ([kind]) is said by. Every kind is named, with no `else`: a kind
+             * added later does not compile here until it is given its line, so it is never said by another kind's line.
+             */
+            fun of(kind: LockCutKind): UntoldKind = when (kind) {
+                LockCutKind.ITEM_DELETE -> DELETION
+                LockCutKind.MOVE, LockCutKind.ITEM_COPY, LockCutKind.VAULT_COPY, LockCutKind.PERSONAL_COPY, LockCutKind.RESTORE -> UNFINISHED
+                // A save the offer sent whose answer was lost may have been stored, so it is never said as a change that wasn't
+                // saved: like the offer's ends, it goes by the line that says to check which password the login has now.
+                LockCutKind.OFFER_SAVED, LockCutKind.OFFER_NOT_SAVED, LockCutKind.OFFER_UNKNOWN, LockCutKind.OFFER_WAITING -> PASSWORD_MADE
+                LockCutKind.SAVE, LockCutKind.CSV_IMPORT, LockCutKind.FILE, LockCutKind.VERSION, LockCutKind.EDIT, LockCutKind.ADDING -> NOT_SAVED
+            }
+
+            /**
+             * One line per kind in [kinds], in this order and each once, then the closing line; empty where [kinds] is. The line
+             * of a backup that is still being made says by itself what to do, so where it stands alone, none closes it.
+             */
+            fun lines(kinds: Set<UntoldKind>): List<io.silencelen.andvari.core.app.CopyLine> {
+                val said = UntoldKind.entries.filter { it in kinds }.map { io.silencelen.andvari.core.app.CopyLine.of(it.key) }
+                return if (kinds.all { it == BACKUP_BEING_MADE }) said else said + io.silencelen.andvari.core.app.CopyLine.of(io.silencelen.andvari.core.app.CopyKey.UNTOLD_GOES)
+            }
+        }
     }
 
     /**
@@ -804,14 +1144,17 @@ class UnsavedAtLock internal constructor(
         unshown = held.unshown
         restEditor = if (held.editorOpen > 0) 1 else 0
         held.ends.forEach { (road, n) -> if (n > 0) ends += EditorEnd(road, null, n, atRest = true) }
+        BackupEnd.entries.firstOrNull { it.atRest == held.backup }?.let { end -> left = BackupRun(this).also { it.end = end } }
+        wasInMemory = held.onlyInMemory
     }
 
     /**
      * [rest] made to say what this holder holds, in kinds and numbers: every item noted once (one noted again since its
      * notice was taken is one change, as [giveBack] counts it), the saves of an earlier run, the import's counts and
-     * each cut, the mark of unshown lines, and the mark of an open editor (this process's, or else the one read from rest
-     * and not yet taken: every write keeps it). Nothing to say removes it. A write that fails is not thrown: the holder in
-     * memory still tells it.
+     * each cut, the mark of unshown lines, the mark of an open editor (this process's, or else the one read from rest
+     * and not yet taken: every write keeps it), the last backup with no known end, and the changes and deletions that only
+     * memory held (this run's and an earlier one's together). Nothing to say removes it. A write that fails is not thrown:
+     * the holder in memory still tells it.
      */
     private fun persist() {
         val store = rest ?: return
@@ -824,11 +1167,13 @@ class UnsavedAtLock internal constructor(
         val all = out.flatMap { it.rawCuts } + cuts
         val editor = if (editorMark > 0 || restEditor > 0) 1 else 0
         val ended = (out.flatMap { it.ends } + ends).groupBy { it.road }.map { (road, e) -> road to e.sumOf { it.count } }.filter { it.second > 0 }
-        if (saves == 0 && kept == 0 && lost == 0 && all.isEmpty() && unshown == 0 && editor == 0 && ended.isEmpty()) {
+        val backup = (running ?: left)?.end?.atRest ?: 0
+        val memory = added(inMemory, wasInMemory)
+        if (saves == 0 && kept == 0 && lost == 0 && all.isEmpty() && unshown == 0 && editor == 0 && ended.isEmpty() && backup == 0 && memory == NONE) {
             runCatching { store.delete() }
             return
         }
-        runCatching { store.write(encode(AtRest(saves, kept, lost, all.map { Triple(it.kind, it.done, it.total) }, unshown, editor, ended))) }
+        runCatching { store.write(encode(AtRest(saves, kept, lost, all.map { Triple(it.kind, it.done, it.total) }, unshown, editor, ended, backup, memory))) }
     }
 
     /** [text] and [cuts] are what is said; the rest is what [giveBack] puts back as it was. */
@@ -850,7 +1195,8 @@ class UnsavedAtLock internal constructor(
     /**
      * The record at rest: kinds and numbers only. [unshown]: the mark of unshown lines, a count with nothing else.
      * [editorOpen]: the mark of an open editor holding work not saved, 1 or 0, with nothing else. [ends]: for each road
-     * other than a lock, how many editors it ended with work not saved yet, with nothing else.
+     * other than a lock, how many editors it ended with work not saved yet, with nothing else. [backup]: how the last backup
+     * ended ([BackupEnd.atRest]), 0 for none. [onlyInMemory]: how many changes, then deletions, only the app's memory held.
      */
     internal class AtRest(
         val saves: Int,
@@ -860,18 +1206,30 @@ class UnsavedAtLock internal constructor(
         val unshown: Int = 0,
         val editorOpen: Int = 0,
         val ends: List<Pair<CloseRoad, Int>> = emptyList(),
+        val backup: Int = 0,
+        val onlyInMemory: Pair<Int, Int> = NONE,
     )
 
     internal companion object {
+        /** No change and no deletion. */
+        private val NONE: Pair<Int, Int> = 0 to 0
+
+        /** [a] and [b], number by number, never past the largest one. */
+        private fun added(a: Pair<Int, Int>, b: Pair<Int, Int>): Pair<Int, Int> = capped(a.first, b.first) to capped(a.second, b.second)
+
+        private fun capped(a: Int, b: Int): Int = if (a > Int.MAX_VALUE - b) Int.MAX_VALUE else a + b
+
         /** The ends of the weak-password offer's saves, noted for whoever is shown next. */
         val OFFER_ENDS = setOf(LockCutKind.OFFER_SAVED, LockCutKind.OFFER_NOT_SAVED, LockCutKind.OFFER_UNKNOWN)
 
         /**
          * `{"saves":n,"importKept":n,"importLost":n,"cuts":[["KIND",done,total],…]}`, with `,"unshown":n` only when the
          * mark of unshown lines is above 0, after it `,"editorOpen":n` only when the mark of an open editor is above 0, and
-         * last `,"ends":[["ROAD",n],…]` only when a close other than a lock ended an editor holding work (each road once,
-         * its count above 0): a record with none of them is written byte for byte as before them. A build that reads no
-         * `ends` reads the rest as before and never says these editors as a lock's.
+         * then `,"ends":[["ROAD",n],…]` only when a close other than a lock ended an editor holding work (each road once,
+         * its count above 0), then `,"backup":n` only while a backup's end isn't known or told, and last
+         * `,"onlyInMemory":[changes,deletions]` only when one of the two is above 0: a record with none of them is written
+         * byte for byte as before them. A build that reads no `ends` reads the rest as before and never says these editors
+         * as a lock's; one that reads neither of the last two skips them and tells the rest as before.
          */
         fun encode(r: AtRest): ByteArray = JsonObject(
             buildMap<String, JsonElement> {
@@ -883,6 +1241,8 @@ class UnsavedAtLock internal constructor(
                 if (r.editorOpen > 0) put("editorOpen", JsonPrimitive(r.editorOpen))
                 val ends = r.ends.filter { it.second > 0 && it.first != CloseRoad.LOCK }
                 if (ends.isNotEmpty()) put("ends", JsonArray(ends.map { (road, n) -> JsonArray(listOf(JsonPrimitive(road.name), JsonPrimitive(n))) }))
+                if (r.backup > 0) put("backup", JsonPrimitive(r.backup))
+                if (r.onlyInMemory != NONE) put("onlyInMemory", JsonArray(listOf(JsonPrimitive(r.onlyInMemory.first), JsonPrimitive(r.onlyInMemory.second))))
             },
         ).toString().encodeToByteArray()
 
@@ -890,7 +1250,8 @@ class UnsavedAtLock internal constructor(
          * [bytes] as a record, or null where anything in it is not as [encode] writes it. Each mark is optional: absent is
          * 0; present, it is a number of at least 0, never a string. `ends` is optional too and never makes the record
          * unreadable: an entry that is not a road this build knows with a count of at least 1 is skipped (a later build's
-         * road among them), and an `ends` that is not a list is read as none.
+         * road among them), and an `ends` that is not a list is read as none. `backup` and `onlyInMemory` never make it
+         * unreadable either ([backupOf], [inMemoryOf]).
          */
         fun decode(bytes: ByteArray): AtRest? = runCatching {
             val o = Json.parseToJsonElement(bytes.decodeToString()) as JsonObject
@@ -903,7 +1264,7 @@ class UnsavedAtLock internal constructor(
             }
             val unshown = if (o.containsKey("unshown")) count(o["unshown"]) else 0
             val editorOpen = if (o.containsKey("editorOpen")) count(o["editorOpen"]) else 0
-            AtRest(count(o["saves"]), count(o["importKept"]), count(o["importLost"]), cuts, unshown, editorOpen, endsOf(o["ends"]))
+            AtRest(count(o["saves"]), count(o["importKept"]), count(o["importLost"]), cuts, unshown, editorOpen, endsOf(o["ends"]), backupOf(o["backup"]), inMemoryOf(o["onlyInMemory"]))
         }.getOrNull()
 
         /**
@@ -914,7 +1275,21 @@ class UnsavedAtLock internal constructor(
         fun markAtRestDropped(store: FillSnapshotStore?) {
             val held = runCatching { store?.read()?.let { decode(it) } }.getOrNull() ?: return
             if (held.unshown == 0) return
-            runCatching { store?.write(encode(AtRest(held.saves, held.importKept, held.importLost, held.cuts, 0, held.editorOpen, held.ends))) }
+            runCatching { store?.write(encode(AtRest(held.saves, held.importKept, held.importLost, held.cuts, 0, held.editorOpen, held.ends, held.backup, held.onlyInMemory))) }
+        }
+
+        /** The `backup` of a record ([decode]): 0 where there is none. Anything this build doesn't know is read as "nobody can tell". */
+        private fun backupOf(e: JsonElement?): Int = when {
+            e == null -> 0
+            (e as? JsonPrimitive)?.takeIf { !it.isString }?.content == BackupEnd.NOT_SAVED.atRest.toString() -> BackupEnd.NOT_SAVED.atRest
+            else -> BackupEnd.UNKNOWN.atRest
+        }
+
+        /** The `onlyInMemory` of a record ([decode]): a number that isn't one of at least 0 is read as 0; nothing throws. */
+        private fun inMemoryOf(e: JsonElement?): Pair<Int, Int> {
+            val a = e as? JsonArray ?: return NONE
+            fun at(i: Int): Int = (a.getOrNull(i) as? JsonPrimitive)?.takeIf { !it.isString }?.let { runCatching { it.int }.getOrNull() }?.coerceAtLeast(0) ?: 0
+            return at(0) to at(1)
         }
 
         /** The `ends` of a record ([decode]): only the entries this build knows, each road once; nothing throws. */

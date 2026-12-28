@@ -40,8 +40,8 @@ final class N2PicturesTests: UITestCase {
     private static let darkLooks = [N2PicturesTests.looks[0], N2PicturesTests.looks[1]]
     private static let lightLooks = [N2PicturesTests.looks[2], N2PicturesTests.looks[3]]
     /// The most time the run allows a test, in seconds. It is for the tests here that go down Settings or through
-    /// Password health in more than one look, or at the largest text size: on a slow simulator they need more than the
-    /// ten minutes a test gets by default.
+    /// Password health in more than one look, or at the largest text size, and for the first test on a phone, which
+    /// also signs it in: on a slow simulator they need more than the ten minutes a test gets by default.
     private static let longestAllowance: TimeInterval = 900
     /// English, as the demo's pictures are taken.
     private static let english = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -166,6 +166,7 @@ final class N2PicturesTests: UITestCase {
     /// The same on a device with Touch ID. The simulators that run the tests by default have Face ID; there the test
     /// says so in its log and passes.
     func test05_LockScreenQuickUnlockTouchID() {
+        executionTimeAllowance = Self.longestAllowance
         guard runnerBiometry() == .touchID else {
             print("N2 pictures: no Touch ID on this device")
             return
@@ -176,6 +177,7 @@ final class N2PicturesTests: UITestCase {
     /// Settings' first section, its title and the presses of its pages brought on show, at the largest text size in
     /// dark, on whatever device runs it; the picture's name ends with the screen's width in points.
     func test06_SettingsFirstSectionDarkLargestText() {
+        executionTimeAllowance = Self.longestAllowance
         startAtVault(Self.looks[1])
         openNewSettings()
         let rows = Self.pagesRowIds.map { element($0) }
@@ -390,7 +392,7 @@ final class N2PicturesTests: UITestCase {
                 launch(look)
                 expectNewScreen(.locked)
                 expectNewLockQuick()
-                openNewVaultByFace()
+                openNewVaultByFace(toAnItem: false)
             }
             lockNewFromList()
             expectNewLockQuick()

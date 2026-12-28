@@ -129,6 +129,21 @@ sealed interface ForgetEarlier {
      * this device's records took one under the address in between): nothing was removed.
      */
     data object NoLongerHolds : ForgetEarlier
+
+    /**
+     * This device could not remove all that the person's confirmation counted as lost (the caller's own first step, `first`
+     * of [SessionKeeper.forgetEarlierAccount]), or refused to write a mark of the forgetting itself: some of it may be gone,
+     * and the account is not forgotten.
+     * The caller answers it too where a forgetting of that account had begun before and this device could not read its own
+     * records when the person confirmed.
+     */
+    data object NotRemoved : ForgetEarlier
+
+    /**
+     * This device could not read its own records when the person confirmed, so nothing could be compared with what the
+     * confirmation counted: nothing was removed. The caller answers it; the keeper itself never does.
+     */
+    data object NotRead : ForgetEarlier
 }
 
 /**
@@ -811,15 +826,22 @@ class SessionKeeper(
 
     /**
      * [endedByOwnAct] with why each ended: `origin|userId|why`, [why] one of [OWN_END_DELETED], [OWN_END_FORGOTTEN] or a
-     * [SessionEndReason]'s name. Earlier builds wrote `origin|userId`: its [OwnEnd.why] is null.
+     * [SessionEndReason]'s name, and after it, where the end's question could tell them, the ids of the caught logins that
+     * go with it ([io.silencelen.andvari.core.app.CaughtNamed]). Earlier builds wrote `origin|userId`: its
+     * [OwnEnd.why] is null.
      */
     fun ownEnds(): List<OwnEnd> = state.get(OWN_ENDS_KEY).orEmpty().split('\n').mapNotNull { line ->
         val f = line.split('|')
-        if (f.size !in 2..3 || f.any { it.isEmpty() }) null else OwnEnd(f[0], f[1], f.getOrNull(2))
+        if (f.size !in 2..4 || f.any { it.isEmpty() }) null
+        else OwnEnd(f[0], f[1], f.getOrNull(2), io.silencelen.andvari.core.app.CaughtNamed.ids(f.getOrNull(3)))
     }
 
-    /** An end of the person's own, at [origin], of [userId], and [why] (null: written by an earlier build). */
-    class OwnEnd(val origin: String, val userId: String, val why: String?)
+    /**
+     * An end of the person's own, at [origin], of [userId], and [why] (null: written by an earlier build). [caught]: the ids
+     * of the logins the phone caught that go with that end: a finish takes those and leaves one caught since. Null: every
+     * one goes (the question could not tell, an earlier build wrote the record, or it is a deletion's, [forget]).
+     */
+    class OwnEnd(val origin: String, val userId: String, val why: String?, val caught: Set<String>? = null)
 
     /** The app deleted the data of [userId] at [origin] (or found none to delete): that record in [endedByOwnAct] goes. */
     fun ownEndSettled(origin: String, userId: String) {
@@ -831,11 +853,12 @@ class SessionKeeper(
     /**
      * The person's own sign-out of the kept session is under way: kept durably before its first deletion, so a stop part-way
      * leaves it found, and the next start finishes it ([signOutUnderWayAtStart]). The session's end itself keeps it as it
-     * is, and the settling of own ends takes it as a sign-out.
+     * is, and the settling of own ends takes it as a sign-out. [caught]: the ids of the caught logins that go with it
+     * ([OwnEnd.caught]).
      */
-    fun signOutUnderWay() {
+    fun signOutUnderWay(caught: Set<String>? = null) {
         val s = stored ?: return
-        noteOwnEnd(s.origin, s.userId, OWN_END_SIGNING_OUT)
+        noteOwnEnd(s.origin, s.userId, OWN_END_SIGNING_OUT, caught)
     }
 
     /**
@@ -849,11 +872,19 @@ class SessionKeeper(
         return endNow()
     }
 
-    private fun line(e: OwnEnd): String = listOfNotNull(e.origin, e.userId, e.why).joinToString("|")
+    private fun line(e: OwnEnd): String =
+        listOfNotNull(e.origin, e.userId, e.why, io.silencelen.andvari.core.app.CaughtNamed.field(e.caught)).joinToString("|")
 
-    private fun noteOwnEnd(origin: String, userId: String, why: String) {
-        val now = ownEnds()
-        if (now.none { it.origin == origin && it.userId == userId }) state.set(OWN_ENDS_KEY, (now + OwnEnd(origin, userId, why)).joinToString("\n") { line(it) })
+    /**
+     * The record of an own end, written before the end's own first step (what a forgetting's question counted may have gone
+     * before it). It takes the place of one that a stopped end of the same account left there: this end is the newer act, and
+     * a start that finishes it takes what this one covers. [begun]: the session's end inside a sign-out leaves the record
+     * that the sign-out began with ([signOutUnderWay]).
+     */
+    private fun noteOwnEnd(origin: String, userId: String, why: String, caught: Set<String>?, begun: Boolean = false) {
+        val (there, others) = ownEnds().partition { it.origin == origin && it.userId == userId }
+        if (begun && there.any { it.why == OWN_END_SIGNING_OUT }) return
+        state.set(OWN_ENDS_KEY, (others + OwnEnd(origin, userId, why, caught)).joinToString("\n") { line(it) })
     }
 
     /** Quick unlock over this keeper, when the platform has one ([QuickUnlockKeeper] sets it). */
@@ -1465,10 +1496,11 @@ class SessionKeeper(
     // ---- Ending a session ----
 
     /**
-     * The person's own sign-out: `POST /auth/logout` ends every session of this device at the server, renewed once first
-     * where the kept access token has lapsed ([logoutRenewing]); then the session is forgotten on this device as the
-     * person's own act, whatever the server answered. Answers what came of the server's side; [SignOutOutcome.NO_SESSION]
-     * when no session is kept, and then nothing is sent.
+     * The person's own sign-out: `POST /auth/logout` ends every session of this device for the kept account at the server
+     * (another account that signed in from this device has a device entry of its own there, and its sessions stay), renewed
+     * once first where the kept access token has lapsed ([logoutRenewing]); then the session is forgotten on this device as
+     * the person's own act, whatever the server answered. Answers what came of the server's side;
+     * [SignOutOutcome.NO_SESSION] when no session is kept, and then nothing is sent.
      *
      * Held under the refresh lock from the first request to the end here: no refresh of the session is in flight
      * meanwhile, so the tokens it sends are the newest this device holds, and only this sign-out renews them. A renewal
@@ -1483,7 +1515,7 @@ class SessionKeeper(
             logoutRenewing(s, kept = true)
         } finally {
             val now = stored
-            if (now != null && now.origin == s.origin && now.userId == s.userId && storedTake == take) end(SessionEndReason.SIGNED_OUT, notify = false)
+            if (now != null && now.origin == s.origin && now.userId == s.userId && storedTake == take) end(SessionEndReason.SIGNED_OUT, notify = false, begun = true)
         }
     }
 
@@ -1496,7 +1528,7 @@ class SessionKeeper(
      */
     internal fun endNow(ownAct: Boolean = true): (suspend () -> SignOutOutcome)? {
         val s = stored ?: return null
-        end(SessionEndReason.SIGNED_OUT, notify = false, ownAct = ownAct)
+        end(SessionEndReason.SIGNED_OUT, notify = false, ownAct = ownAct, begun = true)
         return { refreshLock.withLock { logoutRenewing(s, kept = false) } }
     }
 
@@ -1565,11 +1597,11 @@ class SessionKeeper(
     /**
      * The person removes the account held as the operator ([holdAsOperator]) from this device: the record goes as at a
      * sign-out, the person's own act (so the app deletes its copy), and nothing is sent (its tokens are already gone).
-     * False, and nothing done, when the kept account is not held so.
+     * False, and nothing done, when the kept account is not held so. [caught]: as at [signOutUnderWay].
      */
-    fun removeHeldOperator(): Boolean {
+    fun removeHeldOperator(caught: Set<String>? = null): Boolean {
         if (stored?.heldAsOperator != true) return false
-        end(SessionEndReason.SIGNED_OUT, notify = false)
+        end(SessionEndReason.SIGNED_OUT, notify = false, caught = caught)
         return true
     }
 
@@ -1577,11 +1609,12 @@ class SessionKeeper(
      * Forget the session without telling the server (its tokens are already dead: the account was deleted, or the
      * server was forgotten). The identity record stays unless [forgetIdentity], and even then while something at another
      * server ties that account ([PinStore.tiedElsewhere]: one server's word does not undo what another serves). [tied]: that
-     * answer as the caller read it before anything of the deletion was removed; null, read here.
+     * answer as the caller read it before anything of the deletion was removed; null, read here. [caught]: as at
+     * [signOutUnderWay]; a deletion keeps what its yes counted in its own mark, and gives none here.
      */
-    fun forget(forgetIdentity: Boolean, tied: Boolean? = null) {
+    fun forget(forgetIdentity: Boolean, tied: Boolean? = null, caught: Set<String>? = null) {
         val s = stored
-        end(SessionEndReason.FORGOTTEN, notify = false, why = if (forgetIdentity) OWN_END_DELETED else OWN_END_FORGOTTEN)
+        end(SessionEndReason.FORGOTTEN, notify = false, why = if (forgetIdentity) OWN_END_DELETED else OWN_END_FORGOTTEN, caught = caught)
         if (forgetIdentity && s != null) {
             if (!(tied ?: PinStore.tiedElsewhere(state, s.userId, s.origin))) state.set(identityKey(s.userId), null)
             // Spec 01 §5, amended for account deletion: the email binding goes only where it names the deleted account.
@@ -1613,13 +1646,17 @@ class SessionKeeper(
      * those are the caller's.
      * Nothing is sent here. The answer is the best-effort end of exactly that session at its server, by its own refresh
      * token, which the caller sends: where the deletion did not happen, the session must not stay open there for a device
-     * that no longer holds it; where it did, the server answers it as a session it does not know. Null, and nothing
-     * removed, when the kept session is not that account's.
+     * that no longer holds it; where it did, the server answers it as a session it does not know. Null in two
+     * cases: the kept session is not that account's, and nothing was removed; or all of the above is done, and the session had
+     * no token left to end (its server ended it, or the account is held as its server's operator). So the caller first checks
+     * whose session is kept. [caught]: as at [signOutUnderWay].
      */
-    fun forgetAfterUnknownDeletion(origin: String, userId: String): (suspend () -> Unit)? {
+    fun forgetAfterUnknownDeletion(origin: String, userId: String, caught: Set<String>? = null): (suspend () -> Unit)? {
         val s = stored?.takeIf { it.origin == origin && it.userId == userId } ?: return null
         val token = s.refreshToken.takeUnless { s.endedByServer || s.heldAsOperator }
-        forget(forgetIdentity = false)
+        // [forget] without the identity, its end recorded as this one account's: a start that finishes it takes no other
+        // account's data at that server ([OWN_END_FORGOTTEN_ACCOUNT]).
+        end(SessionEndReason.FORGOTTEN, notify = false, why = OWN_END_FORGOTTEN_ACCOUNT, caught = caught)
         return token?.let { t -> { endOne(origin, t) } }
     }
 
@@ -1686,9 +1723,14 @@ class SessionKeeper(
      * exactly as where the kept session names it ([ForgetEarlier.OpenForThatAccount]). [knownElsewhere]: the caller found the
      * account known on this device apart from what this forgetting removes (a copy held at another server, a session kept
      * there, something of it in flight there), read before anything was removed; its identity record then stays, as it
-     * stays while another address's record names it.
+     * stays while another address's record names it. [caught]: as at [signOutUnderWay], where the forgetting removes a copy.
+     * [first]: the caller's own removal of what the person's confirmation counted as lost, run once every check here has passed
+     * and before anything is removed here; where it answers false, nothing is removed here ([ForgetEarlier.NotRemoved]).
      */
-    fun forgetEarlierAccount(origin: String, emailNorm: String, earlierUserId: String? = null, knownElsewhere: Boolean = false): ForgetEarlier {
+    fun forgetEarlierAccount(
+        origin: String, emailNorm: String, earlierUserId: String? = null, knownElsewhere: Boolean = false, caught: Set<String>? = null,
+        first: () -> Boolean = { true },
+    ): ForgetEarlier {
         if (sessionRecordUnreadable()) return ForgetEarlier.OpenForThatAccount
         val bound = emailBinding(origin, emailNorm)
         if (earlierUserId != null && bound != null && bound.first != earlierUserId) return ForgetEarlier.NoLongerHolds
@@ -1703,8 +1745,11 @@ class SessionKeeper(
         if (keptAccount && (kept == null || kept.heldAsOperator || synchronized(keysLock) { open } != null)) return ForgetEarlier.OpenForThatAccount
         if (flowUnderWay(origin, emailNorm)) return ForgetEarlier.FlowUnderWay
         if (bound == null) return ForgetEarlier.NothingToForget
+        if (!first()) return ForgetEarlier.NotRemoved
         val removeCopy = kept != null
-        if (removeCopy) end(SessionEndReason.FORGOTTEN, notify = false)
+        // Recorded as one account's forgetting: a start that finishes it takes no other account's data at that server
+        // ([OWN_END_FORGOTTEN_ACCOUNT]), as the forgetting itself takes none.
+        if (removeCopy) end(SessionEndReason.FORGOTTEN, notify = false, why = OWN_END_FORGOTTEN_ACCOUNT, caught = caught)
         val boundUser = bound.first
         // The earlier account's id and its identity key stay, kept with the server's records: that
         // account never comes back on this device under another key. Written before the address's record goes.
@@ -1931,10 +1976,12 @@ class SessionKeeper(
 
     /**
      * [ownAct]: the person's own act ended it (every [SessionEndReason] but a left call's session, [endTakenSince]); the
-     * account is noted in [endedByOwnAct] before its record goes.
+     * account is noted in [endedByOwnAct] before its record goes, with [caught], the ids of the caught logins that go with
+     * that end ([OwnEnd.caught]). [begun]: the end of a sign-out; what it noted as it began ([signOutUnderWay]) stays as it
+     * was written.
      */
-    private fun end(reason: SessionEndReason, notify: Boolean, ownAct: Boolean = true, why: String = reason.name) {
-        stored?.let { if (ownAct) noteOwnEnd(it.origin, it.userId, why) }
+    private fun end(reason: SessionEndReason, notify: Boolean, ownAct: Boolean = true, why: String = reason.name, caught: Set<String>? = null, begun: Boolean = false) {
+        stored?.let { if (ownAct) noteOwnEnd(it.origin, it.userId, why, caught, begun) }
         quick?.wipe()
         val o = synchronized(keysLock) {
             generation++
@@ -2491,6 +2538,14 @@ class SessionKeeper(
 
         /** [OwnEnd.why]: the session was forgotten without a word to the server ("Forget this server", and the like). */
         const val OWN_END_FORGOTTEN = "FORGOTTEN"
+
+        /**
+         * [OwnEnd.why]: one account was forgotten on this device, its server kept: after a deletion whose outcome is not
+         * known ([forgetAfterUnknownDeletion]), or as the earlier account under an address ([forgetEarlierAccount]); that
+         * server's other accounts stay. A build that does not know it settles it as a sign-out: the same copy, kept records
+         * and caught logins go (that account's own); what a lock overtook and the notice of a policy's wipe stay.
+         */
+        const val OWN_END_FORGOTTEN_ACCOUNT = "FORGOTTEN_ACCOUNT"
 
         /** [OwnEnd.why]: the person's sign-out is under way ([signOutUnderWay]); settled as a sign-out. */
         const val OWN_END_SIGNING_OUT = "SIGNING_OUT"

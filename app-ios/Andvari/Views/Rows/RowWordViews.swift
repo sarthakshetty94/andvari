@@ -70,17 +70,29 @@ struct RowTitleView: View {
 
 /// Words in one of five looks. A line in the fixed-width look is an address or an id as a whole, and an account line
 /// ([IdRows]) names one: neither ever breaks an id with an added hyphen. Every other line is plain words. A line VoiceOver
-/// has to meet (one with a focus key) takes VoiceOver's focus when the list's view sends it there.
+/// has to meet (one with a focus key) takes VoiceOver's focus when the list's view sends it there, and so does one that the
+/// list's shape names (`RowShape.takesVoiceOver`). The page can be shown from the top of a notice's line (one with a once key).
 struct RowLineView: View {
     let row: IphoneRow.Line
     /// VoiceOver's focus, where the list's view keeps one.
     var spoken: AccessibilityFocusState<String?>.Binding? = nil
+    /// Whether the line takes that focus though it has no focus key.
+    var takes = false
+
+    /// This view, with `takes` as given.
+    func taking(_ takes: Bool) -> RowLineView {
+        var view = self
+        view.takes = takes
+        return view
+    }
 
     var body: some View {
         words
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier(RowNames.id(row))
             .modifier(RowSpokenFocus(focus: row.focusKey == nil ? nil : spoken, id: RowNames.id(row)))
+            .modifier(RowSpokenFocus(focus: row.focusKey == nil && takes ? spoken : nil, id: RowNames.id(row)))
+            .modifier(RowFromTop(id: row.onceKey == nil ? nil : RowNames.top(row)))
     }
 
     @ViewBuilder private var words: some View {
@@ -134,9 +146,22 @@ struct RowLineView: View {
 /// other: the account's email where the screen names one, led by a person, and the server's full address in the
 /// fixed-width face, led by a server. Each line is an id as a whole, broken over lines only where [IdBreaks] lets it,
 /// so a hyphen never ends a line, and neither line is ever cut. A screen reader hears each line's own label, never its
-/// symbol.
+/// symbol. Each line can take VoiceOver's focus.
 struct RowNamingView: View {
     let row: IphoneRow.Naming
+    /// VoiceOver's focus, where the list's view keeps one.
+    private var spoken: AccessibilityFocusState<String?>.Binding?
+
+    init(row: IphoneRow.Naming) {
+        self.row = row
+    }
+
+    /// This view with the list's own focus of VoiceOver.
+    func focused(by spoken: AccessibilityFocusState<String?>.Binding?) -> RowNamingView {
+        var view = self
+        view.spoken = spoken
+        return view
+    }
 
     var body: some View {
         VStack(alignment: .center, spacing: 4) {
@@ -154,6 +179,7 @@ struct RowNamingView: View {
                 )
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(RowNames.id(row) + ".account")
+                .modifier(RowSpokenFocus(focus: spoken, id: RowNames.accountId(row)))
             }
             RowIdWords(
                 value: row.origin,
@@ -168,6 +194,7 @@ struct RowNamingView: View {
             )
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier(RowNames.id(row) + ".server")
+            .modifier(RowSpokenFocus(focus: spoken, id: RowNames.serverId(row)))
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
@@ -196,8 +223,10 @@ struct RowMomentView: View {
 
 /// Words set apart on a plate in the notice's tone, after the tone's symbol, with its close and its own control
 /// inside the plate. A notice that announces itself is spoken by a screen reader when it appears and when its words
-/// change. The plate is drawn here rather than by the shared `Plate`, which takes plain words, two tones and a close
-/// of its own, where a notice has words that may not be approved yet, three tones and presses of its own.
+/// change. Its words have an identifier of their own, so that the app can tell when VoiceOver stands on them, and they can
+/// take VoiceOver's focus. The page can be shown from the notice's top. The plate is drawn here rather than by the shared
+/// `Plate`, which takes plain words, two tones and a close of its own, where a notice has words that may not be approved
+/// yet, three tones and presses of its own.
 struct RowNoticeView: View {
     let row: IphoneRow.Notice
     let ctx: RowContext
@@ -213,6 +242,8 @@ struct RowNoticeView: View {
             VStack(alignment: .leading, spacing: 10) {
                 RowWords(text: row.text, font: .subheadline, color: ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier(RowNames.wordsId(row))
+                    .modifier(RowSpokenFocus(focus: ctx.spoken, id: RowNames.wordsId(row)))
                 if row.dismiss != nil || row.action != nil {
                     HStack(spacing: 16) {
                         if let action = row.action {
@@ -246,6 +277,7 @@ struct RowNoticeView: View {
         .onChange(of: words) { _, new in
             announce(new)
         }
+        .modifier(RowFromTop(id: RowNames.top(row)))
     }
 
     private func announce(_ words: String) {
@@ -292,6 +324,29 @@ struct RowNoticeView: View {
             return tone.opacity(RowLook.noticeEdge)
         }
         return Palette.edge
+    }
+}
+
+/// Lets the page be shown from the top of a row: the list's view scrolls to `id`, the row's first point, which takes no
+/// room of its own and draws nothing. With no id, the row is drawn as it is.
+struct RowFromTop: ViewModifier {
+    let id: String?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let id = id {
+            VStack(alignment: .leading, spacing: 0) {
+                Color.clear
+                    .frame(height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .id(id)
+                    .padding(.bottom, -1)
+                content
+            }
+        } else {
+            content
+        }
     }
 }
 

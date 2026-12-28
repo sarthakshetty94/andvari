@@ -590,8 +590,10 @@ spec violation.
 | item_versions | itemId, rev, blob, formatVersion, archivedAt (bounded to the newest 10 per item, §7) |
 | item_version_files | itemId, rev, attachmentIds: the files a kept version named (§6, §7), keyed like `item_versions`. No reference to `item_versions`, so a server of the version before (which does not keep this table) starts on a database this one has run on. A row counts only while its version is still in `item_versions` (always read through a join, never alone); a row whose version is gone names nothing and is removed by the version's eviction or the file sweep. A version with no row (archived before 2026-12-10, or by a server that does not keep the table) names no files |
 | item_version_sizes | itemId, rev, vaultId, size: the stored length of each kept version, which counts toward its owner's storage (spec 03 §14.4), so the sums never read a version's ciphertext. No reference to `item_versions`, for the same reason as `item_version_files`: a row counts only while its version is still in `item_versions` (always read through a join), and every start fills in the row of a kept version that has none and drops the rows of versions that are gone |
+| item_version_marks | itemId, rev, conflict: whether a kept version carried the conflict mark when it was kept (1 or 0, spec 03 section 4), keyed like `item_versions`. No reference to `item_versions`, for the same reason as `item_version_files`: a row counts only while its version is still in `item_versions` (always read through a join), and every start drops the rows of versions that are gone. A kept version with no row (kept before the table was created, or by a server that does not keep it) counts as marked |
 | vault_log_cuts | vaultId, userId, cutSeq: the seq of the `remove` or the `leave` that ended an account's grant in a shared vault, written with that entry, deleted by an add again and kept by a restore, so that the account's log fetch reads its cut-off by key and never searches the log (spec 03 section 10.6). No reference to `grants` or `vaults`, so a server of the version before (which does not keep this table) starts on a database this one has run on. A row counts only while its grant is ended by a `remove` or a `leave` (read after the grant), and every start fills in a missing row from the log, corrects one that differs from it, and drops the rows of accounts whose grant is live again, revoked by a `delete`, or gone |
 | item_purges | itemId, vaultId, rev, purgedAt: the mark "Delete forever" leaves for an item, which every device with the vault learns (spec 03 §5.1); as long as its vault is not purged, a put of that id stores nothing |
+| item_unheld_deletes | seq, vaultId, itemId, userId, deletedAt: the mark a delete from revision 0 leaves for an item the server has no row for (spec 03 §5.1), never served; kept 30 days, at most 1,000 to a vault (past that, the oldest mark of the member who holds the most goes first, in the order the marks were made); it also goes with its vault's purge, with its member's account, and when a put stores the item |
 | changes | rev, kind, entityId, vaultId, at — the global sync feed (pure metadata; reveals per-vault write timing/volume) |
 | mutations | (deviceId, mutationId) → resultJson, createdAt, userId — idempotency replay cache; resultJson holds per-mutation status/rev/reason and the ids the mutation named, no vault content (a replayed conflict reads its item at answer time, spec 03 §5); at most the device's newest 1,000 rows. userId (indexed) is the pushing account, so an account deletion (spec 03 §13) still finds rows of a pruned device |
 | attachments | attachmentId, itemId, vaultId, ciphertext size, sha256(ciphertext), header, createdAt (filenames + file keys are inside item ciphertext) |
@@ -641,8 +643,10 @@ two-step sign-in locked), `totp_unlock` (an unlock event; meta `password_change`
 `recovery_self_commit`, `recovery_self_setup`, `recovery_self_setup_fail`, `recovery_self_confirm`,
 `recovery_self_confirm_stale`, `recovery_self_confirm_unbound`; the account: `account_delete`,
 `account_delete_denied`, `account_delete_reauth_fail`, `account_delete_stale` (a deletion refused
-`409 account_delete_log_stale` because a vault's log moved on; once per account per hour, never per try; meta
-`vaults=` and how many vaults the refusal named), `account_recovery_change`, `account_wipe`, `identity_step_stored`,
+`409 account_delete_log_stale` because a vault's log moved on, or `409 account_delete_vaults_changed` because the
+vaults it would purge or drop are not the ones the request named; once per account per hour for the two together,
+never per try; meta `vaults=` and how many vaults the refusal named for the first, `vaults_changed=` and how many ids
+it named, at most 1,000, for the second), `account_recovery_change`, `account_wipe`, `identity_step_stored`,
 `account_device_revoke`, `escrow_self_reseal`, `push_denied`; the operator: `operator_disable`,
 `operator_disable_denied`, `operator_enable`, `operator_delete`, `operator_delete_denied`,
 `operator_device_revoke`, `device_revoke_denied`, `operator_quota`, `operator_policy`,
@@ -683,7 +687,9 @@ nature and accepted (spec 05). This table describes the **fresh baseline schema*
 onboarding-and-trust cut-over exactly — adding any table or plaintext column requires updating it
 in the same change. The server creates that schema on an empty database and **refuses to start** on
 a database created by a pre-cut-over build ("This database is from andvari 0.x; restore its export
-into a new account instead"); no forward migration from an older schema exists (spec 07 §3). It also
+into a new account instead"); no forward migration from an older schema exists (spec 07 §3). Before
+anything else it reads the schema, and refuses a database that holds a trigger, a view or anything else on
+the list of spec 05 R47's fourth guard. It also
 refuses, by reading only, before it switches the journal mode or brings the database up to the
 baseline, and so before it writes anything, a database with data whose header is
 not in write-ahead mode (a put-back backup that `andvari admin restored` has not run on; that command
@@ -766,6 +772,13 @@ The start-up step also creates the table `identity_steps` on an older database (
 account's identity step, spec 01 §5.7). An account with no row there has taken no step. The marker does
 not change, and the version before ignores the table, so it still starts on a database this version
 has run on.
+On 2026-12-24 the table `item_version_marks` is created (spec 03 section 4): a kept version with no row
+there counts as marked, and every start drops the rows of versions that are gone. The marker does not
+change, and the version before ignores the table, so it still starts on a database this version has
+run on (`VersionMarksRollBackTest`).
+On 2026-12-24 the table `item_unheld_deletes` is created with its index `idx_item_unheld_deletes_vault_user`
+(spec 03 §5.1). The marker does not change, and the version before ignores the table, so it still starts on
+a database this version has run on (`ItemUnheldDeletesRollBackTest`).
 
 **A roll-back stays possible (rule of 2026-11-17).** A server of the version before must start on a
 database this one has run on: its start-up step refuses a column of a table it knows that its baseline
@@ -776,7 +789,19 @@ shows it for the version before `session_chains`: the version before's step find
 database this version has run on.
 
 Once the server is released, its databases hold people's vaults, and the baseline is frozen: every change
-is a numbered, tested migration (spec 07 §3), and this section no longer applies.
+is a numbered, tested migration (spec 07 §3), and this section no longer applies, except for the next rule.
+
+**What a later version may add (rule of 2026-12-25; it holds after the release too).** The server's start,
+`andvari admin restored` and `andvari admin backup` read the schema first and refuse what spec 05 R47 lists at
+its fourth guard. So that the version before still starts on a database a later version has run on, and still
+makes and restores its own snapshots of it, a later version keeps to these rules:
+- Its new tables hold no `REFERENCES` to a table that a released version made.
+- Its indexes on such tables are plain only: not unique, no `WHERE`, nothing but plain columns, and no comment
+  and no name in square brackets or backquotes in their text.
+- Nothing new gets a name that a released version gave a table or an index, in any letter case.
+- It adds no trigger, view or virtual table.
+- Outside quotes and comments, the text of its new tables and indexes is ASCII, with no control characters but tabs
+  and line ends. A name with other characters stands in double quotes.
 
 ## 6. Attachments
 

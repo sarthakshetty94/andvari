@@ -128,6 +128,19 @@ internal object RestoredStopRig {
             return c.queueInOrder().isNotEmpty() || c.heldVaults().any { it.parked.isNotEmpty() }
         }
 
+        /** The platform gives no check of whether a copy is at rest: [copyMayBeAtRest] answers null for every name, as the default does. */
+        var noAtRestCheck = false
+
+        /**
+         * Whether a copy may lie at rest under [fileName], as a platform's check of its files tells it, without opening or
+         * making one: true where a file of that name was made and not deleted since, false where none was, null where this
+         * file can't be read now ([failOpen], [unreadable]) or where the platform gives no check ([noAtRestCheck]).
+         */
+        override fun copyMayBeAtRest(fileName: String): Boolean? {
+            if (noAtRestCheck || failOpen || fileName in unreadable) return null
+            return fileName in caches
+        }
+
         /** The next deletions fail: the file stays, and [delete] answers false. */
         var failDelete = false
         override fun delete(fileName: String): Boolean {
@@ -421,6 +434,9 @@ internal object RestoredStopRig {
         override fun get(key: String): String? = inner.get(key)
         override fun keys(): Set<String> = inner.keys()
         override fun set(key: String, value: String?) = stop.write(key, value) { inner.set(key, value) }
+
+        /** One write, as the apps' store makes it: its file is replaced whole. */
+        override fun removeAll(keys: Collection<String>) = stop.write(keys.joinToString(","), null) { inner.removeAll(keys) }
     }
 
     class Env(

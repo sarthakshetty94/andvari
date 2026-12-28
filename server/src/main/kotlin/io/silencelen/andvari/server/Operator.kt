@@ -189,7 +189,7 @@ fun Route.operatorRoutes(s: Services) {
         val req = decodeOf<AccountDisableRequest>(proofBody().body)
         if (req.reason !in setOf(DisableReason.ABUSE, DisableReason.REQUEST, DisableReason.OTHER)) badRequest(WireErrors.badField("reason"))
         val op = p
-        s.db.tx { c ->
+        sessionTx { c ->
             val id = OperatorRules.target(s, c, param("userId"), op, ip, "operator_disable_denied")
             Accounts(s).disable(c, id, req.reason, op.deviceId, ip)
         }
@@ -200,7 +200,7 @@ fun Route.operatorRoutes(s: Services) {
     api(WireRoute.ADMIN_ACCOUNT_ENABLE, s) {
         proofBody()
         val op = p
-        s.db.tx { c ->
+        sessionTx { c ->
             val id = OperatorRules.target(s, c, param("userId"), op, ip, null, selfAllowed = true)
             Accounts(s).enable(c, id, op.deviceId, ip)
         }
@@ -230,7 +230,7 @@ fun Route.operatorRoutes(s: Services) {
         val op = p
         val nowMs = now
         var target = ""
-        val out = s.db.tx { c ->
+        val out = sessionTx { c ->
             val id = OperatorRules.target(s, c, param("userId"), op, ip, "operator_delete_denied")
             target = id
             val (email, disabledAt, genesis) = c.queryOne("SELECT email,disabledAt,genesis FROM users WHERE userId=?", id) {
@@ -271,7 +271,7 @@ fun Route.operatorRoutes(s: Services) {
         // No body; one that still carries the old password proof is refused like a wrong proof.
         proofBody()
         val op = p
-        s.db.tx { c ->
+        sessionTx { c ->
             val target = param("deviceId").takeIf { WireGrammar.isUuid(it) }
             val owner = target?.let { t -> c.queryOne("SELECT userId FROM devices WHERE deviceId=?", t) { it.getString(1) } }
             if (owner == null) {
@@ -306,7 +306,7 @@ fun Route.operatorRoutes(s: Services) {
             else WireGrammar.intOf(e) ?: badRequest(WireErrors.badField(k))
         }
         val op = p
-        val q = s.db.tx { c ->
+        val q = sessionTx { c ->
             val id = OperatorRules.target(s, c, param("userId"), op, ip, null, selfAllowed = true)
             c.exec(
                 "UPDATE users SET quotaAccountBytes=?, quotaItems=?, quotaOwnedSharedVaults=?, quotaOpenLinks=? WHERE userId=?",
@@ -338,7 +338,7 @@ fun Route.operatorRoutes(s: Services) {
         val req = decodeOf<AdminPolicyPut>(proofBody().body)
         PolicyBounds.check(s, req)
         val op = p
-        val stored = s.db.tx { c ->
+        val stored = sessionTx { c ->
             val current = s.policy.load(c)
             val mode = req.signup.mode?.also { m -> if (s.policy.stricterMode(m, s.policy.effectiveMode(current)) != m) badRequest(WireErrors.NOT_TIGHTER) } ?: current.signup.mode
             val cap = req.signup.cap?.also { cap -> if (cap < 0 || cap > s.policy.effectiveCap(current)) badRequest(WireErrors.NOT_TIGHTER) } ?: current.signup.cap
@@ -422,7 +422,7 @@ fun Route.operatorRoutes(s: Services) {
     api(WireRoute.ADMIN_ESCROW, s) {
         proofBody()
         val op = p
-        val resp = s.db.tx { c ->
+        val resp = sessionTx { c ->
             // No row for an account that does not exist: nothing was handed out, so the call is a
             // plain refusal, `400 no_such_user`, like any read. Before, it wrote an `operator_escrow_read` row.
             val id = OperatorRules.target(s, c, param("userId"), op, ip, deniedType = null, selfAllowed = true)
@@ -452,7 +452,7 @@ fun Route.operatorRoutes(s: Services) {
         val commitHash = text("commitHash")?.takeIf { WireGrammar.isHex64(it) } ?: badRequest(WireErrors.badField("commitHash"))
         val requestId = Assisted.pathId(param("requestId"))
         val op = p
-        s.db.tx { c ->
+        sessionTx { c ->
             val r = Assisted.row(c, requestId) ?: notFound(WireErrors.REQUEST_UNKNOWN)
             // Verified and past its hold, or fulfilled and not yet committed (an upload can be repeated).
             val st = Assisted.stateOf(r, now)

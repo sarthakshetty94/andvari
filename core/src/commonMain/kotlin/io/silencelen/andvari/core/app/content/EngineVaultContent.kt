@@ -64,6 +64,15 @@ class EngineVaultContent private constructor(private val controller: ContentCont
     /** [ContentController.offerSendsWaiting]. */
     internal fun offerSendsWaiting(): Int? = controller.offerSendsWaiting()
 
+    /** [ContentController.offerSendEntries]. */
+    internal fun offerSendEntries(): Map<String, String>? = controller.offerSendEntries()
+
+    /** [ContentController.keptSaveEntries]. */
+    internal fun keptSaveEntries(): Map<String, String>? = controller.keptSaveEntries()
+
+    /** [ContentController.moveEntries]. */
+    internal fun moveEntries(): Map<String, String>? = controller.moveEntries()
+
     /** [ContentController.editorAtClose]: called by the vault's close for the road it closes on, before [close]. */
     internal fun editorAtClose(road: CloseRoad): Boolean = controller.editorAtClose(road)
 
@@ -166,6 +175,13 @@ interface ContentHost {
      * inside notes.
      */
     fun noteWordKey(): ByteArray? = null
+
+    /**
+     * Whether a deletion of this account is under way: from the person's yes until that deletion has ended here, whichever
+     * way. No export begins meanwhile, and the export's page says so
+     * ([io.silencelen.andvari.core.app.ExportCopy.ACCOUNT_BEING_DELETED]).
+     */
+    fun deletionUnderWay(): Boolean = false
 
     /**
      * This copy is being removed for the server's policy (its wipe is owed): nothing new is taken into it, and a change

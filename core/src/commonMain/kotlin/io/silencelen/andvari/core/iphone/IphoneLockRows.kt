@@ -49,6 +49,29 @@ internal object IphoneLockRows {
         val locked = s.locked ?: return emptyList()
         val enabled = !s.busy && locked === read
         val rows = ArrayList<IphoneRow>()
+        // Two notices stand above everything this account's lock screen says, each until the person closes it: that the
+        // server didn't confirm a sign-out on this phone, and another account's deletion that a start of the app finished.
+        // VoiceOver has to meet each of them where it comes up in the place of a press ([IphoneForm.toMeet]).
+        if (locked.signOutNotConfirmed) {
+            val close = form.press("lock.signOutNotConfirmed.dismiss", IphoneSentences.placeholder(IphonePlaceholder.DISMISS), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
+                actions.dismissSignOutNotConfirmedAtLock(locked)
+                run.done()
+            }
+            val notice = IphoneRow.Notice("lock.signOutNotConfirmed", IphoneSentences.placeholder(IphonePlaceholder.NOTICE_SIGN_OUT_NOT_CONFIRMED), IphoneTone.PLAIN, true, close, null)
+            rows += notice
+            form.toldOnce("lock.signOutNotConfirmed.dismiss", listOf(notice))
+            form.toMeet("lock.signOutNotConfirmed", listOf(notice))
+        }
+        locked.accountDeleted?.let { deleted ->
+            val close = form.press("lock.accountDeleted.dismiss", IphoneSentences.placeholder(IphonePlaceholder.DISMISS), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
+                actions.dismissAccountDeleted(locked)
+                run.done()
+            }
+            val notice = IphoneRow.Notice("lock.accountDeleted", IphoneSentences.accountDeleted(deleted), IphoneTone.PLAIN, true, close, null)
+            rows += notice
+            form.toldOnce("lock.accountDeleted.dismiss", listOf(notice))
+            form.toMeet("lock.accountDeleted", listOf(notice))
+        }
         // The screen's notices first, in their order, as a notice is read first: the line of the session's end, then the
         // deletion's line with the offer to forget an account whose deletion's outcome is unknown under it. The end is a
         // state, so its notice is plain and announced; where the end came while an editor held work not saved, a second
@@ -68,6 +91,9 @@ internal object IphoneLockRows {
         val naming = promptNaming(locked.prompt)
         rows += IphoneRow.Mark("lock.mark", size = IphoneMarkSize.FULL)
         rows += naming.row("lock.naming")
+        // Once the last notice that the person can close is gone, VoiceOver is sent to a line, not to a press: to the first
+        // of these that stands.
+        for (id in listOf("lock.end", "lock.deletion", "lock.naming")) form.toMeet(id)
         val instance = s.instance
         val move = instance?.unfinishedMove
         // A followed move whose data has not reached the new address stands in place of the card; the unlock still

@@ -17,6 +17,8 @@ import java.sql.Connection
 object Purge {
     /** Drops a vault's "Delete forever" marks; it finds them by `idx_item_purges_vault_rev`. Its argument is the vault. */
     const val DROP_MARKS_SQL = "DELETE FROM item_purges WHERE vaultId=?"
+    /** Drops a vault's `item_unheld_deletes` marks; it finds them by `idx_item_unheld_deletes_vault_user`. Its argument is the vault. */
+    const val DROP_UNHELD_SQL = "DELETE FROM item_unheld_deletes WHERE vaultId=?"
 
     /**
      * Purge [vaultId] inside [c]: archived versions and attachment rows go (files after commit), items
@@ -30,6 +32,7 @@ object Purge {
         c.exec("DELETE FROM item_versions WHERE itemId IN (SELECT itemId FROM items WHERE vaultId=?)", vaultId)
         c.exec("DELETE FROM item_version_files WHERE itemId IN (SELECT itemId FROM items WHERE vaultId=?)", vaultId)
         c.exec("DELETE FROM item_version_sizes WHERE vaultId=?", vaultId)
+        c.exec("DELETE FROM item_version_marks WHERE itemId IN (SELECT itemId FROM items WHERE vaultId=?)", vaultId)
         val files = c.queryAll("SELECT attachmentId FROM attachments WHERE vaultId=?", vaultId) { it.getString(1) }
         if (releaseFiles) {
             for (aid in files) s.attachments.release(c, aid, nowMs)
@@ -40,6 +43,8 @@ object Purge {
         c.exec("UPDATE items SET deleted=1, conflict=0, blob=NULL, blobSize=0, attachmentIds='[]', updatedAt=? WHERE vaultId=?", nowMs, vaultId)
         // The marks "Delete forever" left in the vault are kept as long as the vault is, and go with its purge.
         c.exec(DROP_MARKS_SQL, vaultId)
+        // The vault's `item_unheld_deletes` marks, kept 30 days at most, go with its purge too.
+        c.exec(DROP_UNHELD_SQL, vaultId)
         c.exec("UPDATE grants SET wrappedVk='', signedGrant=NULL WHERE vaultId=?", vaultId)
         c.exec(
             """UPDATE vaults SET metaBlob='', deletedAt=COALESCE(deletedAt,?), purgeAt=COALESCE(purgeAt,?), purgedAt=?, deletedBy=NULL,
@@ -59,6 +64,16 @@ object Purge {
  */
 object AccountDeletion {
     const val MAX_LEAVES = 500
+
+    /**
+     * The most vaults a `409 account_delete_vaults_changed` names: the first ones, in sorted order ([vaultsChanged]).
+     * A client built on core reads a refusal only up to 64 KiB (`ResponseCaps.ofRefusal`) and decodes nothing of a
+     * longer one. With today's message the answer is 111 bytes without an id, and each id adds at most 39, so 1,000 ids
+     * come to 39,110 bytes. On this code a client plans the deletion again from a fresh preview and takes nothing from
+     * the ids (spec 03 §13), so an id left out costs the person nothing.
+     */
+    const val MAX_NAMED_CHANGES = 1_000
+
     const val AUDIT_RETENTION_MS = 90 * Clock.DAY_MS
 
     /** The account's own audit rows KEPT under the pseudonym for 90 days: its security record (§13). */
@@ -161,6 +176,59 @@ object AccountDeletion {
         )
     }
 
+    /**
+     * The vaults a deletion page named, as two sets, its `deletedVaults` and its `leftVaults`; null for a body without
+     * the two lists (neither key, or both null). Such a body is answered as before the lists existed, for every one a
+     * client builds; one longer than the old 1 MiB cap is not (below). A body that names one list without the other, an
+     * id twice in one list, or an id that is not a vault id in the form the preview gives (a canonical lowercase uuid,
+     * the form of every vault id the server stores) is `400 bad_request`.
+     *
+     * No count bounds the lists here, since no fixed number bounds the vaults a preview names (the operator sets the
+     * quota of owned vaults). The route's body cap does ([BODY_CAP_ACCOUNT_DELETE], 2 MiB, `413 body_too_large` past
+     * it), and it takes every body that a native client or the CLI builds. They read the preview to 1 MiB (core's
+     * `ResponseCaps.LIST`, spec 03 §0.4), so the two lists, the preview's own, take less than that; the leaves take at
+     * most 751,510 bytes ([MAX_LEAVES] base64 frames of [VaultLogs.ENTRY_MAX] characters, with their quotes and
+     * commas); and the other fields a few hundred bytes: under 1.75 MiB in all. The web reads the preview whole, so the
+     * lists it reads can be too long for the cap, which has room for about 34,500 ids in all beside 500 leaves of the
+     * largest size, and for about 53,800 beside none. A body with such lists is refused.
+     *
+     * A body without the lists that is longer than the old 1 MiB cap, which no client builds, gets the answer its content
+     * earns, as any body under the cap does. One that is not a JSON object is `403 reauth_failed` if a proof came with it
+     * and `403 reauth_required` if none did. Leaves past their bounds, and a JSON object that does not decode as the
+     * request, are `400`. Any other takes the ordinary road, the deletion included. Under the old cap each was `413`.
+     */
+    fun namedVaults(req: AccountDeleteRequest): Pair<Set<String>, Set<String>>? {
+        val deleted = req.deletedVaults
+        val left = req.leftVaults
+        if (deleted == null && left == null) return null
+        if (deleted == null || left == null) badRequest(WireErrors.BAD_REQUEST)
+        for (ids in listOf(deleted, left)) {
+            if (ids.any { !io.silencelen.andvari.core.model.wire.WireGrammar.isUuid(it) } || ids.toHashSet().size != ids.size) badRequest(WireErrors.BAD_REQUEST)
+        }
+        return deleted.toSet() to left.toSet()
+    }
+
+    /**
+     * The vaults whose fate differs from what the page [named], as one sorted list cut to its first [MAX_NAMED_CHANGES];
+     * empty when the page named exactly what this transaction does. They are each vault that is in the page's
+     * `deletedVaults` or in [ownedVaults], which [deleteRows] purges, but not in both, and each that is in its
+     * `leftVaults` or in [leftGrants], the grants it drops, but not in both. [Db.tx] is serialised under the process's
+     * lock on its one connection, so this read and [deleteRows] later in the same transaction see the same vaults: no
+     * other request can make, hand over or leave a vault in between, and the account's own leaves, appended in between,
+     * change only its memberships, which [deleteRows] drops in any case. The list holds only ids the caller sent and ids
+     * the account's own preview would name now.
+     */
+    fun vaultsChanged(c: Connection, userId: String, named: Pair<Set<String>, Set<String>>): List<String> {
+        val owned = ownedVaults(c, userId).toSet()
+        val left = leftGrants(c, userId).toSet()
+        val changed = sortedSetOf<String>()
+        changed += named.first - owned
+        changed += owned - named.first
+        changed += named.second - left
+        changed += left - named.second
+        return changed.take(MAX_NAMED_CHANGES)
+    }
+
     class Outcome(val pseudonym: String, val files: List<String>, val ring: Set<String>)
 
     /**
@@ -220,6 +288,8 @@ object AccountDeletion {
         }.toList()
         c.exec("DELETE FROM mutations WHERE userId=?", userId)
         for (chunk in devices.chunked(CHUNK)) c.exec("DELETE FROM mutations WHERE deviceId IN (${chunk.joinToString(",") { "?" }})", *chunk.toTypedArray())
+        // This account's `item_unheld_deletes` marks go: they name the account.
+        c.exec("DELETE FROM item_unheld_deletes WHERE userId=?", userId)
         c.exec("DELETE FROM session_chains WHERE sessionId IN (SELECT sessionId FROM sessions WHERE userId=?)", userId)
         c.exec("DELETE FROM sessions WHERE userId=?", userId)
         c.exec("DELETE FROM devices WHERE userId=?", userId)
@@ -288,26 +358,35 @@ fun Route.accountDeleteRoutes(s: Services) {
     /**
      * `POST /account/delete` (spec 03 §13). The gate, outside the writer lock, in the order the code runs: the proof
      * first (`403 reauth_required`, `429` from the proofs' back-off, `403 reauth_failed`); then the body's shape and its
-     * leaves (`400 bad_leaves`); then the typed address (`400 confirm_email_mismatch`); then the credential the proof
+     * leaves (`400 bad_leaves`); then, for a body that names the vaults, the shape of its two lists (`400 bad_request`,
+     * [AccountDeletion.namedVaults]); then the typed address (`400 confirm_email_mismatch`); then the credential the proof
      * matched (`401 credential_changed`); then the code (`400 totp_code_required`, `429` from the
      * `totp_verify` bucket or the codes' back-off, `400 bad_totp_code`). Then one transaction: the credential must still
      * be the one the proof matched (`401 credential_changed`, audited), checked first, since a password change or a
      * recovery ends this session too; then the session must still be live and the account still active
-     * (`401 invalid_credentials` of spec 03 section 0.1, not audited); the TOTP step is consumed, the refusal rules
-     * (`409 account_delete_blocked`, committed with its audit row), the leaves through §10.3's checks exempt
-     * from every bucket (`409 account_delete_log_stale {vaultIds}`, or `400 at_ahead`), and only then the
-     * deletion. `account_deleted` goes to the address captured here.
+     * (`401 invalid_credentials` of spec 03 section 0.1, not audited); the TOTP step is consumed; then the refusal rules
+     * (`409 account_delete_blocked`, committed with its audit row); then, for a body that names the vaults, those vaults
+     * are compared with the ones this transaction purges and drops (`409 account_delete_vaults_changed {vaultIds}`,
+     * [AccountDeletion.vaultsChanged]; the database runs one transaction at a time, so the purge takes the same vaults);
+     * then the leaves go through §10.3's checks, exempt from every bucket (`409 account_delete_log_stale {vaultIds}`, or
+     * `400 at_ahead`); and only then comes the deletion. `account_deleted` goes to the address captured here. A body
+     * without the two lists (neither key, or both null) is answered as before the lists existed, for every one a client
+     * builds ([AccountDeletion.namedVaults] has the exception).
      *
-     * **A refusal because a vault's log moved on costs the person nothing**: the try's draws on
-     * the limits per device, the deletion's own ([ACCOUNT_DELETE_BUCKET]) and the code's ([SharedBuckets.TOTP_VERIFY]),
-     * are given back on the device's budgets with `409 account_delete_log_stale`, since nothing about the person was decided (the code's step is
-     * rolled back with the transaction, and the back-offs were cleared when the proof and the code verified). A client
-     * that tries again with fresh leaves after a co-member's change is then never sent into a wait for the server's own
-     * refusals. Every other refusal keeps its draws.
+     * **A refusal because a vault's log moved on, or because the vaults the page named are not the ones the deletion would
+     * take, costs the person nothing**: with `409 account_delete_log_stale` and `409 account_delete_vaults_changed` the
+     * try's draws on the limits per device, the deletion's own ([ACCOUNT_DELETE_BUCKET]) and the code's
+     * ([SharedBuckets.TOTP_VERIFY]), are given back on the device's budgets, since nothing about the person was decided
+     * (the code's step is rolled back with the transaction, and the back-offs were cleared when the proof and the code
+     * verified). A client that tries again with fresh leaves after a co-member's change is then never sent into a wait
+     * for the server's own refusals. Every other refusal keeps its draws. The two refusals leave one trace an hour for the
+     * operator, under `account_delete_stale`. Its detail is a count, never an id: `vaults=N` for a moved log,
+     * `vaults_changed=N` for vaults other than the ones named, N being the ids the refusal names, so at most
+     * [AccountDeletion.MAX_NAMED_CHANGES].
      *
      * The account's ceiling for deletions (four times the device's five an hour) is drawn before the password is judged
-     * and is never given back, for this refusal either: a caller can produce the refusal at will
-     * by leaving a leaf out, and each try runs the password's hash, so without it a member of one shared vault could
+     * and is never given back, for these refusals either: a caller can produce them at will, by leaving a leaf out or by
+     * naming vaults the account does not hold, and each try runs the password's hash, so without it any account could
      * keep the server's hashing busy without end. Past the ceiling a try is `429` before any hashing.
      */
     api(WireRoute.ACCOUNT_DELETE, s, bucket = null) {
@@ -318,6 +397,8 @@ fun Route.accountDeleteRoutes(s: Services) {
         val proved = proofBody(auditType = "account_delete_reauth_fail", auditMeta = null)
         val req = decodeOf<AccountDeleteRequest>(proved.body)
         if (req.leaves.size > AccountDeletion.MAX_LEAVES || req.leaves.any { it.length > VaultLogs.ENTRY_MAX }) badRequest(WireErrors.BAD_LEAVES)
+        // The shape of the two lists, for a body that names the vaults, before anything about the vaults is read.
+        val named = AccountDeletion.namedVaults(req)
         val principal = p
         val (email, totpSecret, lastStep, verifier) = s.db.read { c ->
             c.queryOne("SELECT email,totpSecret,totpLastStep,verifier FROM users WHERE userId=?", principal.userId) {
@@ -364,6 +445,15 @@ fun Route.accountDeleteRoutes(s: Services) {
                 s.audit.on(c, "account_delete_denied", principal.userId, principal.deviceId, ip, blockers.joinToString(",") { it.kind })
                 return@tx Result.failure(ApiException(409, io.silencelen.andvari.core.model.wire.WireError(WireErrors.ACCOUNT_DELETE_BLOCKED, "account deletion is blocked", blockers = blockers)))
             }
+            // Then the vaults the page named: the purge below takes exactly those, or nothing is done. Before the leaves, so
+            // a vault that became the account's alone during the request is answered as the change it is, and not as a leave
+            // the account no longer needs.
+            if (named != null) {
+                val changed = AccountDeletion.vaultsChanged(c, principal.userId, named)
+                if (changed.isNotEmpty()) {
+                    throw ApiException(409, io.silencelen.andvari.core.model.wire.WireError(WireErrors.ACCOUNT_DELETE_VAULTS_CHANGED, "the account's vaults are not the ones named", vaultIds = changed))
+                }
+            }
             // The leaves: exactly one per membership, each appended under §10.3's rules, bucket-exempt.
             val needed = AccountDeletion.memberships(s, c, principal.userId).toSet()
             val byVault = HashMap<String, String>()
@@ -390,13 +480,17 @@ fun Route.accountDeleteRoutes(s: Services) {
             s.mail.enqueue(c, "account_deleted", email!!, Mail.Ctx(accountId, nowMs))
             Result.success(out)
         } } catch (e: ApiException) {
-            if (e.body.error == WireErrors.ACCOUNT_DELETE_LOG_STALE) {
+            val notNamed = e.body.error == WireErrors.ACCOUNT_DELETE_VAULTS_CHANGED
+            if (e.body.error == WireErrors.ACCOUNT_DELETE_LOG_STALE || notNamed) {
                 deleteDraw.giveBack()
                 codeDraw?.giveBack()
-                // The refusal leaves a trace the operator can see, once per account per hour and
-                // never per try: written after the rollback, in a transaction of its own.
+                // The refusal leaves a trace the operator can see, once per account per hour and never per try: written
+                // after the rollback, in a transaction of its own. The two refusals share it, and its detail is a count,
+                // never an id.
                 if (s.refusalTraceDue("account_delete_stale", principal.userId, RefusalTrace.DELETE_STALE_PERIOD_MS)) {
-                    s.db.tx { c -> s.audit.on(c, "account_delete_stale", principal.userId, principal.deviceId, ip, "vaults=${e.body.vaultIds?.size ?: 0}") }
+                    val count = e.body.vaultIds?.size ?: 0
+                    val meta = if (notNamed) "vaults_changed=$count" else "vaults=$count"
+                    s.db.tx { c -> s.audit.on(c, "account_delete_stale", principal.userId, principal.deviceId, ip, meta) }
                 }
             }
             throw e

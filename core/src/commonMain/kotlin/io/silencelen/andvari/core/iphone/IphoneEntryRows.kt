@@ -76,7 +76,7 @@ internal object IphoneEntryRows {
 
     /**
      * The confirmation to remove the operator's account held on this phone, over the screen while it is open: the shared
-     * code's line of what is lost, a danger answer that asks the model's removal (which removes only the account the
+     * code's lines of what is lost, a danger answer that asks the model's removal (which removes only the account the
      * question stands for, and closes the question where the held account changed), and a cancel that keeps it. The
      * danger answer's id carries the mark of the held account's lines ([heldMark]), so a tap kept from a list that showed
      * another account's lines finds no row of its id and does nothing. The danger answer is disabled while the engine is
@@ -101,35 +101,44 @@ internal object IphoneEntryRows {
 
     /**
      * The first screen's notices, above its mark and its choices and in the phone's order, each announced and with its close: what the
-     * screen says once after a journey that ended by itself; the session this device could not confirm, in the words that
+     * screen says after a journey that ended by itself; the session this device could not confirm, in the words that
      * do not say "sign in again" while a way out that signs the kept account out stands; what a recovery the person left
      * came to (an error unless the reset went through); the account deleted here; and a deletion whose outcome nobody can
-     * tell yet, with the engine's offer to forget that account under it ([IphoneAskRows.forgetUnknown]). One close takes them all away ([IphoneActions.dismissNotice]); it acts on the screen of the build at the
-     * tap, and is disabled while the engine is busy. The account a verified card names as its server's operator, held
-     * locked on this phone, stands between the session not confirmed and the late recovery for as long as it is held: it
-     * has no close, and its one action only opens the confirmation to remove it ([IphoneActions.askRemoveHeldOperator]).
+     * tell yet, with the engine's offer to forget that account under it ([IphoneAskRows.forgetUnknown]). Above them all
+     * stands the notice that an editor's work wasn't kept when the person chose Forget this server. Nothing else says what
+     * that notice says, nor what the one about the account deleted here says, nor the one of a sign-out that the server
+     * didn't confirm. So each of these three has a close of its own, which takes it alone. The others go together, at the
+     * close of any of them ([IphoneActions.dismissNotice]). A close acts on the screen of the build at the tap, and is
+     * disabled while the engine is busy. The account a verified card names as its server's operator, held locked on this
+     * phone, stands between the session not confirmed and the late recovery for as long as it is held: it has no close, and
+     * its one action only opens the confirmation to remove it ([IphoneActions.askRemoveHeldOperator]).
      * The notice that this device's saved sign-in could not be read ([IphoneActions.savedSignInUnreadable]) stands after
      * a wiped kit's way out and before the late recovery, with a close of its own that asks only the model
      * ([IphoneActions.dismissSavedSignInNotice]).
      */
     private fun firstRunNotices(form: IphoneForm, s: AppSnapshot, screen: EntryScreen.FirstRun, enabled: Boolean, actions: IphoneActions): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
-        // The work an editor held as the person chose Forget this server (memory only, names nothing): the second paragraph
-        // of the first plain notice that says why the app is here, under its one Dismiss; with none, a plain notice of its
-        // own, first, with the same Dismiss.
-        var forgot = screen.editorNotKeptAtForget
-        // Each Dismiss takes all of these notices, so one that comes up later begins the first second again for all of them.
-        fun close(id: String) = form.press("$id.dismiss", IphoneSentences.placeholder(IphonePlaceholder.DISMISS), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
-            actions.dismissNotice(screen)
-            run.done()
-        }.also { form.toldOnce("$id.dismiss", rows) }
-        fun add(id: String, text: IphoneText, tone: IphoneTone) {
-            val joined = forgot?.takeIf { tone == IphoneTone.PLAIN }
-            if (joined != null) forgot = null
-            val words = if (joined == null) text else IphoneText.Plain(text.shown() + "\n\n" + joined)
-            rows += IphoneRow.Notice(id, words, tone, true, close(id), null)
+        // One Dismiss can take several of these notices, and as one goes, the next one moves up to where the finger is. So
+        // a notice that comes, goes or moves begins the first second again for every Dismiss. A notice that is the only one to
+        // say what it says has a Dismiss of its own ([own]), and VoiceOver has to meet it where it comes up in the place of a
+        // press ([IphoneForm.toMeet]).
+        fun add(id: String, text: IphoneText, tone: IphoneTone, own: (() -> Unit)? = null) {
+            val close = form.press("$id.dismiss", IphoneSentences.placeholder(IphonePlaceholder.DISMISS), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
+                if (own != null) own() else actions.dismissNotice(screen)
+                run.done()
+            }
+            form.toldOnce("$id.dismiss", rows)
+            rows += IphoneRow.Notice(id, text, tone, true, close, null)
+            if (own != null) form.toMeet(id, rows.takeLast(1))
         }
-        screen.notice?.let { add("firstRun.notice", noticeLine(it), IphoneTone.PLAIN) }
+        // An editor held work that wasn't saved when the person chose Forget this server. Only this notice says that the work
+        // is gone, so it stands first, and only its own Dismiss takes it away.
+        screen.editorNotKeptAtForget?.let { add("firstRun.editorNotKept", IphoneText.Plain(it), IphoneTone.PLAIN) { actions.dismissEditorNotKept(screen) } }
+        screen.notice?.let {
+            // Only this notice says that the server didn't confirm a sign-out, so only its own Dismiss takes it away.
+            if (it == FirstRunNotice.SIGN_OUT_NOT_CONFIRMED) add("firstRun.notice", noticeLine(it), IphoneTone.PLAIN) { actions.dismissSignOutNotConfirmed(screen) }
+            else add("firstRun.notice", noticeLine(it), IphoneTone.PLAIN)
+        }
         val notConfirmed = (if (signOutWayOutStands(s)) screen.sessionNotConfirmedBesideSignOut else null)
             ?: CopyKey.SESSION_NOT_CONFIRMED.takeIf { screen.sessionNotConfirmed }
         notConfirmed?.let { add("firstRun.sessionNotConfirmed", IphoneSentences.key(it), IphoneTone.PLAIN) }
@@ -138,7 +147,7 @@ internal object IphoneEntryRows {
                 actions.askRemoveHeldOperator()
                 run.done()
             }
-            rows += IphoneRow.Notice("firstRun.heldOperator", IphoneSentences.line(h.line), IphoneTone.PLAIN, true, null, remove)
+            rows += IphoneRow.Notice("firstRun.heldOperator", IphoneSentences.heldCard(h), IphoneTone.PLAIN, true, null, remove)
         }
         // A recovery kit was wiped and the notice above names what stands in the way here: its way out, on this screen.
         rows += kitWipedWayOut(form, s, actions)
@@ -154,26 +163,26 @@ internal object IphoneEntryRows {
         screen.lateRecovery?.let {
             add("firstRun.lateRecovery", IphoneSentences.line(it.line), if (it.result == LateRecoveryResult.RESET) IphoneTone.PLAIN else IphoneTone.ERROR)
         }
-        screen.accountDeleted?.let { add("firstRun.accountDeleted", IphoneSentences.line(it.line), IphoneTone.PLAIN) }
+        // Nothing else says what came in from autofill after the yes and is gone too, so only this notice's own Dismiss takes
+        // it away.
+        screen.accountDeleted?.let { add("firstRun.accountDeleted", IphoneSentences.accountDeleted(it), IphoneTone.PLAIN) { actions.dismissAccountDeletedNotice(screen) } }
         screen.deletionOutcomeUnknown?.let {
             add("firstRun.deletionUnknown", IphoneSentences.line(it.line), IphoneTone.PLAIN)
             // The engine's offer to forget that account on this phone, directly under its notice.
             rows += IphoneAskRows.forgetUnknown("firstRun.deletionForget", enabled, form, actions)
         }
-        // No plain notice took it: it stands alone, first, as the one notice that says why the app is here.
-        forgot?.let { rows.add(0, IphoneRow.Notice("firstRun.editorNotKept", IphoneText.Plain(it), IphoneTone.PLAIN, true, close("firstRun.editorNotKept"), null)) }
         return rows
     }
 
     /**
-     * A short mark of the lines the list shows for the held account [h]: its notice's line and the question's line of
-     * what is lost, as they are shown. 64-bit FNV-1a over the text's characters (each line, then a line break), written in
+     * A short mark of the lines the list shows for the held account [h]: its notice's lines and the question's lines, as
+     * they are shown. 64-bit FNV-1a over the text's characters (each line, then a line break), written in
      * base 36: the same on every platform. The ids of the two presses that lead to a removal carry it, so that a tap
      * stands only for the account whose lines its list showed.
      */
     private fun heldMark(h: HeldOperatorAccount): String {
         var hash = 0xcbf29ce484222325uL
-        for (text in listOf(IphoneSentences.line(h.line).shown(), IphoneText.of(h.removeLine).shown())) {
+        for (text in (listOfNotNull(h.line, h.notStoredLine) + IphoneSentences.heldLost(h)).map { IphoneText.of(it).shown() }) {
             for (c in text + "\n") hash = (hash xor c.code.toULong()) * 0x100000001b3uL
         }
         return hash.toString(36)

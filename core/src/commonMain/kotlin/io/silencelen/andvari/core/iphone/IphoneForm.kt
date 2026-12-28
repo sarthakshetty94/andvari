@@ -418,6 +418,7 @@ internal class IphoneForm(
         this.build = build
         startsMade = HashMap()
         linesMade = HashMap()
+        meets.begin()
         pageNamed = null
         sheetNamed = null
         baseMade = null
@@ -470,7 +471,7 @@ internal class IphoneForm(
         val clipOf = clipMark
         return IphoneRowList(
             screenKey, rows, centred, backRefused, keepAwake, mark, page, sheet, base, pull?.let { IphoneRefresh(this, it) }, syncs,
-            { takeFile(of, screenKey, mark) }, clipOf,
+            { takeFile(of, screenKey, mark) }, clipOf, meets.read(rows, page), closesOf(rows),
         ) {
             takeClip(of, screenKey, clipOf)
         }
@@ -754,7 +755,8 @@ internal class IphoneForm(
      * input with no entry stops the run ([IphoneRow.Press.mayBeEmpty]). [symbol]: the name of the system symbol that
      * leads its words in the page's rows ([IphoneRow.Press.symbol]), null for none. Only a quiet, a choice or a second
      * press carries one: a symbol on a [IphonePressStyle.MAIN] or a [IphonePressStyle.DANGER] press, or an empty one, is
-     * refused.
+     * refused. [shown]: what the page shows as this row is drawn, for a press that answers for that alone; its action
+     * gets the one of the row the person pressed ([IphoneRun.shown]).
      */
     fun press(
         id: String,
@@ -766,6 +768,7 @@ internal class IphoneForm(
         sends: List<String>,
         mayBeEmpty: List<String>,
         symbol: String? = null,
+        shown: Any? = null,
         action: (Map<String, String>, IphoneRun) -> Unit,
     ): IphoneRow.Press {
         require(symbol == null || symbol.isNotEmpty()) { "a press's symbol has a name" }
@@ -774,7 +777,7 @@ internal class IphoneForm(
         return IphoneRow.Press(
             id, label, under, style, enabled, shownBusy, sends, mayBeEmpty,
             returnsFile = false, givesClip = false, printsPage = false, asksFile = false, opensAddress = false,
-            tap = tapOf(listOf("press", id), id, sends, enabled && !shownBusy, action, null, mayBeEmpty = mayBeEmpty),
+            tap = tapOf(listOf("press", id), id, sends, enabled && !shownBusy, action, null, mayBeEmpty = mayBeEmpty, shown = shown),
             symbol = symbol,
         )
     }
@@ -791,6 +794,34 @@ internal class IphoneForm(
      */
     fun toldOnce(id: String, lines: List<IphoneRow>) {
         if (building > 0) linesMade[id] = lines
+    }
+
+    /** The rows that a screen reader has to meet where they come up in the place of a press ([toMeet]). */
+    private val meets = IphoneMeets { model.signOutHoldNow() }
+
+    /**
+     * Says that a screen reader has to meet the row [id] of the page being built where it comes up in the place of a press
+     * ([IphoneMeets]). [lines]: the rows of one notice, [id] the first of them. If their words change, or a key that one of
+     * them is said once by ([IphoneRow.Line.onceKey]), it has to be met again. None are given for a row that is only there to
+     * land on. Outside a build this does nothing. What a build at a tap ([fresh]) names here changes no list that is read.
+     */
+    fun toMeet(id: String, lines: List<IphoneRow> = emptyList()) {
+        if (building > 0) meets.name(id, lines.map { it.id }.ifEmpty { listOf(id) }, wordsOf(lines) + lines.mapNotNull { (it as? IphoneRow.Line)?.onceKey })
+    }
+
+    /**
+     * The press that goes with each notice among [rows] themselves, not inside another row, by the ids of both
+     * ([IphoneRowList.closes]). For a notice in a frame it is its Close, or its action if it has no Close. For one drawn as
+     * lines of the page, each line has the press that the lines are named for ([toldOnce]); a title has none.
+     */
+    private fun closesOf(rows: List<IphoneRow>): Map<String, String> {
+        val closes = HashMap<String, String>()
+        for (row in rows) when (row) {
+            is IphoneRow.Notice -> (row.dismiss ?: row.action)?.let { closes[row.id] = it.id }
+            is IphoneRow.Press -> linesMade[row.id]?.forEach { if (it is IphoneRow.Line) closes[it.id] = row.id }
+            else -> Unit
+        }
+        return closes
     }
 
     /**
@@ -1358,9 +1389,10 @@ internal class IphoneForm(
         asked: ((IphoneAsked, IphoneRun) -> Unit)? = null,
         page: (() -> IphonePrintPage?)? = null,
         address: (() -> String?)? = null,
+        shown: Any? = null,
     ) = IphoneTap(
         this, key, generation, offer, id, sends, mayBeEmpty, live, action, file, clip,
-        room = room, asked = asked, makePage = page, makeAddress = address,
+        room = room, asked = asked, makePage = page, makeAddress = address, shown = shown,
     )
 
     // ---- the taps ----
@@ -1413,7 +1445,7 @@ internal class IphoneForm(
         val running = now.key to now.id
         if (running in inFlight) return
         inFlight += running
-        val run = IphoneRun(this, generation, keyChanges, now.key, now.id)
+        val run = IphoneRun(this, generation, keyChanges, now.key, now.id, tap.shown)
         changed()
         contained({ run.end(emptyList(), true) }) { action(given, run) }
     }
@@ -1848,6 +1880,8 @@ internal class IphoneRun(
     private val keyChanges: Int,
     private val key: String?,
     private val id: String,
+    /** What the page showed as the row the person pressed was drawn ([IphoneTap.shown]); null where the press names nothing. */
+    internal val shown: Any? = null,
 ) {
     private var over = false
 

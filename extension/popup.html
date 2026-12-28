@@ -92,6 +92,9 @@
          ended the session for good) deleted unsaved; said once, while locked. Text is set by popup.ts. -->
     <div id="captures-lost" class="must-change-strip grants-waiting" role="status" hidden></div>
     <div id="held-saves-lost" class="must-change-strip grants-waiting" role="status" hidden></div>
+    <!-- Safari: something may still be here of a server the app had before. It stands until its Dismiss, or until all of
+         that is gone, also while the app has the same server again. Text is set by popup.ts. -->
+    <div id="server-leftovers" class="must-change-strip grants-waiting" role="status" hidden></div>
 
     <!-- Design 2026-11-15 §12.2, §12.3: no usable server, so the worker signs in NOWHERE. Shown INSTEAD of the sign-in
          form. `no_server`: the first popup — "andvari" (the public instance, from its baked card) or "Your own server"

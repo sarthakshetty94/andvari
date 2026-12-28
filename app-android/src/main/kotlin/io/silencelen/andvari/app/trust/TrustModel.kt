@@ -606,8 +606,8 @@ class TrustModel(
     fun signOutAsk(): SignOutAsk = SignOutAsk(this, { signOut() }, { signOutConfirmed(it) }) { personEnded(it) }
 
     /**
-     * The person's confirmation of "Forget this server" for [instance]. Where [check] needs confirmation (a copy stopped
-     * at a jump of the server's counter) it is that check that is confirmed; otherwise the plain forgetting goes out.
+     * The person's confirmation of "Forget this server" for [instance]. Where [check] needs confirmation (its question
+     * named what goes) it is that check that is confirmed; otherwise the plain forgetting goes out.
      * The person's end is marked only as the call goes out. An answer that says the check no longer holds forgets
      * nothing, and [notConfirmed] is called so that the question shows what holds now.
      * The card that offers it is drawn above an open item editor too: where that editor holds work not saved, its own
@@ -628,8 +628,8 @@ class TrustModel(
 
     /**
      * What the question before forgetting the server at [card]'s new address asks, read anew from the shared code: its
-     * check where that needs the person's confirmation (a copy held there is stopped, or changes not sent would go with
-     * the copies there, or that cannot be told); null where it needs none.
+     * check where that needs the person's confirmation (a copy held there is stopped, or changes not sent, vaults kept
+     * under Recently removed or logins autofill caught would go, or that cannot be told); null where it needs none.
      */
     internal fun forgetAtNewAddressAsk(card: io.silencelen.andvari.core.app.InstanceCardState.Moved): io.silencelen.andvari.core.app.ForgetServerCheck? =
         api.instance.forgetServerAtNewAddressCheck(card)?.takeIf { it.needsConfirmation }
@@ -887,8 +887,8 @@ class TrustModel(
 
     // ---- forgetting an account after a deletion whose outcome is not known ----
     // Drawn as the other forgetting is: the offer, then the second step; each step reads the shared code's check at the
-    // person's tap, the call is made only from the second step's own tap, never again by the app, and a lock or a new
-    // check object closes the second step.
+    // person's tap, and the call is made only from the second step's own tap, never again by the app. A lock closes the
+    // second step, and so does a new check object a snapshot brings; one found at that tap is asked about in its place.
 
     private val forgetUnknownAskedFlow = MutableStateFlow<io.silencelen.andvari.core.app.ForgetUnknownDeletion?>(null)
 
@@ -916,20 +916,24 @@ class TrustModel(
 
     /**
      * The second step's button, from the person's own tap only: the check read now must be the one the step was opened
-     * for; otherwise the step closes and the offer is read again. DONE lands where the shared code puts it (the first
-     * screen) and says nothing of its own; STALE closes the step; a throw is said in place and the step stays.
+     * for; otherwise nothing is forgotten, and the step asks again with the check that holds now (a login autofill caught
+     * meanwhile makes a new one, whose count the step then says). DONE lands where the shared code puts it (the first
+     * screen) and says nothing of its own; STALE, the shared code's own look at the yes, asks again too, unless andvari
+     * was locked by the time it answered; a throw is said in place and the step stays.
      */
     fun forgetUnknownDeletion(section: String? = null) {
         val asked = forgetUnknownAskedFlow.value ?: return
-        if (forgetUnknownCheck() !== asked) {
-            forgetUnknownAskedFlow.value = null
+        val now = forgetUnknownCheck()
+        if (now !== asked) {
+            forgetUnknownAskedFlow.value = now
             return
         }
+        val phase = api.snapshot.phase
         val settled = { r: io.silencelen.andvari.core.app.PlainResult -> r.done || r == io.silencelen.andvari.core.app.PlainResult.STALE }
         val words = { r: io.silencelen.andvari.core.app.PlainResult -> if (settled(r)) null else UiText.forResult(r, api.retryAfterSeconds()) }
         val after = { r: io.silencelen.andvari.core.app.PlainResult ->
             if (r.done) unknownDeletionForgotten()
-            if (settled(r)) forgetUnknownAskedFlow.value = null
+            if (settled(r)) forgetUnknownAskedFlow.value = if (r.done || api.snapshot.phase != phase) null else forgetUnknownCheck()
         }
         // Said where the step is drawn: the deletion section's own place on the deletion screen, the screen's otherwise.
         if (section != null) runIn(section, { forgetAfterUnknownDeletion(asked) }, words, after) else runSaying({ forgetAfterUnknownDeletion(asked) }, words, after)
@@ -1136,13 +1140,18 @@ class TrustModel(
 
     // ---- how an account deletion ended, once its screen is gone ----
     // A deletion that is done is said by the shared code's own first-screen notice (EntryScreen.FirstRun.accountDeleted),
-    // shown once and dismissed with entry.dismissNotice. Only an outcome nobody can tell yet is the app's own here.
+    // shown once and dismissed with entry.dismissAccountDeletedNotice. Only an outcome nobody can tell yet is the app's own here.
 
     /** A deletion of this account ([AccountSnapshot.accountId]) answered with no outcome, and no check has said the account is there. */
     private var deletionUnknownFor: String? = null
 
-    /** Call with what a deletion answered. */
+    /**
+     * Call with what a deletion answered. UNDER_WAY answers a second press while the first one's request is still out:
+     * it ended nothing and undid nothing, so the person's end that the first press marked stands until the first one's
+     * own answer. Without that mark, work the deletion overtakes would be said as the server's end.
+     */
     fun deletionAnswered(r: io.silencelen.andvari.core.app.DeletionResult) {
+        if (r == io.silencelen.andvari.core.app.DeletionResult.UNDER_WAY) return
         personEndAnswered(r == io.silencelen.andvari.core.app.DeletionResult.DONE || r == io.silencelen.andvari.core.app.DeletionResult.OUTCOME_UNKNOWN)
         if (r == io.silencelen.andvari.core.app.DeletionResult.DONE) deletionUnknownFor = null
         // The session may have ended before the answer was taken: the account it was asked for counts.
@@ -1413,6 +1422,9 @@ class TrustModel(
         lastActivityMs = monotonicMs()
         kitIdleWarningFlow.value = null
     }
+
+    /** What the presses that wait count their second by, on [monotonicMs]'s clock. It outlives the activity, as this model does. */
+    internal val pressClock = PressClock(monotonicMs)
 
     /** How long since the last touch or key, on [monotonicMs]'s clock: the idle time the app's window counts. */
     internal fun idleMs(): Long = (monotonicMs() - lastActivityMs).coerceAtLeast(0L)

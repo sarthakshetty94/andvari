@@ -697,7 +697,8 @@ internal object IphoneVaultRows {
      * The content's own notice ([noticeLines]) in the error look where it [noticeWarns], else the plain one, then its quiet
      * Close, always enabled as Android's is. Every id carries the notice's token ([ContentState.noticeToken]) and the
      * Close hands that token on ([IphoneActions.dismissContentNotice]): a Close kept from one notice finds no row once
-     * another stands, and puts that other one away neither.
+     * another stands, and puts that other one away neither. VoiceOver has to meet the notice where it comes up in the
+     * place of a press, such as the Close of the one before it ([IphoneForm.toMeet]).
      */
     private fun contentNoticeRows(form: IphoneForm, model: IphoneTrustModel, state: ContentState, actions: IphoneActions): List<IphoneRow> {
         val lines = noticeLines(state)
@@ -708,6 +709,7 @@ internal object IphoneVaultRows {
         val rows = ArrayList<IphoneRow>()
         val once = model.noticeOnceKeys(state.noticeToken, lines)
         lines.forEachIndexed { i, text -> rows += IphoneRow.Line("$at.$i", IphoneText.Plain(text), look, onceKey = once[i]) }
+        form.toMeet("$at.0", rows.toList())
         rows += form.press("$at.close", IphoneSentences.placeholder(IphonePlaceholder.CLOSE), null, IphonePressStyle.QUIET, true, false, emptyList()) { _, run ->
             model.trashSaidGoes()
             actions.dismissContentNotice(mark)
@@ -1978,7 +1980,8 @@ internal object IphoneVaultRows {
      * of a copy said under it ([IphoneTrustModel.moveStoredSaid]); the quiet press that copies the late items while the
      * notice offers it ([IphoneActions.bringLateIntoMove]), and Close ([IphoneActions.dismissMoveStored]), both enabled while
      * nothing is busy, a content is handed ([acts]) and, for the copy, no undo or copy of a notice runs ([free]). The ids
-     * carry the notice's own number ([IphoneActions.moveStoredNumber]), never its place.
+     * carry the notice's own number ([IphoneActions.moveStoredNumber]), never its place. VoiceOver has to meet the notice
+     * where it comes up in the place of a press ([IphoneForm.toMeet]).
      */
     private fun moveStoredRows(form: IphoneForm, model: IphoneTrustModel, n: MoveStoredNotice, s: AppSnapshot, actions: IphoneActions, acts: Boolean, free: Boolean): List<IphoneRow> {
         val number = actions.moveStoredNumber(n)
@@ -2001,6 +2004,7 @@ internal object IphoneVaultRows {
             run.done()
         }
         form.toldOnce("$at.close", rows)
+        form.toMeet("$at.line", rows.filterIsInstance<IphoneRow.Line>())
         return rows
     }
 
@@ -2014,7 +2018,8 @@ internal object IphoneVaultRows {
         val number = actions.moveNoteNumber(note)
         val at = "$MOVE_NOTE.$number"
         val rows = ArrayList<IphoneRow>()
-        // A screen reader says it where someone the move removes can still open a vault. Other notes are only drawn.
+        // A screen reader says it if someone the move removes can still open a vault. VoiceOver then also has to meet it when
+        // it comes up in the place of a press ([IphoneForm.toMeet]). Other notes are only drawn.
         val once = if (note.lines.any { it.key in MEMBER_HOLDS }) "moveNote.${note.oldVaultId}.${note.vaultId.orEmpty()}" else null
         note.lines.forEachIndexed { i, line ->
             val key = once?.let { "$it.${line.key.name}" }
@@ -2029,6 +2034,7 @@ internal object IphoneVaultRows {
             run.done()
         }
         form.toldOnce("$at.close", rows)
+        if (once != null) form.toMeet("$at.line.0", rows.filterIsInstance<IphoneRow.Line>())
         return rows
     }
 
@@ -2049,7 +2055,8 @@ internal object IphoneVaultRows {
         val at = "$WAITING.$number"
         val rows = ArrayList<IphoneRow>()
         // The engine keeps a notice's id when its line changes, as when this device can now offer to restore a deleted
-        // vault. The key names the line as well, so a screen reader says the new line too.
+        // vault. The key names the line as well, so a screen reader says the new line too. VoiceOver also has to meet a notice
+        // that a screen reader says, when it comes up in the place of a press ([IphoneForm.toMeet]).
         val once = if (n.line.key in WAITING_NOTHING_TO_TELL) null else "waiting.${n.noticeId}.${n.line.key.name}"
         rows += IphoneRow.Line("$at.line", IphoneText.of(n.line), IphoneLineLook.PLAIN, onceKey = once)
         n.names?.let { rows += IphoneRow.Line("$at.person", IphoneText.Plain(IphoneSharingRows.personLine(it)), IphoneLineLook.PLAIN, onceKey = once?.let { k -> "$k.person" }) }
@@ -2086,6 +2093,7 @@ internal object IphoneVaultRows {
             run.done()
         }
         form.toldOnce("$at.close", rows)
+        if (once != null) form.toMeet("$at.line", rows.filterIsInstance<IphoneRow.Line>())
         return rows
     }
 
@@ -2142,7 +2150,8 @@ internal object IphoneVaultRows {
      * What the content's state says directly before the search, in the phone's order: how the last sync went ([syncText]),
      * the content's error with a quiet close, the line of a copy that went on although it may not fit, and the notices
      * about vaults, each with a quiet close. A close's id carries a mark of what it puts away, so that a press read for one
-     * error or notice finds no row once another stands. The closes are enabled only while the engine is not busy.
+     * error or notice finds no row once another stands. The closes are enabled only while the engine is not busy. VoiceOver
+     * has to meet each notice about a vault where it comes up in the place of a press ([IphoneForm.toMeet]).
      */
     private fun stateLines(form: IphoneForm, model: IphoneTrustModel, state: ContentState, stoppedSaid: Boolean, s: AppSnapshot, actions: IphoneActions): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
@@ -2171,6 +2180,7 @@ internal object IphoneVaultRows {
                 run.done()
             }
             form.toldOnce("$id.close", rows.takeLast(2))
+            form.toMeet(id, rows.takeLast(2).take(1))
         }
         return rows
     }

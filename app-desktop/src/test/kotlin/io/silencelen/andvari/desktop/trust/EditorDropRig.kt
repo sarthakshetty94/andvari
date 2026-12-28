@@ -232,7 +232,10 @@ internal object EditorDropRig {
             ),
         )
         val faults = ArrayList<String>()
-        val m = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { 0L }, HomeSignInKeeping(home), faultLog = { faults += it })
+
+        /** The app's clock. It stands still until a test moves it. */
+        val now = longArrayOf(0L)
+        val m = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { now[0] }, HomeSignInKeeping(home), faultLog = { faults += it })
 
         init {
             home.consentWithdrawn = api::atRestConsentChanged
@@ -405,6 +408,12 @@ internal object EditorDropRig {
                 n = n.parent
             }
             throw AssertionError("nothing that takes a click draws \"$text\"")
+        }
+
+        /** The keyboard's focus goes through what the dialog over the page says, from the top. */
+        fun goesThroughTheWords() {
+            shown()
+            goThroughTheWords(owners, ::render)
         }
 
         /** Whether what draws [text] takes a press now: its nearest node that takes a click, and that node not disabled. */

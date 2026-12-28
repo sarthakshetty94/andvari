@@ -1,11 +1,11 @@
 VAULT_DELETED_NO_DAY	Deleted. Its owner can restore it for a while.
-ACCOUNT_DELETED_SERVER_FORGOTTEN	{0} on {1} ({2}) was deleted. Everything only that account held is gone from the server, and nothing of it is left on this device. This device has also forgotten {1}: to use it again, connect to it by its address, as on a new device.
+ACCOUNT_DELETED_SERVER_FORGOTTEN	{0} on {1} ({2}) was deleted. Everything only that account held is gone from the server. This device has also forgotten {1}: to use it again, connect to it by its address, as on a new device.
 DELETION_UNKNOWN_FORGET_UNSENT	{0} changes on this device haven't synced yet. If you continue, any the server doesn't have are lost.
 DELETION_UNKNOWN_FORGET_ONE_UNSENT	1 change on this device hasn't synced yet. If you continue and the server doesn't have it, it's lost.
 DELETION_UNKNOWN_FORGET_ALL_SENT	Every change on this device has synced.
 FORGET_SERVER_UNSENT_UNKNOWN	andvari can't tell whether changes on this device haven't synced yet. If you continue, any that haven't are lost when you forget this server.
 DELETION_UNKNOWN_FORGET_UNSENT_CANNOT_TELL	andvari can't tell whether changes on this device have synced. If you continue, any that haven't are lost.
-ACCOUNT_DELETED_SERVER_KEPT	{0} on {1} ({2}) was deleted. Everything only that account held is gone from the server, and nothing of it is left on this device. This device still knows {1}, because it still keeps something of another account there.
+ACCOUNT_DELETED_SERVER_KEPT	{0} on {1} ({2}) was deleted. Everything only that account held is gone from the server. This device still knows {1}, because it still keeps something of another account there.
 SESSION_NOT_CONFIRMED	andvari couldn't confirm with your server in time that you're signed in. It didn't try again, so none of your other devices were signed out. Sign in again.
 SESSION_NOT_CONFIRMED_SIGN_OUT_FIRST	andvari couldn't confirm this device's session with your server in time. It didn't try again, so none of your other sessions was ended.
 SESSION_NOT_CONFIRMED_COPY_OPEN	andvari didn't hear back from your server in time to confirm you're signed in. Sign in again. This is the copy kept on this device, read-only.

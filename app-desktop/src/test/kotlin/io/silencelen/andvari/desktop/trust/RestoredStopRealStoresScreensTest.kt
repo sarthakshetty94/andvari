@@ -806,7 +806,9 @@ class RestoredStopRealStoresScreensTest {
             if (stopped) {
                 assertEquals(CopyKey.RESTORED_KEEP_SAVES_FORGET_ACCOUNT, assertNotNull(offer.restoredLine).key)
                 assertEquals(UiText.of(CopyKey.RESTORED_KEEP_SAVES_FORGET_ACCOUNT).shown(), lines.first(), "the second step starts with the backup line")
-                assertEquals(3, lines.size)
+                // Locked, this computer cannot tell whether vaults are kept under Recently removed, and that line comes last.
+                assertEquals(UiText.of(assertNotNull(offer.heldLine)).shown(), lines.last())
+                assertEquals(4, lines.size)
             } else {
                 assertNull(offer.restoredLine)
                 assertEquals(2, lines.size)

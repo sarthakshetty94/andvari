@@ -6,9 +6,8 @@
 import { shownName as port } from "./itemtext";
 
 /**
- * A name as the web shows it: one safe line, the TypeScript twin of core ItemText.label
- * (core/src/commonMain/kotlin/io/silencelen/andvari/core/app/content/ItemText.kt:18-56). The product's own function,
- * the one every shown name goes through (itemtext.ts shownName).
+ * A name as the web shows it: one safe line. The product's own function (itemtext.ts shownName, which says what it does
+ * to a name).
  */
 export const shownName: (raw: string) => string = port;
 

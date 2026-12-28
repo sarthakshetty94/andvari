@@ -55,7 +55,7 @@ export interface SaveVaultRow {
   readonly name: string | null;
   readonly reason: RowReason;
   /** When the server says the vault was made (ms); absent where it is not known here. Drawn only to tell apart two rows
-   *  whose names read the same (savevault.ts rowLines). */
+   *  whose names look the same (savevault.ts rowLines). */
   readonly createdAt?: number;
   /** Who owns a shared vault, from its verified log held here and the account's own contact records
    *  (savevault.ts rowOwner); drawn on the line under the name. Absent: no owner line is drawn. */
@@ -224,6 +224,8 @@ export interface PendingCardSave {
   cardSubtitle: string;
   updatesItemId?: string;
   updatesItemName?: string;
+  /** The number of this offer of the card, as PendingSave.offerSeq: a press sends it back. */
+  seq?: number;
 }
 
 export interface PendingSave {
@@ -582,8 +584,8 @@ export type Req =
   /** Popup: the copy notices (Res<"status">.copyNotices) whose lines the person dismissed, by copy id; or one it said as the
    *  answer to the person's own press. */
   | { type: "dismissCopyNotices"; copyIds: string[] }
-  /** The person dismissed the line of Res<"status">.heldSavesLost: the number it showed, and its mark. */
-  | { type: "dismissHeldSavesLost"; count: number; tell: string }
+  /** The person dismissed the line of Res<"status">.heldSavesLost: the marks it told. */
+  | { type: "dismissHeldSavesLost"; marks: readonly string[] }
   /** Popup: the person dismissed one line of the item-replay notice, the line of [vaultId] and its case ([reason], and
    *  [setAside]), which showed [count] items. The worker hides that line until the lock while it counts no more items;
    *  nothing is sent to the server and no item changes. */
@@ -606,6 +608,13 @@ export type Req =
   /** Popup ONLY, Safari build: what the app answered the popup's own native ask (its server, or null for none), relayed
    *  when the worker's ask got no answer. Adopted exactly as the worker's own answer is. */
   | { type: "appServerAnswer"; url: string | null; nativeSave?: boolean; askedAt: number }
+  /** Popup ONLY, Safari build, at every opening: whether to say that something may still be in this browser of a server the
+   *  app had before. `tell` is the mark of the line that says so; null where nothing may be left, or where the person has
+   *  dismissed that line. The worker first tries once more to remove what is left: not while that server is in use, nor once
+   *  the app has named it again, nor in a worker that couldn't open its trusted store. */
+  | { type: "serverLeftovers" }
+  /** The person dismissed that line; `tell` is the mark it was drawn with. */
+  | { type: "dismissServerLeftovers"; tell: string }
   /** Popup ONLY, Safari build: why no server is in effect, for the popup's Details. Answered at once, before the
    *  worker's start settles, and carries no secret: stages, kinds and an origin. */
   | { type: "serverDiag" }
@@ -704,7 +713,8 @@ export type Req =
    *  the frame captureCard recorded (or the popup) may save/dismiss — any other frame is
    *  answered "nothing pending" ([X2-A2] resolve half). The popup acts on the ACTIVE tab's card only
    *  while that tab still shows the origin it was caught on. `seq`: the popup's Save or Not now sends back the seq of
-   *  the view it showed (pendingCardSaveView); a missing or other one saves nothing and keeps the capture.
+   *  the view it showed (pendingCardSaveView); a missing or other one saves nothing and keeps the capture. A page's
+   *  press sends back the seq its banner was drawn with, and is for that card only.
    *  `windowId`: the popup's own window, whose active tab it acts on. */
   | { type: "resolvePendingCardSave"; action: "save" | "dismiss"; seq?: number; windowId?: number }
   /** Popup ONLY: the active tab's held card capture, as the card offer shows it: its network name, last four digits, the
@@ -719,7 +729,8 @@ export type Req =
   | { type: "pendingSave"; /** The popup's own window, whose active tab it reads; absent, the current window's. */ windowId?: number }
   /** Content/popup: resolve the tab's pending save. Resolvable ONLY by the frame that captured
    *  it (or the popup): the card entry's frame rule, mirrored. The popup's carries the offerSeq of the offer it
-   *  showed: a missing or other one saves nothing and keeps the capture. `windowId`: as pendingSave's. */
+   *  showed: a missing or other one saves nothing and keeps the capture. A page's press sends back the offerSeq its
+   *  banner was drawn with, and is for that login only. `windowId`: as pendingSave's. */
   | { type: "resolvePendingSave"; action: "save" | "savePersonal" | "dismiss"; offerSeq?: number; windowId?: number }
   /** Content (unlock-prompt, design 2026-08-12): the banner's Save click answered `locked`, so
    *  the banner asks the SW to SUMMON the unlock screen via `chrome.action.openPopup()` instead
@@ -916,10 +927,10 @@ export type Res<T extends Req["type"]> = T extends "status"
        *  as the operator) deleted unsaved, since the popup last said so. Taken by a `takeLost` read while locked; 0
        *  otherwise. Only the number is kept: never a page's password. */
       capturesLost: number;
-      /** Saves this account pressed on a page while andvari was locked, and that were then lost: how many, and the mark a
-       *  Dismiss of that line sends back. Only on the popup's own render (`takeLost`) with the vault open, at every
-       *  opening until it is dismissed; absent when there are none. Never a site or a username. */
-      heldSavesLost?: { count: number; tell: string };
+      /** Saves this account pressed on a page while andvari was locked, and that were then lost: the random mark of each,
+       *  which a Dismiss of their line sends back. Only on the popup's own render (`takeLost`) with the vault open, at
+       *  every opening until it is dismissed; absent when there are none. Never a site or a username. */
+      heldSavesLost?: readonly string[];
       /** Conflict copies this browser holds unsent (spec 03 §5): a save replaced another version of the
        *  item, and that version's copy has not reached the server yet. Kept sealed in this browser
        *  and sent again on its own; never a save failure, and nothing was dropped. 0 or absent while locked. */
@@ -1018,7 +1029,7 @@ export type Res<T extends Req["type"]> = T extends "status"
                        *  discarded (cross-origin frame, non-Luhn, dedupe, locked). */
                       { ok: boolean; pending?: PendingCardSave }
                   : T extends "resolvePendingCardSave"
-                    ? { ok: boolean; code?: SaveErrorCode; error?: string; /** `rejected`: the server's own reason for the refusal (its wire code), carried to the sentence. */ reason?: string; /** A refusal for space: whose space it is, by the vault ("yours": the personal vault or one this account owns). */ storageFull?: "yours" | "theirs"; /** Saved, and the other version's conflict copy landed without some files or waits unsent: the toast says so in place of its success words, with no name. */ copyToast?: CopyToast; /** Popup only, a Save or Not now of a view no longer standing: nothing was saved and the capture is kept; the view standing now (or null), to show again. */ pending?: (PendingCardSaveView & { seq: number }) | null }
+                    ? { ok: boolean; code?: SaveErrorCode; error?: string; /** `rejected`: the server's own reason for the refusal (its wire code), carried to the sentence. */ reason?: string; /** A refusal for space: whose space it is, by the vault ("yours": the personal vault or one this account owns). */ storageFull?: "yours" | "theirs"; /** Saved, and the other version's conflict copy landed without some files or waits unsent: the toast says so in place of its success words, with no name. */ copyToast?: CopyToast; /** Popup only, a Save or Not now of a view no longer standing: nothing was saved and the capture is kept; the view standing now (or null), to show again. */ pending?: (PendingCardSaveView & { seq: number }) | null; /** Page only, a Save on a banner from before the card's question became another: nothing was saved, and this is the question to draw. */ offer?: PendingCardSave }
                   : T extends "pendingCardSaveView"
                     ? { pending: (PendingCardSaveView & { /** The held card capture's number: the popup's resolve sends it back. */ seq: number }) | null; /** Popup only: the tab's toolbar card capture was lost in a stop of the worker (said once). */ notKept?: "card" }
                   : T extends "pendingSave"
@@ -1145,6 +1156,10 @@ export type Res<T extends Req["type"]> = T extends "status"
                                                 ? { url: string; trustedStore: boolean; block: ServerBlockWire | null; /** the pinned card's name (§4.4: the password label names it beside the origin); null when none */ name?: string | null }
                                               : T extends "appServer" | "appServerAnswer"
                                                 ? { app: "set" | "none" | "unavailable" }
+                                              : T extends "serverLeftovers"
+                                                ? { tell: string | null }
+                                              : T extends "dismissServerLeftovers"
+                                                ? { ok: boolean }
                                               : T extends "serverDiag"
                                                 ? ServerDiag | null
                                               : T extends "askState"

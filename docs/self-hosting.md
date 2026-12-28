@@ -22,7 +22,8 @@ downloadable copies of `docker-compose.yml`, `docker-compose.caddy.yml` and `and
 ## What you need
 
 - A Linux host (amd64 or arm64) with **Docker Engine + the compose v2 plugin**
-  (`docker compose version` must work). Docker's documentation says that on a host where
+  (`docker compose version` must work; the caddy overlay needs version 2.23.1 or later).
+  Docker's documentation says that on a host where
   SELinux is enforcing, a host folder mounted into a container needs the `:z` or `:Z`
   option of the mount before the container may use it. The lines of this guide and
   `docker-compose.yml` do not add it.
@@ -58,11 +59,18 @@ downloadable copies of `docker-compose.yml`, `docker-compose.caddy.yml` and `and
   1. **The caddy overlay** (`docker-compose.caddy.yml`): Caddy gets the certificate
      itself (Let's Encrypt or ZeroSSL). Needs ports 80+443 reachable from the internet
      and DNS pointing at the host. Step 3 of **Install** switches it on.
+     It also sets the time limits for requests (**Time limits at the front** below), and
+     it needs Docker Compose 2.23.1 or later.
   2. **Your own front**: any reverse proxy, `cloudflared`, or `tailscale serve`
      pointed at `127.0.0.1:8080` (the app publishes on loopback only by default).
      **Read the client-IP note below before you finish this one** — the default
      topology works, but every caller shares one rate-limit bucket and one audit
      IP until you tell the server which peer is your proxy.
+
+     Let each answer's `Content-Type` through as the server sends it. Attached
+     files come as `application/octet-stream`. The Android, desktop and iPhone
+     apps take any other type for a page from your front instead of the file, so
+     the file doesn't open there.
 - **Paper and a safe place** for what brings an account back without its master
   password: every member gets a recovery kit when they register and must keep it before
   their vault opens, and if you choose operator recovery (step 4 of **Install**) you
@@ -127,6 +135,39 @@ the right shape. `/metrics` ignores the CIDR list: it stays gated on the **raw**
 peer, and it answers 403 to any request that carries a forwarded header (a fixed list,
 plus every name in `ANDVARI_TRUSTED_IP_HEADERS`), so it answers 403 through any front
 that adds one of them, the caddy overlay included.
+
+### Time limits at the front
+
+The front sets the time limits for requests.
+
+The caddy overlay brings them with it, so there is nothing for you to set: they are in
+`docker-compose.caddy.yml`, for the HTTPS port and for port 80.
+
+| What it limits | Caddy's name | Time | Sized for |
+|---|---|---|---|
+| The header of a request, over HTTP/1.1, from when Caddy starts to read it | `read_header` | 30 seconds | A header is a few KiB: about a second even on a very slow line. |
+| The TLS handshake of a new connection | `read_header` too | 30 seconds | A handshake is a few round trips and a few KiB. |
+| The whole request on the HTTPS port, its body included | `read_body` | 1 hour | A file of 25 MiB, the largest that the server takes by default, at about 60 kbit/s. |
+| The whole request on port 80 | `read_body` | 30 seconds | Port 80 only sends people on to https, so a request there needs no body. |
+| A connection that waits for its next request | `idle` | 2 minutes | More than the 60 seconds that the web app waits at most between two tries while its live connection is down. |
+
+Once a connection for live updates (a WebSocket) is open, none of these limits cuts it.
+
+Any other front must:
+
+- end a request whose header has not arrived within a short time (30 seconds is plenty);
+- end a request whose body has not arrived within a set time. Make it long enough for the
+  largest file at the slowest line you want to serve: 25 MiB needs about an hour at
+  60 kbit/s. A front that takes in the whole body before it passes the request on needs
+  this limit for its own wait;
+- set no limit on the time an answer takes to send, or one long enough for the largest
+  download at your slowest line;
+- pass WebSocket upgrades through for `/api/v1/events` (live updates) and keep such a
+  connection open while it is in use. The server pings it every 30 seconds, so a limit of
+  60 seconds or more without traffic does not cut it.
+
+These limits have to hold over every protocol that the front speaks, HTTP/3 included.
+A front that sets no limits of its own needs one that does between it and the server.
 
 ## Install
 
@@ -502,7 +543,14 @@ The vault contents in the database and the blobs are ciphertext the server canno
 member's sign-in TOTP seed in plaintext and the login verifiers a guess at a master password
 can be checked against offline (the master password's Argon2id cost is what slows that down),
 and `andvari.env` holds the server's secrets and the mail password. Keep backups as private
-as the live folder, and remember they are the only copy your server can be rebuilt from.
+as the live folder, and where only you can change them: after a restore, your server holds
+whatever the backup holds. And remember they are the only copy your server can be rebuilt
+from.
+
+**Add nothing of your own to the database**, no table, index, view or trigger. If you add a
+trigger or a view, for example, the server takes no more snapshots and doesn't start again,
+and after a restore `andvari admin restored` refuses that database (**Before you restore a
+backup**, below).
 
 **The snapshot.** The server takes it with a command of its own, in a container of the
 server's service. From the server's folder, as root:
@@ -563,8 +611,10 @@ What a run does:
   database whose file does not say write-ahead mode, the mode a running server keeps it
   in, is refused with one line, and nothing is changed. A rollback journal
   (`andvari.db-journal`) beside the database is refused before the database is opened: no
-  snapshot is taken. A database whose marker makes the server's start refuse it is refused
-  with the sentence the server's start gives. Then nothing in `data/backup/` changes.
+  snapshot is taken. A database that holds something the server's start refuses, such as a
+  trigger or a view, is refused, and the line names it and says what to do. A database
+  whose marker makes the server's start refuse it is refused with the sentence the server's
+  start gives. In each of these cases nothing in `data/backup/` changes.
 - Then the backup folder, `data/backup/`: where it is missing, the command makes it,
   owner-only. A link or anything other than a folder in its place is refused and left as
   it is, with a line that begins `andvari: backup stopped at the backup folder:` and ends
@@ -676,8 +726,11 @@ after the snapshot, with a tool that keeps a history of the copies and encrypts 
 `restic` and `borg` do both. A plain `rsync` encrypts nothing, and with `--delete` it makes
 the copy whatever the host holds that night. The copy holds the server's secrets and the
 members' sign-in TOTP seeds and login verifiers, as said above: keep it encrypted, or where
-only you can read it. Take the snapshot before the copy: the copy of `blobs/` then holds
-every attachment the snapshot names, unless one was deleted in between.
+only you can read it, and keep it where only you can change it. Where you can't be sure of
+that, on rented storage for example, let `restic` or `borg` encrypt it: if somebody without
+your password or key changes the copy, both notice it when you take it out. Take the
+snapshot before the copy: the copy of `blobs/` then holds every attachment the snapshot
+names, unless one was deleted in between.
 
 **Checking a copy.** Where the copy is, in its server folder (taken out of `restic` or
 `borg` first), check its snapshot with the `sqlite3` program, which only that machine
@@ -790,7 +843,7 @@ Whatever the snapshot's age, every member's Android phone, computer with **Keep 
 signed in** on, and browser with its offline copy stops, and each member signs out and in
 again on each of them.
 
-Four things to keep in mind every time:
+Five things to keep in mind every time:
 
 - **Run `andvari admin restored` before the first start.** Until it has run, the server refuses to start on a
   put-back snapshot, and so does every other command that opens the database. Run it after every put-back of the
@@ -800,6 +853,18 @@ Four things to keep in mind every time:
   both refuse a backup of another server, and one whose signed identity card names a different address, kind or
   recovery key from `andvari.env`, and say why. Another server's backup served at your address would make every
   device that connects treat your server as a different one, for good.
+- **Put back only a backup that nobody has changed.** The command refuses a database that holds a trigger, a view or
+  a virtual table. It also refuses a table of your own that refers to one of andvari's tables (`REFERENCES`), an
+  index of your own on one of andvari's tables if it's unique, has a `WHERE` or indexes an expression, and some
+  changes to andvari's own tables and indexes, for example to their options, `UNIQUE` or `WHERE`. The server looks
+  for the same things at every start (**Updates**, below), and so does the snapshot command. None of them can notice
+  every change: a row that someone changed looks like your server's own. When `andvari admin restored` refuses, it
+  names what it found and changes nothing:
+  - If a newer version of andvari made the snapshot, name that version in `.env` and run the command again.
+  - If you or a tool you use did this, undo it in a copy of the snapshot, for example with
+    `sqlite3 copy.db "DROP TRIGGER my_trigger;"`, and put that copy in place.
+  - Otherwise, someone else changed the backup, or the database it was made from. Put back the newest snapshot that
+    the command accepts, from a place that only you can change.
 - **Files attached after the snapshot was taken are set aside.** The snapshot doesn't know them, so the command moves
   them into `blobs-unclaimed/` beside `blobs/` and says how many. Nothing removes them from there: keep them until
   you know the restore worked.
@@ -828,11 +893,12 @@ kind of copy you put back. That is one more reason to run it before anything els
 the put-back file. The command refuses while a write-ahead file (`andvari.db-wal`), its
 companion (`andvari.db-shm`) or a rollback journal (`andvari.db-journal`) lies beside the
 database, and says what to do. After that, and before it changes anything, the command
-runs SQLite's integrity check on the put-back file, the check the snapshot takes, and
-refuses a file that is empty or fails it, with nothing changed and the way back in its
-line: copy the newest snapshot that passes `PRAGMA integrity_check` into place again (a
-snapshot the command refuses is not that one: take the next older) and run the command
-again. A run of the command that was stopped part-way leaves a
+looks for the triggers, views, tables and indexes that it refuses (above). Then it runs
+SQLite's integrity check on the put-back file, the check the
+snapshot takes, and refuses a file that is empty or fails it, with nothing changed and the
+way back in its line: copy the newest snapshot that passes `PRAGMA integrity_check` into
+place again (a snapshot the command refuses is not that one: take the next older) and run
+the command again. A run of the command that was stopped part-way leaves a
 rollback journal, and the next run refuses: then, as for any file it finds there, move the
 files it names out of `./data` and keep them, copy the nightly snapshot into place as
 `andvari.db` again, and run the command again. A rollback journal (`andvari.db-journal`)
@@ -1148,6 +1214,11 @@ sed -i 's/^ANDVARI_VERSION=.*/ANDVARI_VERSION=1.0.1/' .env
 
 This changes the version line in `.env` (here to 1.0.1).
 
+With the caddy overlay, run `docker compose version` before you take a new version's
+`docker-compose.caddy.yml`. The overlay needs 2.23.1 or later, and an older Compose
+refuses the whole project with it, the server too. In that case update Compose first, and
+take the new file after that.
+
 **3. Fetch it and start it.**
 
 ```sh
@@ -1176,9 +1247,10 @@ docker compose logs --tail 20 andvari
 A server that started prints its start line (`[andvari] private instance at …, listening
 on 0.0.0.0:8080`).
 
-**What the server does with the database it finds.** At every start the server reads a
-marker it keeps in the database. If the database is empty, the server creates a new one.
-If the marker is this server's own, the server opens the database. Where an earlier build
+**What the server does with the database it finds.** At every start the server first looks
+for things in the database that it refuses (**If the server finds something it doesn't
+know**, below). Then it reads a marker it keeps there. If the database is empty, it creates
+a new one. If the marker is this server's own, it opens the database. Where an earlier build
 of this server made it differently in a way this version knows how to mend (a table, a
 column or an index missing or defined differently, or one of two columns that are no
 longer kept), the server adds, rebuilds or drops that at the start and says so in one log
@@ -1206,6 +1278,21 @@ after a rollback, it applies its own rules for attachment files, so a file kept 
 deleted item or an old version of an item can be removed by it, and a file an item stops
 naming can be removed within the hour. When you then come back to this version, it can remove some files within the hour too, because the older version
 didn't record which files its old item versions use, or when it let files go.
+
+**If the server finds something it doesn't know.** Every start looks for the things that
+`andvari admin restored` refuses in a changed backup, such as a trigger or a view (**Before
+you restore a backup** says what else). When the server finds one, it doesn't start: its
+line begins `[andvari] refusing to start:`, names what it found and says what to do. Docker
+starts it again and again here too, so stop it first (`docker compose down`). Then:
+
+- If a newer version of andvari has run on this database, name that version in `.env` again
+  and start the server.
+- If you have just put a backup in place, run `andvari admin restored`, as **Before you
+  restore a backup** says. It checks the backup and says what to do.
+- If you or a tool you use did this, undo it, for example with
+  `sqlite3 data/andvari.db "DROP TRIGGER my_trigger;"`, and start the server.
+- Otherwise, someone else changed your server's database. Restore the newest snapshot that
+  `andvari admin restored` accepts, from a place that only you can change.
 
 **From a 0.30.0 server.** andvari 1.0.0 is a new image, `ghcr.io/silencelen/andvari-server`,
 and starts only on a new database: it refuses a 0.x database with the first sentence above.
@@ -1391,5 +1478,6 @@ It writes the public key to `recovery-key.txt`, a new file that belongs to uid 1
      of the card (a new name, a recovery key, another move): restore only a backup made
      after it.
   If you go back to the caddy overlay afterwards, set `ANDVARI_DOMAIN` in `.env` to the
-  new name first.
+  new name first, then run `docker compose up -d --force-recreate caddy` so that Caddy
+  takes the new name.
 - **A computer that can't read its own settings.** When the computer app can't read its settings file, it asks whether to keep the sign-in on that computer. If someone signs in before answering, the app removes that account's copy on the computer, with the changes it had not sent yet (a copy andvari stopped using after a restore stays). Answering **Keep it on this computer** first keeps them. This is a known limit of version 1.0.0.

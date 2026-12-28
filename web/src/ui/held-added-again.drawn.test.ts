@@ -19,6 +19,7 @@ import type { VaultStore } from "../vault/store";
 import * as C from "./copy";
 import { fill, HELD_COPY, HELD_NO_KEY, REMOVE_FROM_THIS_DEVICE } from "./copy";
 import { fmtDay } from "./format";
+import { nameInQuotes } from "./itemtext";
 import { RecentlyRemoved } from "./Sharing";
 import { SharedPrompts } from "./SharedPrompts";
 
@@ -112,11 +113,11 @@ describe("the closed row of \"Recently removed\" says so, over a stub of the sto
     expect({ otherDay: closed!.includes(fmtDay(expungeAt)), otherName: closed!.includes("Family"), copy: closed!.includes(HELD_COPY), noKey: closed!.includes(asText(HELD_NO_KEY)), remove: closed!.includes(REMOVE_FROM_THIS_DEVICE) }).toEqual({ otherDay: false, otherName: false, copy: false, noKey: false, remove: true });
   });
 
-  it("a name that tries to break the line is drawn as one line of text, as the invitation's SHARE_ASK draws it, never as markup", () => {
+  it("a name that tries to break the line is drawn as one line of text, never as markup, and so it is in the invitation's SHARE_ASK", () => {
     for (const name of ["Fam\nily", "Fam\u200Fily", "Fam\u202Eily", "<b>x</b>", "N".repeat(300)]) {
       const html = draw(storeWith(row({ addedAgain: true, canCopyOut: false, invitationName: name })));
-      // The invitation above the list draws the same name as this text node holds it.
-      expect(askDraws(name), JSON.stringify(name)).toBe(asText(name));
+      // The invitation above the list draws that name on one line too, cut where it is long.
+      expect(askDraws(name), JSON.stringify(name)).toBe(asText(nameInQuotes(name)));
       // One text node in one element: the whole sentence between the line's opening and closing tags.
       expect(html, JSON.stringify(name)).toContain(`>${closedLine(name, expungeAt)}</div>`);
       expect({ b: html.includes("<b>"), br: html.includes("<br") }).toEqual({ b: false, br: false });

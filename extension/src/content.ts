@@ -7,6 +7,7 @@
  */
 import {
   cardChipIsOpen,
+  cardOfferParts,
   closeCardChip,
   repositionCardChip,
   closeDropdown,
@@ -38,7 +39,7 @@ import * as T from "./copy";
  * for saving) and the login fill's card-field guards are not in-page card fill, and stay in every build.
  */
 declare const __ANDVARI_CARDFILL__: boolean;
-import { fillErrorCopy, saveErrorCopy, SAVE_SENT_TO_APP, SAVE_UNLOCK_PROMPTED, SAVE_UNLOCK_TOOLBAR, SAVED_IN_OTHER_ACCOUNT } from "./errors";
+import { fillErrorCopy, saveErrorCopy, SAVE_OTHER_ACCOUNT, SAVE_SENT_TO_APP, SAVE_UNLOCK_PROMPTED, SAVE_UNLOCK_TOOLBAR, SAVED_IN_OTHER_ACCOUNT } from "./errors";
 import {
   send,
   type CaptureCardFields,
@@ -1090,13 +1091,13 @@ function offerCardBanner(pending: PendingCardSave): void {
   // Where this engine cannot confirm the banner is visible when pressed, its Save or Update would be refused, so no
   // banner with a press is built: the page says to save the card from the toolbar, and Not now is the existing decline.
   if (!inPageActivationSupported()) {
-    showToolbarLine(pending.updatesItemId ? "card-update" : "card-save", () => void safeSend({ type: "resolvePendingCardSave", action: "dismiss" }));
+    showToolbarLine(pending.updatesItemId ? "card-update" : "card-save", () => void safeSend({ type: "resolvePendingCardSave", action: "dismiss", seq: pending.seq }));
     return;
   }
   showCardSaveBanner(
     pending,
     async () => {
-      const r = await safeSend({ type: "resolvePendingCardSave", action: "save" });
+      const r = await safeSend({ type: "resolvePendingCardSave", action: "save", seq: pending.seq });
       // The other version's copy landed without some files, or waits unsent: said in place of the success words, with no
       // name, as a login save says it.
       if (r?.ok && r.copyToast !== undefined) {
@@ -1104,9 +1105,15 @@ function offerCardBanner(pending: PendingCardSave): void {
         return { ok: true, text: parts.map((p) => p.text).join(""), parts };
       }
       if (r?.ok) return { ok: true, text: T.CARD_SAVED };
+      // By now the question is whether to update a saved card: the banner turns into that question, as a login's does.
+      if (r?.offer !== undefined) {
+        offerCardBanner(r.offer);
+        const again = cardOfferParts(r.offer);
+        return { ok: false, text: again.map((p) => p.text).join(""), parts: again };
+      }
       return { ok: false, text: saveErrorCopy(r?.code, r?.reason, r?.storageFull) };
     },
-    () => void safeSend({ type: "resolvePendingCardSave", action: "dismiss" }),
+    () => void safeSend({ type: "resolvePendingCardSave", action: "dismiss", seq: pending.seq }),
   );
 }
 
@@ -1517,7 +1524,7 @@ function offerBanner(pending: PendingSave): void {
   if (!inPageActivationSupported()) {
     showToolbarLine(
       sharedLoginNotice(pending) ? "shared-notice" : pending.updatesItemId ? "login-update" : "login-save",
-      () => void safeSend({ type: "resolvePendingSave", action: "dismiss" }),
+      () => void safeSend({ type: "resolvePendingSave", action: "dismiss", offerSeq: pending.offerSeq }),
       pending,
     );
     return;
@@ -1527,10 +1534,10 @@ function offerBanner(pending: PendingSave): void {
     showSaveBanner(
       pending,
       async () => {
-        void safeSend({ type: "resolvePendingSave", action: "dismiss" });
+        void safeSend({ type: "resolvePendingSave", action: "dismiss", offerSeq: pending.offerSeq });
         return { ok: true, text: T.NOTHING_CHANGED };
       },
-      () => void safeSend({ type: "resolvePendingSave", action: "dismiss" }),
+      () => void safeSend({ type: "resolvePendingSave", action: "dismiss", offerSeq: pending.offerSeq }),
     );
     return;
   }
@@ -1574,9 +1581,10 @@ function offerBanner(pending: PendingSave): void {
       // straight into the red result line). saveErrorCopy: conflict → open-in-web-vault,
       // failed or undefined: the generic retry. A login that can't wait for the unlock says so in two sentences, nothing else
       // tells of it, and no unlock screen opens over it: it stays long enough to be read.
-      return { ok: false, text: saveErrorCopy(r?.code, r?.reason, r?.storageFull), ...(r?.code === "locked_not_kept" ? { stayMs: 20_000 } : {}) };
+      const text = r?.code === "locked_not_kept" && r.otherAccount === true ? SAVE_OTHER_ACCOUNT : saveErrorCopy(r?.code, r?.reason, r?.storageFull);
+      return { ok: false, text, ...(r?.code === "locked_not_kept" ? { stayMs: 20_000 } : {}) };
     },
-    () => void safeSend({ type: "resolvePendingSave", action: "dismiss" }),
+    () => void safeSend({ type: "resolvePendingSave", action: "dismiss", offerSeq: pending.offerSeq }),
   );
 }
 

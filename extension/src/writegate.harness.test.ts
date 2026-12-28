@@ -91,7 +91,7 @@ test("a writer's card in a verified shared vault: the card's update is written t
   const cap = await w.page({ type: "captureCard", fields: { number: PAN, expMonth: "12", expYear: "2031", cardholderName: "ALICE A" } }, 7, SITE);
   assert.equal(cap.pending?.updatesItemId, ids.card, "the shared card is the update target");
   const n = server.pushes.length;
-  assert.equal((await w.page({ type: "resolvePendingCardSave", action: "save" }, 7, SITE)).ok, true);
+  assert.equal((await w.page({ type: "resolvePendingCardSave", action: "save", seq: cap.pending.seq }, 7, SITE)).ok, true);
   const sent = sentFrom(n);
   assert.deepEqual(sent.map((m) => [m.vaultId, m.itemId]), [[v, ids.card]]);
   const doc = opened(sent[0]!);

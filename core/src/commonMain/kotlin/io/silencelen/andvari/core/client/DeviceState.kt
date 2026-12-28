@@ -16,6 +16,15 @@ interface DeviceState {
     fun set(key: String, value: String?)
 
     /**
+     * Removes what is held under [keys]. A store that writes them all at once removes every one or, where it refuses, none
+     * ([JsonDeviceState]: one file, replaced whole). This default takes them one by one: where one is refused, those before
+     * it are gone. A refusal is thrown, as [set]'s is.
+     */
+    fun removeAll(keys: Collection<String>) {
+        for (k in keys) set(k, null)
+    }
+
+    /**
      * Every key held, or null when this store cannot list them. Following a move (design §4.4 "A namespace's trust
      * records move with its pin") needs it to carry every per-origin record; a store that answers null cannot follow
      * a move, and the move is refused before either pin is touched.
@@ -30,5 +39,9 @@ class MemoryDeviceState : DeviceState {
     override fun keys(): Set<String> = map.keys.toSet()
     override fun set(key: String, value: String?) {
         if (value == null) map.remove(key) else map[key] = value
+    }
+
+    override fun removeAll(keys: Collection<String>) {
+        for (k in keys) map.remove(k)
     }
 }

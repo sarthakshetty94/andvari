@@ -16,6 +16,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -103,7 +104,6 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -438,10 +438,17 @@ internal fun VaultNotice(model: TrustModel, c: VaultContent, state: ContentState
             Column(Modifier.weight(1f)) {
                 for (line in lines) Say(line, style = MaterialTheme.typography.bodySmall, color = text)
             }
-            TextButton(
-                onClick = { c.dismissNotice() },
-                colors = ButtonDefaults.textButtonColors(contentColor = if (warn) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant),
-            ) { Say(UiText.ph(Placeholder.CLOSE)) }
+            // The Close belongs to the notice drawn here. The next one can come up in its place while a finger is down on it,
+            // or while this one is still drawn: a press meant for this one leaves that one.
+            val drawn = state.noticeToken
+            key(drawn) {
+                val end = rememberSteadyPress(drawn)
+                TextButton(
+                    onClick = { end.press { if (c.state.noticeToken == drawn) c.dismissNotice() } },
+                    colors = ButtonDefaults.textButtonColors(contentColor = if (warn) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant),
+                    modifier = end.place,
+                ) { Say(UiText.ph(Placeholder.CLOSE)) }
+            }
         }
     }
 }
@@ -646,8 +653,11 @@ private fun AttachmentsOnDetail(c: VaultContent, d: ItemDetail) {
                         got.error
                     } else {
                         try {
-                            writeTruncated(context, uri, bytes)
-                            written = true
+                            // Off the main thread, since the disk can take its time, and finished even if the screen goes.
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                writeTruncated(context, uri, bytes)
+                                written = true
+                            }
                             null
                         } catch (e: Exception) {
                             // The platform's own words would not help here; the file was not written.
@@ -741,12 +751,18 @@ internal fun sizeText(bytes: Long): String = when {
     else -> String.format(java.util.Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
 }
 
-/** Open [uri] for writing, truncated ("wt"): plain "w" leaves stale bytes when a longer file is overwritten. */
+/**
+ * Write [bytes] to [uri], truncated ("wt"): plain "w" leaves stale bytes when a longer file is overwritten. Before this
+ * returns, they are put on the disk ([putOnDisk]). Throws if they couldn't be written.
+ */
 private fun writeTruncated(context: Context, uri: Uri, bytes: ByteArray) {
     val out = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
         ?: context.contentResolver.openOutputStream(uri)
         ?: throw IllegalStateException("could not open the chosen destination")
-    out.use { it.write(bytes) }
+    out.use {
+        it.write(bytes)
+        putOnDisk(it)
+    }
 }
 
 /** The most a picked file is read to for [draft]: the per-file limit, or the room the item has left if that is less. */
@@ -1468,7 +1484,7 @@ private fun VaultListLines(c: VaultContent, state: ContentState, endLineStands: 
     declaredSpaceLine(state)?.let { Say(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     state.vaultNotices.forEach { n ->
         Say(UiText.Plain(n.text), color = if (n.warning) MaterialTheme.colorScheme.error else Color.Unspecified)
-        Quieter(UiText.ph(Placeholder.CLOSE)) { c.dismissVaultNotice(n.id) }
+        ToldOnce(n) { Quieter(UiText.ph(Placeholder.CLOSE)) { c.dismissVaultNotice(n.id) } }
     }
 }
 
@@ -1523,8 +1539,8 @@ internal fun pendingSaveControls(p: PendingSaveView): List<Placeholder> =
 internal fun AutofillSavesSectionAlone(c: VaultContent, state: ContentState, ask: AskAgainApi?) = AutofillSavesSection(c, state, ask)
 
 @Composable
-private fun AutofillSavesSection(c: VaultContent, state: ContentState, ask: AskAgainApi?) {
-    if (state.pendingSaves.isEmpty() && state.appliedSaves.isEmpty()) return
+private fun AutofillSavesSection(c: VaultContent, state: ContentState, ask: AskAgainApi?) = ToldOnce(state.appliedSaves) {
+    if (state.pendingSaves.isEmpty() && state.appliedSaves.isEmpty()) return@ToldOnce
     val scope = rememberCoroutineScope()
     var answer by remember(c) { mutableStateOf<String?>(null) }
     val shown = remember(c) { mutableStateMapOf<String, String>() }
@@ -1545,7 +1561,8 @@ private fun AutofillSavesSection(c: VaultContent, state: ContentState, ask: AskA
                 }
                 a.replaced?.let { Quiet(UiText.ph(Placeholder.APPLIED_SAVE_REPLACED, it)) }
                 if (a.plainHttp) Quiet(UiText.ph(Placeholder.PENDING_SAVE_HTTP))
-                Quieter(UiText.ph(Placeholder.APPLIED_SAVE_UNDO), enabled = !state.busy) { act { c.undoAppliedSave(a.id) } }
+                // As a row goes, the next one comes up in its place: here and in the list below, the presses wait.
+                ToldOnce(a) { Quieter(UiText.ph(Placeholder.APPLIED_SAVE_UNDO), enabled = !state.busy) { act { c.undoAppliedSave(a.id) } } }
             }
         }
         ButtonRow {
@@ -1572,9 +1589,9 @@ private fun AutofillSavesSection(c: VaultContent, state: ContentState, ask: AskA
                             Placeholder.PENDING_SAVE_SHOW ->
                                 if (shown[p.id] == null) Quieter(UiText.ph(control)) { pendingAsked(ask, p.id, SecretUse.SHOW, present) { shown[p.id] = it } }
                             Placeholder.PENDING_SAVE_SAVE, Placeholder.APP_UPDATE_CONFIRM ->
-                                Quieter(UiText.ph(control), enabled = canSave(state) && !state.busy) { shown.remove(p.id); act { c.confirmPendingSave(p.id) } }
+                                ToldOnce(p) { Quieter(UiText.ph(control), enabled = canSave(state) && !state.busy) { shown.remove(p.id); act { c.confirmPendingSave(p.id) } } }
                             Placeholder.PENDING_SAVE_DISCARD, Placeholder.APP_UPDATE_KEEP ->
-                                Quieter(UiText.ph(control), enabled = !state.busy) { shown.remove(p.id); act { c.discardPendingSave(p.id) } }
+                                ToldOnce(p) { Quieter(UiText.ph(control), enabled = !state.busy) { shown.remove(p.id); act { c.discardPendingSave(p.id) } } }
                             else -> {}
                         }
                     }

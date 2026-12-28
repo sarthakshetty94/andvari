@@ -307,7 +307,7 @@ class ForgetAtNewAddressAsksEngineTest {
     }
 
     /** The check's own lines, in the order the question of "Forget this server" draws them. */
-    private fun ownLines(check: ForgetServerCheck): List<CopyLine> = listOfNotNull(check.restoredLine, check.countLine)
+    private fun ownLines(check: ForgetServerCheck): List<CopyLine> = listOfNotNull(check.restoredLine, check.countLine, check.heldLine)
 
     @Test
     fun aCopyWithAChangeWaitingThereIsAskedWithTheChecksLinesAndForgottenOnlyByTheYes() = walk {

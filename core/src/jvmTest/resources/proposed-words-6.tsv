@@ -1,4 +1,4 @@
-OPERATOR_HELD_REMOVE_LOSES	This deletes this phone's copy of {0}. {1} changes on this phone haven't synced yet. If you continue, they're lost. The account itself and everything already on the server stay.
+OPERATOR_HELD_REMOVE_LOSES	This deletes this phone's copy of {0}. {1} changes on this phone haven't synced yet. If you continue, any the server doesn't have are lost. The account itself and everything already on the server stay.
 MOVE_STOPPED	The move didn't finish: {2} of {3} items are copied into “{0}”, and everything is still in “{1}”. Move everything again to carry on.
 MOVE_UNFINISHED	The move out of “{0}” into “{1}” didn't finish, and everything is still in “{0}”. Move everything again to carry on.
 MOVE_DISCARD_UNCONFIRMED	The move didn't finish: the new vault an earlier try made holds only copies and the server hasn't confirmed its deletion, but everything is still in “{1}”. Move everything again to carry on.

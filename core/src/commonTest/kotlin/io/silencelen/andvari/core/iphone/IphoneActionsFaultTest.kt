@@ -139,6 +139,8 @@ internal class FaultyEngine(val fake: FakeAppApi) : AppApi by fake {
     override fun start() = member("start") { fake.start() }
     override fun lock() = member("lock") { fake.lock() }
     override fun signInAgain(screen: LockedScreen) = member("signInAgain") { fake.signInAgain(screen) }
+    override fun dismissAccountDeleted(screen: LockedScreen) = member("dismissAccountDeleted") { fake.dismissAccountDeleted(screen) }
+    override fun dismissSignOutNotConfirmedAtLock(screen: LockedScreen) = member("dismissSignOutNotConfirmedAtLock") { fake.dismissSignOutNotConfirmedAtLock(screen) }
     override fun returnedToForeground() = member("returnedToForeground") { fake.returnedToForeground() }
     override fun wentAway() = member("wentAway") { fake.wentAway() }
     override fun networkReturned() = member("networkReturned") { fake.networkReturned() }
@@ -219,6 +221,9 @@ internal class FaultyEngine(val fake: FakeAppApi) : AppApi by fake {
         override fun startOver() = member("startOver") { fake.entry.startOver() }
         override fun openInviteEntry(screen: EntryScreen.FirstRun) = member("openInviteEntry") { fake.entry.openInviteEntry(screen) }
         override fun dismissNotice(screen: EntryScreen.FirstRun) = member("dismissNotice") { fake.entry.dismissNotice(screen) }
+        override fun dismissAccountDeletedNotice(screen: EntryScreen.FirstRun) = member("dismissAccountDeletedNotice") { fake.entry.dismissAccountDeletedNotice(screen) }
+        override fun dismissEditorNotKept(screen: EntryScreen.FirstRun) = member("dismissEditorNotKept") { fake.entry.dismissEditorNotKept(screen) }
+        override fun dismissSignOutNotConfirmed(screen: EntryScreen.FirstRun) = member("dismissSignOutNotConfirmed") { fake.entry.dismissSignOutNotConfirmed(screen) }
         override fun openOwnServer(screen: EntryScreen.FirstRun) = member("openOwnServer") { fake.entry.openOwnServer(screen) }
         override fun openSignIn(screen: EntryScreen.FirstRun) = member("openSignIn") { fake.entry.openSignIn(screen) }
         override fun openLinkDevice(screen: EntryScreen.SignInChoice) = member("openLinkDevice") { fake.entry.openLinkDevice(screen) }
@@ -1114,6 +1119,9 @@ internal val faultRows: List<FaultRow> = listOf(
     move("actions.startOver", FakeScene.SIGN_IN_SERVER) { b -> { b.actions.startOver() } },
     move("actions.openInviteEntry", FakeScene.FIRST_RUN) { b -> val s = b.entry<EntryScreen.FirstRun>(); { b.actions.openInviteEntry(s) } },
     move("actions.dismissNotice", FakeScene.FIRST_RUN) { b -> val s = b.entry<EntryScreen.FirstRun>(); { b.actions.dismissNotice(s) } },
+    move("actions.dismissAccountDeletedNotice", FakeScene.FIRST_RUN) { b -> val s = b.entry<EntryScreen.FirstRun>(); { b.actions.dismissAccountDeletedNotice(s) } },
+    move("actions.dismissEditorNotKept", FakeScene.FIRST_RUN) { b -> val s = b.entry<EntryScreen.FirstRun>(); { b.actions.dismissEditorNotKept(s) } },
+    move("actions.dismissSignOutNotConfirmed", FakeScene.FIRST_RUN) { b -> val s = b.entry<EntryScreen.FirstRun>(); { b.actions.dismissSignOutNotConfirmed(s) } },
     move("actions.openOwnServer", FakeScene.FIRST_RUN) { b -> val s = b.entry<EntryScreen.FirstRun>(); { b.actions.openOwnServer(s) } },
     move("actions.openSignIn", FakeScene.FIRST_RUN) { b -> val s = b.entry<EntryScreen.FirstRun>(); { b.actions.openSignIn(s) } },
     move("actions.openLinkDevice", FakeScene.FIRST_RUN, toChoice) { b -> val s = b.entry<EntryScreen.SignInChoice>(); { b.actions.openLinkDevice(s) } },
@@ -1185,6 +1193,8 @@ internal val faultRows: List<FaultRow> = listOf(
         val s = b.entry<EntryScreen.InviteEntry>(); { cb -> b.actions.submitInvite(s, "https://invite.example.invalid/i#x", PayloadSource.PASTED) { cb(it) } }
     },
     move("actions.signInAgain", FakeScene.LOCKED) { b -> val s = assertNotNull(b.api.snapshot.locked); { b.actions.signInAgain(s) } },
+    move("actions.dismissAccountDeleted", FakeScene.LOCKED) { b -> val s = assertNotNull(b.api.snapshot.locked); { b.actions.dismissAccountDeleted(s) } },
+    move("actions.dismissSignOutNotConfirmedAtLock", FakeScene.LOCKED) { b -> val s = assertNotNull(b.api.snapshot.locked); { b.actions.dismissSignOutNotConfirmedAtLock(s) } },
     move("actions.dismissSavedSignInNotice", FakeScene.FIRST_RUN) { b -> { b.actions.dismissSavedSignInNotice() } },
     move("actions.askRemoveHeldOperator", FakeScene.VAULTS, heldAccount) { b -> { b.actions.askRemoveHeldOperator() } },
     FaultRow("actions.keepHeldOperator", FakeScene.VAULTS, setUp = heldAccount, arm = askToRemove) { b -> { _ -> b.actions.keepHeldOperator() } },

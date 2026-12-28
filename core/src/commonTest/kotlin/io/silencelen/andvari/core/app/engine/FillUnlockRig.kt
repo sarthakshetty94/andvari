@@ -186,6 +186,14 @@ internal class FillUnlockRig(val crypto: CryptoProvider, alsoAt: List<String> = 
             caches.remove(fileName)
             return true
         }
+        /** As a platform's check of its files: a copy may be at rest where a file of that name was made and not deleted since. */
+        override fun copyMayBeAtRest(fileName: String): Boolean? = fileName in caches
+        /** As a platform reads the mark of a stop: a name with no file reads false, and no file is opened or made for it. */
+        override fun stopMarked(fileName: String, userId: String): Boolean? =
+            if (fileName in caches) super.stopMarked(fileName, userId) else false
+        /** As a platform reads the changes that wait in a file: a name with no file reads false, and no file is opened or made for it. */
+        override fun holdsUnsent(fileName: String, userId: String): Boolean? =
+            if (fileName in caches) super.holdsUnsent(fileName, userId) else false
     }
 
     private class Records : KeptStorage {

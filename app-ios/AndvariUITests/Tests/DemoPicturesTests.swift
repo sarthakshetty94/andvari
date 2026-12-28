@@ -1884,8 +1884,8 @@ final class DemoPicturesTests: UITestCase {
     }
 
     /// The vault list with a login whose save waits to be sent, in the four looks. The demo starts with its pretend
-    /// server answering nothing (`-AndvariDemoOffline`, which only this test passes: the demo vault and every other
-    /// picture stay as they are), a login is added to the personal vault, and back on the list its entry shows the
+    /// server answering nothing (`-AndvariDemoOffline`, which no other test of this class passes: the demo vault and the
+    /// other pictures stay as they are), a login is added to the personal vault, and back on the list its entry shows the
     /// waiting symbol, heard after the login's username.
     func test64_VaultListWaitingItem() {
         pictureInFourLooks("64-vault-list-waiting") { extra in

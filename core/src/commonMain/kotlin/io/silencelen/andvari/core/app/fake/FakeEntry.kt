@@ -190,7 +190,8 @@ internal class FakeEntry(private val app: FakeAppApi) : EntryApi {
     private fun firstRun(): EntryScreen.FirstRun =
         EntryScreen.FirstRun(publicStatus(), takesSetupLinks, app.helpRequest != null, offersPublicInstance = baked != null, notice = notice,
             accountDeleted = accountDeleted, deletionOutcomeUnknown = deletionUnknown, heldAsOperator = held(), lateRecovery = lateRecovery,
-            sessionNotConfirmed = sessionNotConfirmed)
+            sessionNotConfirmed = sessionNotConfirmed,
+            editorNotKeptAtForget = if (editorNotKeptAtForget) io.silencelen.andvari.core.app.CopyKey.FORGOT_SERVER_EDITOR_NOT_KEPT.english else null)
 
     /** As the engine: what a recovery the person left came to, said on the first screen until dismissed. */
     private var lateRecovery: io.silencelen.andvari.core.app.LateRecoveryNotice? = null
@@ -208,14 +209,44 @@ internal class FakeEntry(private val app: FakeAppApi) : EntryApi {
     /** [FakeScript.heldAsOperator] as the first screen shows it (the same object while it is unchanged). */
     private fun held(): io.silencelen.andvari.core.app.HeldOperatorAccount? {
         val h = app.script.heldAsOperator ?: return null.also { heldShown = null }
-        heldShown?.takeIf { it.email == h.email && it.instance.name == h.serverName && it.instance.origin == h.origin && it.unsentChanges == h.unsentChanges && it.keptNoCopy == h.keptNoCopy }
+        // As the engine: the vaults kept under Recently removed that the removal deletes ([FakeScript.heldCopiesAtForget]).
+        val keptVaults = app.script.heldAtForget
+        // As the engine: the logins caught for the account that the removal takes ([FakeScript.caughtQueue]), over a stopped
+        // copy too, and the passkeys made for it that wait ([FakeScript.passkeyQueue]), counted by their outsides, which the
+        // removal keeps. Other entries than those counted, also at the same count, make a new card, so a yes given to the
+        // older one is STALE.
+        val counted = app.script.countedOf(h.origin, h.userId)
+        // As the engine: what the account's notes still have to tell ([FakeScript.HeldOperator.untold], by their kinds' keys).
+        // A change makes a new card, so a yes given to the older one is STALE.
+        val untold = io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind.entries.filter { it.key in h.untold }.toSet()
+        heldShown?.takeIf { it.email == h.email && it.instance.name == h.serverName && it.instance.origin == h.origin && it.unsentChanges == h.unsentChanges && it.keptNoCopy == h.keptNoCopy &&
+            it.heldCopies == keptVaults && it.notStored == h.notStored && it.untold == untold && it.counted.sameAs(counted) }
             ?.let { return it }
-        return io.silencelen.andvari.core.app.HeldOperatorAccount(h.email, io.silencelen.andvari.core.app.InstanceLabel(h.serverName, h.origin, io.silencelen.andvari.core.app.ServerKind.PRIVATE_SERVER, false), h.unsentChanges, h.keptNoCopy)
-            .also { heldShown = it }
+        return io.silencelen.andvari.core.app.HeldOperatorAccount(
+            h.email, io.silencelen.andvari.core.app.InstanceLabel(h.serverName, h.origin, io.silencelen.andvari.core.app.ServerKind.PRIVATE_SERVER, false), h.unsentChanges, h.keptNoCopy, keptVaults,
+            origin = h.origin, userId = h.userId, caughtLogins = counted.caught?.size, queuedPasskeys = counted.passkeys?.size, notStored = h.notStored, untold = untold,
+            counted = counted,
+        ).also { heldShown = it }
+    }
+
+    /**
+     * [FakeScript.heldCopiesAtForget] set a count, or a removal was refused as STALE: a first screen with an account held as
+     * the operator's shows its card counted again, the same object while the card says the same. The engine counts again when
+     * it builds the first screen, when it marks a stop itself, and after such a refusal.
+     */
+    internal fun heldCountChanged() {
+        if (app.script.heldAsOperator == null) return
+        if (app.entryScreen is EntryScreen.FirstRun) app.entryScreen = firstRun()
+        for (i in stack.indices) if (stack[i] is EntryScreen.FirstRun) stack[i] = firstRun()
+        app.publish()
     }
 
     override suspend fun removeHeldOperatorAccount(account: io.silencelen.andvari.core.app.HeldOperatorAccount): io.silencelen.andvari.core.app.PlainResult {
-        if (held() !== account) return io.silencelen.andvari.core.app.PlainResult.STALE
+        if (held() !== account) {
+            // As the engine: the first screen shows the card counted again, so the next yes is given to what holds now.
+            heldCountChanged()
+            return io.silencelen.andvari.core.app.PlainResult.STALE
+        }
         // As the engine: the copy goes first; where it stays, FAILED, and the card stays as it was.
         if (!app.removeHeldCopy(account.keptNoCopy)) {
             app.publish()
@@ -233,17 +264,58 @@ internal class FakeEntry(private val app: FakeAppApi) : EntryApi {
     /** A deletion whose outcome is unknown, said beside [notice] until dismissed (as the engine). */
     private var deletionUnknown: io.silencelen.andvari.core.app.DeletionOutcomeUnknownNotice? = null
 
-    /** As the engine: the session this device could not confirm, said once in place of [notice] until dismissed. */
+    /** As the engine: the session this device could not confirm, said beside [notice] until dismissed. */
     private var sessionNotConfirmed = false
 
     /** The first screen's mark of a session not confirmed, while it is not dismissed: a reset after a kit's wipe keeps it. */
     fun notConfirmedShown(): Boolean = sessionNotConfirmed
+
+    /**
+     * As the engine: Forget this server didn't keep an editor's work, and the first screen says so until its own dismiss.
+     * The stand-in keeps this in memory only: a reset that doesn't carry it drops it, while the engine's record at rest has
+     * the next first screen say it again.
+     */
+    private var editorNotKeptAtForget = false
+
+    /**
+     * [FakeScript.editorNotKeptAtForget]: the first screen says the editor's line beside whatever it says now, as the
+     * engine's does after Forget this server didn't keep an open editor's work. That goes for the first screen on show and
+     * for each one under a journey.
+     */
+    internal fun sayEditorNotKept() {
+        editorNotKeptAtForget = true
+        if (app.entryScreen is EntryScreen.FirstRun) app.entryScreen = firstRun()
+        for (i in stack.indices) if (stack[i] is EntryScreen.FirstRun) stack[i] = firstRun()
+        app.publish()
+    }
+
+    /**
+     * [FakeScript.signOutNotConfirmedOnFirstScreen]: the first screen says the notice of a sign-out its server did not
+     * confirm ([FirstRunNotice.SIGN_OUT_NOT_CONFIRMED]) in place of its notice, beside every other line it says now, as
+     * the engine's does after such a sign-out. That goes for the first screen on show and for each one under a journey.
+     */
+    internal fun saySignOutNotConfirmed() {
+        notice = FirstRunNotice.SIGN_OUT_NOT_CONFIRMED
+        if (app.entryScreen is EntryScreen.FirstRun) app.entryScreen = firstRun()
+        for (i in stack.indices) if (stack[i] is EntryScreen.FirstRun) stack[i] = firstRun()
+        app.publish()
+    }
+
+    /**
+     * As the engine after a kit's wipe: back to the first screen, which keeps its mark of a session not confirmed and the
+     * lines that can each be the only word on what they say, each until its own dismiss. The caller publishes.
+     */
+    internal fun resetAfterKitWiped() = reset(
+        notice.takeIf { it == FirstRunNotice.SIGN_OUT_NOT_CONFIRMED }, deleted = accountDeleted,
+        notConfirmed = sessionNotConfirmed, editorNotKept = editorNotKeptAtForget,
+    )
 
     /** Back to the first screen, which says [notice], [deleted] and [unknown] when given, with nothing of an abandoned journey left. The caller publishes. */
     fun reset(
         notice: FirstRunNotice?, deleted: io.silencelen.andvari.core.app.AccountDeletedNotice? = null,
         unknown: io.silencelen.andvari.core.app.DeletionOutcomeUnknownNotice? = null,
         notConfirmed: Boolean = false,
+        editorNotKept: Boolean = false,
     ) {
         val flows = (stack + listOfNotNull(app.entryScreen)).mapNotNull { it.flow as? FakeFlow }.distinct()
         stack.clear()
@@ -251,6 +323,7 @@ internal class FakeEntry(private val app: FakeAppApi) : EntryApi {
         this.accountDeleted = deleted
         this.deletionUnknown = unknown
         this.sessionNotConfirmed = notConfirmed
+        this.editorNotKeptAtForget = editorNotKept
         app.entryScreen = firstRun()
         flows.forEach(::abandon)
     }
@@ -411,12 +484,35 @@ internal class FakeEntry(private val app: FakeAppApi) : EntryApi {
     }
 
     override fun dismissNotice(screen: EntryScreen.FirstRun) {
-        if (!on(screen) || (notice == null && accountDeleted == null && deletionUnknown == null && lateRecovery == null && !sessionNotConfirmed)) return
-        notice = null
-        accountDeleted = null
+        // As the engine: the deletion's notice, the editor's line and the notice of a sign-out that was not confirmed go only
+        // with their own dismiss.
+        val signOutStays = notice == FirstRunNotice.SIGN_OUT_NOT_CONFIRMED
+        if (!on(screen) || ((notice == null || signOutStays) && deletionUnknown == null && lateRecovery == null && !sessionNotConfirmed)) return
+        if (!signOutStays) notice = null
         deletionUnknown = null
         lateRecovery = null
         sessionNotConfirmed = false
+        swap(firstRun())
+    }
+
+    /** As the engine: the notice of a sign-out that was not confirmed goes, and nothing else. */
+    override fun dismissSignOutNotConfirmed(screen: EntryScreen.FirstRun) {
+        if (!on(screen) || notice != FirstRunNotice.SIGN_OUT_NOT_CONFIRMED) return
+        notice = null
+        swap(firstRun())
+    }
+
+    /** As the engine: the deletion's notice goes, and nothing else (the stand-in keeps no record of it at rest). */
+    override fun dismissAccountDeletedNotice(screen: EntryScreen.FirstRun) {
+        if (!on(screen) || accountDeleted == null) return
+        accountDeleted = null
+        swap(firstRun())
+    }
+
+    /** As the engine: the editor's line goes, and nothing else. */
+    override fun dismissEditorNotKept(screen: EntryScreen.FirstRun) {
+        if (!on(screen) || !editorNotKeptAtForget) return
+        editorNotKeptAtForget = false
         swap(firstRun())
     }
 
@@ -1806,8 +1902,19 @@ internal class FakeEntry(private val app: FakeAppApi) : EntryApi {
         val unsent = if (copy && (app.script.earlierCopyHeld || app.script.earlierCopyUnsent != 0)) null else app.script.earlierSharedChangesUnsent
         // The earlier account back under its own key: the account offered is the one the address names now, the new one.
         val back = app.script.earlierBackUnderOwnKey
+        // The account the forgetting forgets: the one this device knows under the address.
+        val bound = if (back) "new:$norm" else "earlier:$norm"
+        // As the engine: the logins caught for that account that the forgetting takes ([FakeScript.caughtQueue]), over a
+        // stopped copy too, and the passkeys made for it that wait ([FakeScript.passkeyQueue]), counted by their outsides,
+        // which the forgetting keeps.
+        val counted = app.script.countedOf(origin, bound)
+        // As the engine: what that account's notes still have to tell ([FakeScript.untoldOfEarlierAccount]); a change
+        // makes the yes to the older confirmation refused.
+        val untold = app.script.untoldOf(app.script.untoldOfEarlierAccount)
+        // As the engine: the vaults kept under Recently removed that the forgetting deletes ([FakeScript.heldCopiesAtForget]).
         return io.silencelen.andvari.core.app.EarlierAccountKnown(email.trim(), label, copy, unsent, confirming,
-            origin, norm, if (back) "new:$norm" else "earlier:$norm", on, if (back) "earlier:$norm" else "served:$norm")
+            origin, norm, bound, on, if (back) "earlier:$norm" else "served:$norm", heldCopies = app.script.heldAtForget, caughtLogins = counted.caught?.size,
+            queuedPasskeys = counted.passkeys?.size, untold = untold, counted = counted)
     }
 
     /**
@@ -1863,9 +1970,14 @@ internal class FakeEntry(private val app: FakeAppApi) : EntryApi {
         }
         // A forgetting that failed part-way is finished by this tap, and said as forgotten (as the engine).
         val finishing = forgettingBegun
-        // The copy or its count changed since the confirmation was shown ([FakeScript.earlierCopyKept] set meanwhile).
+        // The copy or what was counted changed since the confirmation was shown ([FakeScript.earlierCopyKept] or
+        // [FakeScript.heldCopiesAtForget] set meanwhile, another login caught for the account in [FakeScript.caughtQueue], or
+        // another passkey made for it in [FakeScript.passkeyQueue], also at the same count), or what its notes still have to
+        // tell ([FakeScript.untoldOfEarlierAccount] set meanwhile).
         val now = offerOf(confirmation.origin, confirmation.instance, confirmation.email, confirmation.on, confirming = true)
-        if (!finishing && (confirmation.keptCopy != now.keptCopy || confirmation.unsentChanges != now.unsentChanges)) {
+        if (confirmation.keptCopy != now.keptCopy || confirmation.unsentChanges != now.unsentChanges || confirmation.heldCopies != now.heldCopies ||
+            !confirmation.counted.sameAs(now.counted) || confirmation.untold != now.untold
+        ) {
             earlier = now
             app.publish()
             return io.silencelen.andvari.core.app.ForgetEarlierResult.NOT_CONFIRMED
@@ -1880,8 +1992,9 @@ internal class FakeEntry(private val app: FakeAppApi) : EntryApi {
         val r = if (finishing) io.silencelen.andvari.core.app.ForgetEarlierResult.FORGOTTEN else app.script.forgetAnswer
         forgettingBegun = false
         earlier = when (r) {
-            io.silencelen.andvari.core.app.ForgetEarlierResult.UNDER_WAY, io.silencelen.andvari.core.app.ForgetEarlierResult.REQUEST_KEPT ->
-                offerOf(confirmation.origin, confirmation.instance, confirmation.email, confirmation.on, confirming = false)
+            io.silencelen.andvari.core.app.ForgetEarlierResult.UNDER_WAY, io.silencelen.andvari.core.app.ForgetEarlierResult.REQUEST_KEPT,
+            io.silencelen.andvari.core.app.ForgetEarlierResult.NOT_ALL_REMOVED, io.silencelen.andvari.core.app.ForgetEarlierResult.NOT_READ,
+            -> offerOf(confirmation.origin, confirmation.instance, confirmation.email, confirmation.on, confirming = false)
             else -> null
         }
         // As the engine: no record ties the address to an account (nothing to forget), or the account is the one kept here

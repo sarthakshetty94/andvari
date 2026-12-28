@@ -77,7 +77,7 @@ class TypingAskedOnLeavingRoadsTest {
     private val typed = "ana-2"
 
     /** The drawn app over [api] and the model over it, with the vault's content [bed]'s; [quits] counts the app's ends. */
-    private class App(val bed: Bed, val api: FakeDesktopAppApi, val m: TrustModel, val d: Screen, val wide: Boolean) {
+    private class App(val bed: Bed, val api: FakeDesktopAppApi, val m: TrustModel, val d: Screen, val wide: Boolean, val now: LongArray) {
         var quits = 0
         val startAccount = api.snapshot.account?.accountId
         val signedIn get() = api.snapshot.account != null
@@ -104,10 +104,11 @@ class TypingAskedOnLeavingRoadsTest {
         assertTrue(WIDE_WIDTH >= TWO_PANE_MIN_WIDTH.value, "control: the wide window ($WIDE_WIDTH) is at least the two-pane width ($TWO_PANE_MIN_WIDTH)")
         val bed = Bed(offerOpen = false)
         val api = FakeScenes.desktopAt(scene)
-        val m = TrustModel(EditorGenerateRig.WithContent(api, bed.fake), CoroutineScope(Dispatchers.Unconfined), { 0L }).also { it.onSnapshot(api.snapshot) }
+        val now = longArrayOf(0L)
+        val m = TrustModel(EditorGenerateRig.WithContent(api, bed.fake), CoroutineScope(Dispatchers.Unconfined), { now[0] }).also { it.onSnapshot(api.snapshot) }
         val d: Screen = if (wide) Wide(widthPx, heightPx) { TrustApp(m, null, "log") } else Narrow(RestoreTestKit.Drawn { TrustApp(m, null, "log") })
         try {
-            val a = App(bed, api, m, d, wide)
+            val a = App(bed, api, m, d, wide, now)
             m.quit = { a.quits++ }
             block(a)
         } finally {
@@ -187,6 +188,9 @@ class TypingAskedOnLeavingRoadsTest {
         var n = 0
         while (signedIn && !asked() && n++ < 4) {
             val l = d.lines()
+            // The focus goes through the question's lines, and what is drawn stands there for two seconds.
+            d.goesThroughTheWords()
+            now[0] += 2_000L
             when {
                 signOut in l -> if (d.pressLast(signOut)) took += "a Sign out pressed" else return took
                 settings in l -> if (d.press(settings)) took += "Settings pressed" else return took
@@ -258,6 +262,8 @@ class TypingAskedOnLeavingRoadsTest {
         a.typeIntoIt()
         val took = r.take(a)
         assertTrue(a.asked(), "${r.name}: no leave question to answer Leave to; steps: $took; editor drawn ${a.editorDrawn()}; ${a.said()}")
+        // The question has stood there for two seconds.
+        a.now[0] += 2_000L
         assertTrue(a.d.pressLast(discard), "Leave takes the press")
         assertTrue(r.goneOn(a), "${r.name}, the leave answer: the road goes on: ${a.said()}; drawn ${a.d.lines()}")
     }
@@ -319,6 +325,8 @@ class TypingAskedOnLeavingRoadsTest {
             "${r.name}: no leave question to answer Leave to; steps: $took; ${r.word}'s page shown ${r.page(a)}; " +
                 "editor drawn ${a.editorDrawn()}; typing drawn ${a.typingDrawn()}; ${a.said()}; drawn ${a.d.lines()}",
         )
+        // The question has stood there for two seconds.
+        a.now[0] += 2_000L
         assertTrue(a.d.pressLast(discard), "Leave takes the press")
         assertTrue(r.page(a), "${r.name}, the leave answer: ${r.word}'s page is shown; ${a.said()}; drawn ${a.d.lines()}")
         r.next(a)
@@ -466,6 +474,8 @@ class TypingAskedOnLeavingRoadsTest {
         a.typeIntoIt()
         val (took, went) = a.pressImport()
         assertTrue(!went && a.asked(), "Import: no leave question to answer Leave to; import asked $went; steps: $took; ${a.said()}")
+        // The question has stood there for two seconds.
+        a.now[0] += 2_000L
         assertTrue(a.d.pressLast(discard), "Leave takes the press")
         val asked = a.m.importRequested.value
         assertTrue(asked, "Import, the leave answer: the vault page is asked for the import (its file dialog); ${a.said()}")
@@ -523,6 +533,8 @@ class TypingAskedOnLeavingRoadsTest {
             "New: no leave question to answer Leave to; steps: $took; editor drawn ${a.editorDrawn()}; typing drawn " +
                 "${a.typingDrawn()}; ${a.said()}; drawn ${a.d.lines()}",
         )
+        // The question has stood there for two seconds.
+        a.now[0] += 2_000L
         assertTrue(a.d.pressLast(discard), "Leave takes the press")
         assertTrue(a.newEditorDrawn(), "New, the leave answer: a new, empty login editor; ${a.said()}; drawn ${a.d.lines()}")
     }
@@ -583,6 +595,9 @@ private const val PICTURE_HEIGHT = 800
 /** What a case reads and presses on a drawn app: the kit's own window, or the wide one. */
 private interface Screen {
     fun lines(): List<String>
+
+    /** The keyboard's focus goes through what the dialog over the page says. */
+    fun goesThroughTheWords()
     fun press(text: String): Boolean
     fun pressLast(text: String): Boolean
     fun pressNamed(name: String): Boolean
@@ -596,6 +611,7 @@ private interface Screen {
 /** The kit's own window, of the desktop's default width. */
 private class Narrow(private val d: RestoreTestKit.Drawn) : Screen {
     override fun lines(): List<String> = d.lines()
+    override fun goesThroughTheWords() = d.goesThroughTheWords()
     override fun press(text: String): Boolean = d.press(text)
     override fun pressLast(text: String): Boolean = d.pressLast(text)
     override fun pressNamed(name: String): Boolean = d.pressNamed(name)
@@ -694,6 +710,11 @@ private class Wide(widthPx: Int, heightPx: Int, content: @Composable () -> Unit)
     override fun lines(): List<String> = alone {
         frames()
         texts()
+    }
+
+    override fun goesThroughTheWords() = alone {
+        frames()
+        goThroughTheWords(owners, ::frames)
     }
 
     /** Presses [start] or its nearest parent that takes a click, as a click on it does; false when none does. */

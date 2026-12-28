@@ -236,8 +236,7 @@ jobs:
       - name: Build the app and the tests
         if: ${{ !inputs.only || matrix.part == 1 }}
         run: |
-          brew install xcodegen
-          (cd app-ios && xcodegen generate)
+          app-ios/scripts/xcode-project.sh
           # xcodebuild's own list of simulators can lag behind simctl: wait until it lists this one.
           app-ios/uitest/wait-destination.sh "$UITEST_UDID" out/destinations.txt
           set +e
@@ -557,17 +556,19 @@ jobs:
   # names DemoPicturesTests alone never turns the run red; one that names other tests skips this job.
   # On a push, a job cut at its own limit would keep none of its results, so each step that runs tests there has a
   # limit of its own, and they fit inside the job's: about 20 minutes to build; 35 for the lock checks, 3 tests held to
-  # 8 minutes each, with the runner's start and its start again after a test cut at its cap; 165 for the other tests,
-  # 11 of the pages held to 8 minutes and part 0's 6 at 10, so 148 minutes at the worst, with the same margins; 5 to
-  # keep the results: 225 of the job's 230. The 8 minutes are SheetPagesTests' own: each of its tests starts by setting
-  # executionTimeAllowance to 480 seconds. The 10 are the steps' default allowance of 600, for classes that set none.
+  # 8 minutes each, with the runner's start and its start again after a test cut at its cap; 265 for the other tests,
+  # 11 of the pages held to 8 minutes and up to 15 of part 0, at most three of them held to 15 minutes and the rest to
+  # 10, so 253 minutes at the worst, with the same margins; 5 to keep the results: 325 of the job's 330. The 8 minutes
+  # are SheetPagesTests' own: each of its tests starts by setting executionTimeAllowance to 480 seconds. The 10 are the
+  # steps' default allowance of 600, for tests that set none, and the 15 are set by the tests that need that long.
+  # IphonePicturesJobTimeTest in core counts the tests in their files and fails where these limits are too short.
   # The manual run of the pictures has the job's 180 minutes alone, as before.
   pictures:
     name: Pictures of the app over the demo vault
     if: ${{ !inputs.only || inputs.only == 'DemoPicturesTests' }}
     runs-on: macos-26
     continue-on-error: ${{ inputs.only == 'DemoPicturesTests' }}
-    timeout-minutes: ${{ inputs.only == 'DemoPicturesTests' && 180 || 230 }}
+    timeout-minutes: ${{ inputs.only == 'DemoPicturesTests' && 180 || 330 }}
     env:
       # The lock checks of the pages shown as sheets: a lock while a sheet stands, or as the app leaves the front over
       # one, shows the lock screen alone and keeps nothing of the open vault. Named once, for both steps below.
@@ -610,8 +611,7 @@ jobs:
 
       - name: Build the app and the tests
         run: |
-          brew install xcodegen
-          (cd app-ios && xcodegen generate)
+          app-ios/scripts/xcode-project.sh
           # xcodebuild's own list of simulators can lag behind simctl: wait until it lists this one.
           app-ios/uitest/wait-destination.sh "$UITEST_UDID" out/destinations.txt
           set +e
@@ -672,7 +672,7 @@ jobs:
         id: sheets
         if: ${{ !cancelled() && !inputs.only && (steps.locks.outcome == 'success' || steps.locks.outcome == 'failure') }}
         continue-on-error: true
-        timeout-minutes: 165
+        timeout-minutes: 265
         run: |
           set +e
           # The pages shown as sheets but for their lock checks, which the step above runs, then each class
@@ -835,8 +835,7 @@ jobs:
 
       - name: Build the app and the tests
         run: |
-          brew install xcodegen
-          (cd app-ios && xcodegen generate)
+          app-ios/scripts/xcode-project.sh
           # xcodebuild's own list of simulators can lag behind simctl: wait until it lists this one.
           app-ios/uitest/wait-destination.sh "$UITEST_UDID" out/destinations.txt
           set +e

@@ -1,6 +1,6 @@
 import type { VaultInfo, VaultStore } from "../vault/store";
-import { fill, VAULT_OPTION_OWNER_JOIN, VAULT_OWNED_BY, VAULT_OWNED_BY_INLINE, VAULT_OWNER_NOT_A_CONTACT, VAULT_OWNER_YOURS } from "./copy";
-import { shownName } from "./itemtext";
+import { CONTACT_NAME_MISLEADING, fill, VAULT_OWNED_BY, VAULT_OWNED_BY_CONTACT, VAULT_OWNER_NOT_A_CONTACT, VAULT_OWNER_YOURS } from "./copy";
+import { nameInQuotes } from "./itemtext";
 
 /**
  * The owner of a vault drawn beside it wherever a vault is chosen or listed, so that a vault another person named to look
@@ -14,7 +14,7 @@ import { shownName } from "./itemtext";
 /**
  * Who owns a vault, as this browser knows it: the person's own ("yours": the personal vault, or a shared vault whose
  * verified log names this account its owner); another person this browser keeps as a current contact for the very owner
- * key the log names ("contact", with this browser's own label for them, as written); or anyone else ("stranger": not a
+ * key the log names ("contact", with the name they chose, as this browser shows it); or anyone else ("stranger": not a
  * current contact here for that key, or no verified log held).
  */
 export type VaultOwner = { readonly kind: "yours" } | { readonly kind: "contact"; readonly label: string } | { readonly kind: "stranger" };
@@ -30,30 +30,15 @@ export function ownerOf(store: Pick<VaultStore, "memberRoster"> | null | undefin
   return owner.label === null ? { kind: "stranger" } : { kind: "contact", label: owner.label };
 }
 
-/** The contact's label as drawn, or null where it cleans to nothing (then the owner is drawn by the fixed words). */
-function labelOf(o: VaultOwner): string | null {
-  if (o.kind !== "contact") return null;
-  const label = shownName(o.label);
-  return label === "" ? null : label;
-}
-
-/** The owner's own line, under the vault's name (the Sharing list, the backup list): "Owned by …", or "Yours". */
+/**
+ * The owner's own line, "Owned by …" or "Yours": under the vault's name (the Sharing list, the backup list), under a vault
+ * picker's control for the vault that is chosen, and over each group of its open list. The words in front of a contact's name say
+ * whose it is, and it stands in quotes, so that free text the owner chose doesn't pass for the page's own words. The fixed words,
+ * among them those for a contact whose name would mislead (contactbook.ts) or is nothing but quotation marks, stand without quotes.
+ */
 export function ownerLine(o: VaultOwner): string {
   if (o.kind === "yours") return VAULT_OWNER_YOURS;
-  return fill(VAULT_OWNED_BY, labelOf(o) ?? VAULT_OWNER_NOT_A_CONTACT);
-}
-
-/**
- * The owner words on one line, after a vault picker option's label: a contact's label in quotes, so free text the owner
- * chose cannot pass for the option's own words; the fixed words and "Yours" unquoted.
- */
-export function ownerInline(o: VaultOwner): string {
-  if (o.kind === "yours") return VAULT_OWNER_YOURS;
-  const label = labelOf(o);
-  return label === null ? fill(VAULT_OWNED_BY, VAULT_OWNER_NOT_A_CONTACT) : fill(VAULT_OWNED_BY_INLINE, label);
-}
-
-/** A vault picker option's whole text: [label] (with any "Shared:" marker and same-name tail) then the owner words. */
-export function optionWithOwner(label: string, o: VaultOwner): string {
-  return fill(VAULT_OPTION_OWNER_JOIN, label, ownerInline(o));
+  if (o.kind === "stranger") return fill(VAULT_OWNED_BY, VAULT_OWNER_NOT_A_CONTACT);
+  const label = o.label === CONTACT_NAME_MISLEADING ? "" : nameInQuotes(o.label);
+  return label === "" ? fill(VAULT_OWNED_BY, CONTACT_NAME_MISLEADING) : fill(VAULT_OWNED_BY_CONTACT, label);
 }

@@ -68,7 +68,7 @@ export function LogAddMember({ vaultId, store, shared, onAdded, onHeld }: { vaul
       {candidates.length === 0 ? (
         <p className="muted">{LOG_ADD_NONE}</p>
       ) : (
-        <div className="attach-list" role="radiogroup" aria-label={LOG_ADD_TITLE}>
+        <div className="attach-list people" role="radiogroup" aria-label={LOG_ADD_TITLE}>
           {candidates.map((c) => (
             <label className="attach-row" key={c.record.userId}>
               <input

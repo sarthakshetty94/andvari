@@ -912,6 +912,11 @@ scheduler@0.23.2  MIT
 @noble/post-quantum@0.7.1  MIT
 tweetnacl@1.0.3  Unlicense
 
+== Look-alike characters ==
+Unicode confusables data 18.0.0 (confusables.txt), used in part  Unicode-3.0
+  © 2026 Unicode®, Inc.
+  Source: web/src/ui/itemtext.ts, extension/src/itemtext.ts and spec/test-vectors/shown-name.json in the public repository
+
 == Public Suffix List ==
 Public Suffix List 2026-07-09_11-59-23_UTC  MPL-2.0
 This Source Code Form is subject to the terms of the Mozilla Public

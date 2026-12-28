@@ -35,7 +35,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * switch that keeps data on the device turned off, the settling at a start, the policy's run). One account is open at a
  * time on a device, so one lock serves every copy. The policy's run [hold]s it for its whole length; a wipe that cannot
  * wait (it is not suspending) takes it [now] when it is free, and otherwise is made by the holder as it lets go, so it
- * never removes a copy under a run that is counting it. A sign-out waits for it ([idle]) before it starts.
+ * never removes a copy under a run that is counting it. The late mark of a stop, on a copy that was closed under its pull,
+ * takes it the same way ([EngineAppApi.pullMetJump]), so that mark never changes what a run sends or counts. The note of the
+ * jump can: it is made at once, outside the lock ([EnginePolicyWipe.noteJump]), and a run reads it before it sends any
+ * change and again before its count. A sign-out waits for the lock ([idle]) before it starts.
  */
 internal class WipeLock {
     private val mutex = Mutex()
@@ -80,7 +83,7 @@ internal class WipeLock {
                 try {
                     b()
                 } catch (e: Exception) {
-                    // A wipe that failed is the caller's own to say; the lock is let go all the same.
+                    // What failed is its caller's own to say or to count; the lock is let go all the same.
                 }
             }
         } finally {
@@ -405,8 +408,11 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
                 return@hold
             }
             // The jump first: by the number this read answered; with no answer, by the number kept (it can stop the copy,
-            // never remove it). With no answer, or a jump that cannot be told, the removal waits unchecked.
-            when (jumpFirst(origin, userId, if (fresh != null) fresh.lastJumpRev else app.policies.get(origin)?.lastJumpRev)) {
+            // never remove it). With no answer, or a jump that cannot be told, the removal waits unchecked. A jump noted for
+            // the copy counts here too: the larger of it and that number is held against the copy's cursor ([notedJumps]).
+            // Where it lies above the cursor, the copy stops here, and the run sends none of its changes.
+            val inRules = if (fresh != null) fresh.lastJumpRev else app.policies.get(origin)?.lastJumpRev
+            when (jumpFirst(origin, userId, notedJump(origin, userId)?.let { maxOf(it, inRules ?: 0L) } ?: inRules)) {
                 JumpFirst.NOT_ABOVE -> if (fresh == null) {
                     waitsFor(origin, userId, PolicyRemovalWait.UNCHECKED)
                     return@hold
@@ -499,11 +505,15 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
      * removal keeps it as a held copy, and its changes are not sent. Nothing else of the answer is taken; an answer that
      * names none leaves the copy as it is.
      *
-     * True when the removal may go on: nothing needed asking, or the answer was a verified delta. A throw, a refusal (a
-     * 410 among them), no answer within the limit, or a full answer (it names no vault taken away, so it cannot say which
-     * were) learns nothing: false, and the removal HOLDS, owed and sealed, for the next try. So does a copy that cannot
-     * be read (it cannot tell whether a shared vault needs asking), and a shared vault that needs asking where no session
-     * of the account is kept or the server is stopped here (no answer can be had).
+     * A delta that shows a jump of the server's change counter above the copy's cursor, by the test a vault's pull makes,
+     * marks no vault: the jump is noted ([noteJump]). Not on a host that takes what the server holds: no pull stops there.
+     *
+     * True when the run may go on: nothing needed asking, or the answer was a verified delta. After a noted jump, the copy
+     * stays all the same: the run's read of the note before its count stops it. A throw, a refusal (a 410 among them), no
+     * answer within the limit, or a full answer (it names no vault taken away, so it cannot say which were) learns
+     * nothing: false, and the removal HOLDS, owed and sealed, for the next try. So does a copy that cannot be read (it
+     * cannot tell whether a shared vault needs asking), and a shared vault that needs asking where no session of the
+     * account is kept or the server is stopped here (no answer can be had).
      *
      * A session its server ended takes the road of the server's end: the held copies are carried first and kept, and
      * nothing is asked. Internal for its own test, which calls it as it is.
@@ -528,6 +538,13 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         }
         currentCoroutineContext().ensureActive()
         val delta = (answer as? WireResult.Ok)?.value?.takeIf { !it.full } ?: return false
+        // The jump first, by the test a vault's pull makes: one that the answer shows is noted for the run's read before its
+        // count; nothing else of the answer is taken. Not on a host that takes what the server holds: no pull stops there.
+        val jump = delta.lastJumpRev
+        if (jump != null && since > 0 && jump > since && app.engine.afterRestore != io.silencelen.andvari.core.client.items.AfterRestore.TAKE_WHAT_THE_SERVER_HOLDS) {
+            noteJump(origin, userId, jump)
+            return true
+        }
         val gone = delta.removedGrants.toSet()
         if (gone.isEmpty()) return true
         // Marked in the copy, or the removal holds: a vault named taken away that the copy does not keep so is not kept.
@@ -942,6 +959,28 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         val heldNotSent = heldNotLanded - heldUnsure
         notSent += heldNotSent.size
         unsure += heldUnsure.size
+        // A jump noted for this copy is read here, after the run's last request: one that a pull met (noted at once, while
+        // the pull's late mark waits for this run's lock), or one that this run's own read met ([learnTakenAway]). The
+        // larger of it and the rules' number is held against the copy's cursor. A copy it stops stays: nothing of it is
+        // carried, counted or removed, though the pass may have sent some of its changes by now. A copy whose cursor cannot
+        // be read stays too, and its removal stays owed. Nothing suspends from here to the removal ([wipe]), and a vault's pull
+        // notes its jump on the engine's main thread, where this run is too ([EngineAppApi.scope]): so a pull's answer
+        // lands either before this read or after the removal. A pull moved off that thread would break this.
+        notedJump(origin, userId)?.let { noted ->
+            when (jumpFirst(origin, userId, maxOf(noted, app.policies.get(origin)?.lastJumpRev ?: 0L))) {
+                JumpFirst.NOT_ABOVE -> {}
+                JumpFirst.STOPPED -> {
+                    marking { end(origin, userId) }
+                    app.publish()
+                    return
+                }
+                JumpFirst.CANNOT_TELL -> {
+                    waitsFor(origin, userId, PolicyRemovalWait.UNCHECKED)
+                    app.publish()
+                    return
+                }
+            }
+        }
         // Before the count, and before anything is removed: the copy's held copies, and the vaults the server took away
         // from it, are written to the account's held store, apart from the copy (spec 02 section 10.6: a server can never
         // make a device drop a held copy). A store that cannot be written leaves the copy as it is, and the removal owed.
@@ -1182,8 +1221,8 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
      * The read the wipes of [origins]' counted copies wait for: one read of each server's rules, within one request's
      * limit, made outside the [lock] (a request is held while the lock is, and a sign-out does not wait for it). No
      * answer: nothing is deleted and the marks stay, for the next start or opening that gets one. An answer, then under
-     * the lock: a lifted policy ends the mark; a copy stopped meanwhile, or whose place the answer's number lies above,
-     * stops and stays and nothing is owed of it; otherwise the wipe is made, with its notice. Nothing is sent.
+     * the lock: a lifted policy ends the mark; a copy stopped meanwhile, or whose place lies below the answer's number or a
+     * noted jump, stops and stays and nothing is owed of it; otherwise the wipe is made, with its notice. Nothing is sent.
      */
     private suspend fun countedRead(origins: Set<String>) {
         // A record the store refuses throws here, as at every read of the rules, before anything is removed.
@@ -1207,7 +1246,8 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
                 when {
                     fresh.offlineCacheAllowed -> forget(m.origin, m.userId)
                     app.copyStopped(m.origin, m.userId) -> forget(m.origin, m.userId)
-                    else -> when (jumpFirst(m.origin, m.userId, fresh.lastJumpRev)) {
+                    // The larger of the answer's number and the jump noted for the copy ([notedJumps]).
+                    else -> when (jumpFirst(m.origin, m.userId, notedJump(m.origin, m.userId)?.let { maxOf(it, fresh.lastJumpRev ?: 0L) } ?: fresh.lastJumpRev)) {
                         JumpFirst.STOPPED -> forget(m.origin, m.userId)
                         JumpFirst.CANNOT_TELL -> {}
                         // An answer alone, with no card verified in this start, may pre-empt a lift the server made
@@ -1242,7 +1282,33 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         }
     }
 
-    /** What the number of the server's last jump, served with its rules, says of one copy before a rule that forbids copies acts on it. */
+    /**
+     * The jumps of the server's change counter noted for copies at rest, by (origin, user id): for each copy, the largest
+     * number met. A vault's pull notes the one it meets at once, outside the [lock] ([EngineAppApi.pullMetJump]), while its
+     * late mark may still wait for the lock; the policy's run notes the one that its own read of what the server serves
+     * meets ([learnTakenAway]). The run reads the note at its jump first, before it sends any change ([run]), and again
+     * after its last request, before its count ([runOver]); the wipe of a copy counted earlier reads it before that copy
+     * goes ([decideCounted]). Each holds the larger of the note and the rules' number against the copy's cursor. Held under
+     * [marksLock], in memory only. Nothing clears a note while this process runs, so every later read finds it; one made for
+     * a copy that is gone since is held, as the rules' number is, against the cursor of a copy made later.
+     */
+    private val notedJumps = HashMap<Pair<String, String>, Long>()
+
+    /**
+     * A pull for the copy of [userId] at [origin] met the jump numbered [lastJump]: it is noted, the larger number kept
+     * ([notedJumps]). A vault's pull calls this before its late mark asks for the [lock]; the run's own read calls it under
+     * the lock ([learnTakenAway]). The run's read before its count ([runOver]) rests on this: every vault's pull runs on the
+     * engine's main thread, as the run does ([EngineAppApi.scope]), so no note is made between that read and the removal.
+     * A pull moved off that thread would break this.
+     */
+    fun noteJump(origin: String, userId: String, lastJump: Long) {
+        kotlinx.atomicfu.locks.synchronized(marksLock) { notedJumps[origin to userId] = maxOf(lastJump, notedJumps[origin to userId] ?: 0L) }
+    }
+
+    /** The jump noted for the copy of [userId] at [origin] ([notedJumps]); null where none is. */
+    private fun notedJump(origin: String, userId: String): Long? = kotlinx.atomicfu.locks.synchronized(marksLock) { notedJumps[origin to userId] }
+
+    /** What the number of the server's last jump says of one copy before a rule that forbids copies acts on it. */
     internal enum class JumpFirst {
         /** No number above the copy's cursor (none served, 0, a cursor of 0 or none, equal or below): the rule acts as before. */
         NOT_ABOVE,
@@ -1257,11 +1323,13 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
     /**
      * Before a rule that forbids copies acts on the copy of [userId] at [origin] (the stop
      * comes first: no copy goes without its person. A device looks for the jump before it reads the server's rules, and
-     * the operator's rule waits for the sign-out): [lastJump], the number the rules' answer carried, is held against the
-     * copy's own cursor, read without the vault's key, from the vault open over the copy or else from the copy at rest.
-     * Above it, the copy stops by the same road as a jump met at a pull (its mark, then the halt), and stays.
+     * the operator's rule waits for the sign-out): [lastJump], the number the rules' answer carried or a larger one noted
+     * for the copy ([notedJumps]), is held against the copy's own cursor, read without the vault's key, from the vault open
+     * over the copy or else from the copy at rest. Above it, the copy stops by the same road as a jump met at a pull (its
+     * mark, then the halt), and stays. A pull that met a jump and could not mark its copy, closed meanwhile, has it marked
+     * by this road too: [lastJump] is then the number that came with that pull's answer ([EngineAppApi.pullMetJump]).
      */
-    private fun jumpFirst(origin: String, userId: String, lastJump: Long?): JumpFirst {
+    internal fun jumpFirst(origin: String, userId: String, lastJump: Long?): JumpFirst {
         if (lastJump == null || lastJump <= 0) return JumpFirst.NOT_ABOVE
         val open = app.vault?.takeIf { !it.closed && it.origin == origin && it.userId == userId && it.keptAtRest }
         if (open != null) {
@@ -1300,7 +1368,10 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
     fun forgetNoticesAt(origin: String) = marks.dropNoticesAt(origin)
 
     /** A wipe of the person's own act waits behind the run: kept durably first ([PolicyWipeMarks.ownWipeWaits]). */
-    fun ownWipeWaits(origin: String, userId: String, why: CopyDeletion) = marks.ownWipeWaits(origin, userId, why.name)
+    fun ownWipeWaits(origin: String, userId: String, why: CopyDeletion, caught: Set<String>?) = marks.ownWipeWaits(origin, userId, why.name, caught)
+
+    /** The ids of the caught logins the waiting own wipe of [userId] at [origin] names; null: every one goes. */
+    fun ownWipeCaught(origin: String, userId: String): Set<String>? = marks.ownWipeCaught(origin, userId)
 
     fun ownWipeMade(origin: String, userId: String) = marks.ownWipeMade(origin, userId)
 

@@ -70,6 +70,7 @@ internal object OutcomeWords {
         VaultActionResult.NEEDS_UNCOMPARED_WARNING,
         DeletionResult.BLOCKED,
         DeletionResult.OUTCOME_UNKNOWN,
+        DeletionResult.UNDER_WAY,
     )
 
     /** How a link of this device to another ended. */

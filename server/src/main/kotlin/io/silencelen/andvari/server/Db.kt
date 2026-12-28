@@ -51,8 +51,9 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
     // Before anything opens the file: SQLite would apply the write-ahead file it finds beside it.
     init { refuseForeignWriteAhead(path) }
 
-    // By its URI ([address]), so SQLite opens the very file the guard looked at.
-    private val conn: Connection = DriverManager.getConnection(address(path), byUri())
+    // By its URI ([address]), so SQLite opens the very file the guard looked at; SQLite's `trusted_schema` is off on it
+    // ([SchemaGuard.distrusted]).
+    private val conn: Connection = SchemaGuard.distrusted(DriverManager.getConnection(address(path), byUri()))
     private val lock = ReentrantLock()
     private val afterCommit = ArrayList<() -> Unit>()
     private val keepOnRollback = ArrayList<(Connection) -> Unit>()
@@ -65,7 +66,10 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
     init {
         try {
             conn.autoCommit = true
-            // Settings of this connection only: none of them writes to the file.
+            // Settings of this connection only: none of them writes to the file itself. Where a hot journal lies beside
+            // the file (its writer stopped in the middle of a transaction), the first statement that reads the file's
+            // schema, one of these or the check below, rolls it back into the file first, as any opening of the file does.
+            // The check then reads what is left, which is what SQLite uses.
             conn.createStatement().use { st ->
                 st.execute("PRAGMA foreign_keys=ON")
                 st.execute("PRAGMA busy_timeout=5000")
@@ -75,12 +79,16 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
                 st.execute(if (durable) "PRAGMA synchronous=FULL" else "PRAGMA synchronous=OFF")
                 st.execute("PRAGMA secure_delete=ON")
             }
+            // Before anything else in the file is read, and before anything is written to it (the carry of refresh chains,
+            // the start-up step's first write, among them): its schema, by the rules that `andvari admin restored` reads a
+            // put-back snapshot with ([SchemaGuard.foreignAtOpening]). Every opening reads it, whatever the header says.
+            SchemaGuard.foreignAtOpening(conn).let { if (it.isNotEmpty()) throw IncompatibleDatabase(SchemaGuard.refusalAtOpening(path, it)) }
             // Whether this build may open the file is decided by reading it only, before the journal mode is switched:
             // switching it rewrites the file's header. A refused file in rollback mode (a put-back backup of another
             // build, or one whose settings table cannot be read) is left byte for byte as it was, except where a hot journal
-            // of its own lies beside it (its writer stopped in the middle of a transaction): the read that decides rolls that
-            // journal back into the file first, as any opening of the file does, so the unfinished transaction is undone,
-            // the journal is gone and no commit is lost. A refused file in write-ahead mode with its own write-ahead file beside it has that file merged into it by SQLite when this
+            // of its own lay beside it: the first read of the file's schema, above, has rolled that journal back into the
+            // file, so the unfinished transaction is undone, the journal is gone and no commit is lost. A refused file in
+            // write-ahead mode with its own write-ahead file beside it has that file merged into it by SQLite when this
             // connection closes, as the last one on it: every commit the write-ahead file held is kept, in the file.
             val empty = decide(conn)
             // The server leaves its database in write-ahead mode, and a backup is a copy in rollback mode: a database
@@ -169,7 +177,8 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
     /**
      * The start-up step (see the rule at [SCHEMA]), then the return of old-form answers ([Assisted.returnOldFormAnswers]):
      * inside the start-up's transaction, and one log line when either did anything. The same transaction brings the
-     * stored lengths of kept versions up to the versions kept ([Items.fillVersionSizes]) and the stored cut-offs of the
+     * stored lengths of kept versions up to the versions kept ([Items.fillVersionSizes]), drops the conflict marks of
+     * versions that are gone ([Items.sweepVersionMarks]), brings the stored cut-offs of the
      * vault logs up to the logs ([VaultLogCuts.fill]), and drops the handover acceptances whose cards are gone
      * ([InstanceStore.dropAcceptsWithoutCards]). When the return dropped any stored answer, the WAL is then flushed and
      * truncated ([checkpointTruncate], spec 04 §3).
@@ -180,6 +189,7 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
             (SessionChains.carryFromRetiredColumn(c) + BaselineCatchUp.run(c) +
                 Assisted.returnOldFormAnswers(c).also { dropped = it.isNotEmpty() }).also {
                 Items.fillVersionSizes(c)
+                Items.sweepVersionMarks(c)
                 VaultLogCuts.fill(c)
                 InstanceStore.dropAcceptsWithoutCards(c)
             }
@@ -713,6 +723,18 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
                  PRIMARY KEY(itemId, rev)
                )""",
             "CREATE INDEX idx_item_version_sizes_vault ON item_version_sizes(vaultId, itemId, rev, size)",
+            // Whether each kept version carried the conflict mark when it was kept, 1 or 0 (spec 03 section 4). A table of
+            // its own, with no reference to `item_versions`, for the same reason as `item_version_files`: a server of the
+            // version before, which ignores tables it does not know, starts on a database this one has run on. A row counts
+            // only while its version is still in `item_versions` (always read through a join), and every start drops the
+            // rows of versions that are gone (Items.sweepVersionMarks). A kept version with no row (kept before the table,
+            // or by a server that does not keep it) counts as marked (Items.versionMarked).
+            """CREATE TABLE item_version_marks(
+                 itemId TEXT NOT NULL,
+                 rev INTEGER NOT NULL,
+                 conflict INTEGER NOT NULL,
+                 PRIMARY KEY(itemId, rev)
+               )""",
             // The stored cut-off of each account a `remove` or a `leave` ended (spec 03 section 10.6): the seq of that entry,
             // so that the account's log fetch reads it by key and never searches the log. A table of its own, with no
             // reference to `grants` or `vaults`, so that a server of the version before, which ignores tables it does not
@@ -777,6 +799,24 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
             // A pull reads a granted vault's marks above or at most its cursor, and a vault's purge drops the vault's
             // marks: both by vault, so neither reads the marks of every vault on the server.
             "CREATE INDEX idx_item_purges_vault_rev ON item_purges(vaultId, rev)",
+            // A delete, from revision 0, of an item the server has no row for (spec 03 section 5.1). No item row is stored,
+            // and this row makes a later put of the same id into the same vault, one that finds no stored item, answer
+            // `rejected` `item_deleted_first` to a client that says it keeps a refused put. It names no content and no file.
+            // The member it names is never served and counts only for the cap. A table of its own, with no reference to
+            // `items` or `vaults`, so that the pull, the trash and the item lookups never see it, and a server of the version
+            // before, which ignores tables it does not know, starts on a database this one has run on. A row is kept 30 days,
+            // and a vault keeps at most 1,000: past that, the oldest row (by seq alone) of the member who holds the most goes
+            // first. A row also goes with its vault's purge, with its member's account, and when a put stores the item.
+            """CREATE TABLE item_unheld_deletes(
+                 seq INTEGER PRIMARY KEY,
+                 vaultId TEXT NOT NULL,
+                 itemId TEXT NOT NULL,
+                 userId TEXT NOT NULL,
+                 deletedAt INTEGER NOT NULL,
+                 UNIQUE (vaultId, itemId)
+               )""",
+            // The put's check reads by vault and id (the unique pair); the cap reads a vault's marks by member, oldest first.
+            "CREATE INDEX idx_item_unheld_deletes_vault_user ON item_unheld_deletes(vaultId, userId)",
             // ---- links, device links, connections ----
             """CREATE TABLE connections(
                  a TEXT NOT NULL,

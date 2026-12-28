@@ -1,5 +1,151 @@
 package io.silencelen.andvari.core.app
 
+import io.silencelen.andvari.core.app.content.entriesStrict
+
+/**
+ * The count of logins autofill caught that wait in the phone's save queue, for the questions that delete them
+ * ([ForgetServerCheck], [ForgetUnknownDeletion], [EarlierAccountKnown], [HeldOperatorAccount], [DeletionScreen]), as
+ * [SignOutCheck.caughtLoginsWaiting] counts the sign-out's, and the line that names one account's.
+ */
+internal object CaughtLoginsCount {
+    /**
+     * The entries of [store] whose outside names an account at [origin]: [userId]'s, or any account's where [everyAccount];
+     * entries that name nobody are not counted. 0 where [store] holds no entry; null where it cannot be read now, or where
+     * it holds entries and no account is named to count them by ([origin] null, or [userId] null without [everyAccount]):
+     * this device cannot tell.
+     */
+    fun waiting(
+        store: SaveQueueStore, origin: String?, userId: String?, everyAccount: Boolean = false,
+        formerOrigins: Collection<String> = emptyList(),
+    ): Int? = entriesWaiting(store, origin, userId, everyAccount, formerOrigins)?.size
+
+    /**
+     * Exactly the entries [waiting] counts, with the same nulls: each by its id, with what [store] holds under it. A question
+     * keeps them beside its number, because another entry can take a waiting one's place ([CountedEntries]).
+     */
+    fun entriesWaiting(
+        store: SaveQueueStore, origin: String?, userId: String?, everyAccount: Boolean = false,
+        formerOrigins: Collection<String> = emptyList(),
+    ): Map<String, String>? {
+        val entries = try {
+            store.entriesStrict()
+        } catch (e: Exception) {
+            return null
+        }
+        if (entries.isEmpty()) return emptyMap()
+        if (origin == null || (userId == null && !everyAccount)) return null
+        // At [origin] and at [formerOrigins]: the addresses the account was held at before a followed move, where an entry
+        // the move's carry could not file again stays, and where the account's end deletes it.
+        val at = (formerOrigins + origin).map { io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(it) }.toSet()
+        return entries.filter { (_, bytes) ->
+            io.silencelen.andvari.core.app.content.QueueEntries.decode(bytes)?.let { it.origin in at && (everyAccount || it.userId == userId) } == true
+        }.mapValues { (_, bytes) -> io.silencelen.andvari.core.crypto.Bytes.toB64(bytes) }
+    }
+
+    /** The line for one account's [caught] logins: one, how many ({0}), or that this device cannot tell; null at 0. */
+    fun line(caught: Int?): CopyLine? = when (caught) {
+        null -> CopyLine.of(CopyKey.CAUGHT_LOGINS_UNKNOWN)
+        0 -> null
+        1 -> CopyLine.of(CopyKey.CAUGHT_LOGINS_LOST_ONE)
+        else -> CopyLine.of(CopyKey.CAUGHT_LOGINS_LOST_MANY, caught.toString())
+    }
+
+    /**
+     * The line of [kept] logins that an end keeps beside a stopped copy: [one], [many] with the count ({0}), or [unknown]
+     * where this device cannot tell; null at 0.
+     */
+    fun keptLine(kept: Int?, one: CopyKey, many: CopyKey, unknown: CopyKey): CopyLine? = when (kept) {
+        null -> CopyLine.of(unknown)
+        0 -> null
+        1 -> CopyLine.of(one)
+        else -> CopyLine.of(many, kept.toString())
+    }
+
+    /**
+     * The ids of exactly the entries [waiting] counts, with the same nulls: for every input, [waiting] is the size of
+     * this set. An account's deletion keeps them, so that its end can tell a login caught after its yes by its id.
+     */
+    fun idsWaiting(
+        store: SaveQueueStore, origin: String?, userId: String?, everyAccount: Boolean = false,
+        formerOrigins: Collection<String> = emptyList(),
+    ): Set<String>? = entriesWaiting(store, origin, userId, everyAccount, formerOrigins)?.keys
+
+    /**
+     * [idsWaiting] for one account, null where an id among them is not one a deletion's mark can keep
+     * ([SaveQueue.validId]): this device cannot tell. A deletion counts by this one rule wherever it counts: its question,
+     * a host's own count ([DeletionScreen.caughtLoginsWaiting]) and its confirm, so no two of them differ.
+     */
+    fun keptIdsWaiting(
+        store: SaveQueueStore, origin: String?, userId: String?, formerOrigins: Collection<String> = emptyList(),
+    ): Set<String>? = idsWaiting(store, origin, userId, formerOrigins = formerOrigins)?.takeIf { ids -> ids.all { SaveQueue.validId(it) } }
+}
+
+/**
+ * The count of the passkeys the iPhone's AutoFill extension made while andvari was locked that wait in their own store
+ * ([PasskeyQueue]), the only copy of their private half, for the six questions that end an account here: the sign-out
+ * ([SignOutCheck]), "Forget this server" here or at its new address ([ForgetServerCheck]), the account's deletion
+ * ([DeletionScreen]), the forgetting after a deletion whose outcome is not known ([ForgetUnknownDeletion]), the
+ * removal of an account held as its server's operator ([HeldOperatorAccount]) and the forgetting of the earlier account
+ * ([EarlierAccountKnown]); and the line that says one question's count. It reads each entry's outside only
+ * ([PasskeyQueue.outside]): it never opens a seal, so it needs no key and counts while locked. It writes nothing and logs
+ * nothing, and its lines name a count, never a site.
+ */
+internal object QueuedPasskeysCount {
+    /**
+     * The entries of [store] whose outside names an account at [origin] or at [formerOrigins]: [userId]'s, or any account's
+     * where [everyAccount]. An entry whose outside does not read as one of this version is not counted. 0 where [store]
+     * holds no entry; null where its listing cannot be read now, or where it holds entries and no account is named to count
+     * them by ([origin] null, or [userId] null without [everyAccount]): this device cannot tell, never 0. It is the size of
+     * [idsWaiting], so it counts exactly the entries an account's deletion reads.
+     */
+    fun waiting(
+        store: SaveQueueStore, origin: String?, userId: String?, everyAccount: Boolean = false,
+        formerOrigins: Collection<String> = emptyList(),
+    ): Int? = idsWaiting(store, origin, userId, everyAccount, formerOrigins)?.size
+
+    /**
+     * The ids of exactly the entries [waiting] counts, with the same nulls (empty where [store] holds no entry): the one
+     * reading of the store that every count of waiting passkeys and an account's deletion use, so none of them misses an
+     * entry that another reads. The deletion keeps the ids its yes counted, removes by id, and tells a passkey that came
+     * in after its yes by its id ([io.silencelen.andvari.core.app.content.ContentStores.passkeyIds]).
+     */
+    fun idsWaiting(
+        store: SaveQueueStore, origin: String?, userId: String?, everyAccount: Boolean = false,
+        formerOrigins: Collection<String> = emptyList(),
+    ): Set<String>? = entriesWaiting(store, origin, userId, everyAccount, formerOrigins)?.keys
+
+    /**
+     * The same reading with what [store] holds under each id, sealed as it is. A question keeps the entries beside its
+     * number, because another entry can take a waiting one's place ([CountedEntries]).
+     */
+    fun entriesWaiting(
+        store: SaveQueueStore, origin: String?, userId: String?, everyAccount: Boolean = false,
+        formerOrigins: Collection<String> = emptyList(),
+    ): Map<String, String>? {
+        val entries = try {
+            store.entriesStrict()
+        } catch (e: Exception) {
+            return null
+        }
+        if (entries.isEmpty()) return emptyMap()
+        if (origin == null || (userId == null && !everyAccount)) return null
+        // The outside names the canonical address the passkey was sealed under, and the content's reader compares it with
+        // the canonical address: this reads what the reader would take there.
+        val at = (formerOrigins + origin).map { io.silencelen.andvari.core.client.OriginCanon.canonicalOrigin(it) }.toSet()
+        return entries.filter { (_, bytes) ->
+            PasskeyQueue.outside(bytes)?.let { it.origin in at && (everyAccount || it.userId == userId) } == true
+        }.mapValues { (_, bytes) -> io.silencelen.andvari.core.crypto.Bytes.toB64(bytes) }
+    }
+
+    /** The line for [count] waiting passkeys: [one], [many] with the number ({0}), or [unknown] where this device cannot tell; null at 0. */
+    fun line(count: Int?, one: CopyKey, many: CopyKey, unknown: CopyKey): CopyLine? = when (count) {
+        null -> CopyLine.of(unknown)
+        0 -> null
+        1 -> CopyLine.of(one)
+        else -> CopyLine.of(many, count.toString())
+    }
+}
+
 /**
  * Settings › Delete account (§3.11, spec 03 §13): what a deletion would do now, and the request itself. A deletion
  * carries one signed `leave` for every shared vault the account is a member of, so each of those vaults' histories
@@ -29,13 +175,84 @@ class DeletionScreen internal constructor(
     val unsentChanges: Int? = 0,
     /** The held copies (vaults this account no longer has, kept on this device) deleting removes; null: cannot tell. Additive. */
     val heldCopies: Int? = 0,
+    /** The account's server: where its caught logins are counted ([caughtLoginsWaiting]). Null where the screen was made without it. */
+    internal val origin: String? = null,
+    /** The account's id: whose caught logins are counted ([caughtLoginsWaiting]). Null where the screen was made without it. */
+    internal val userId: String? = null,
+    /**
+     * The logins autofill caught for this account that wait and go with the deletion, counted by the engine at its server
+     * and at [formerOrigins]; null: this device cannot tell. Any change of it makes a new screen, so the confirm of this one
+     * is STALE and nothing is sent.
+     */
+    internal val caughtLogins: Int? = 0,
+    /** The account's former addresses held here, whose caught logins the deletion takes too. */
+    internal val formerOrigins: List<String> = emptyList(),
+    /**
+     * How many passkeys the iPhone's AutoFill extension made for this account wait on this device, the only copy of their
+     * private half, counted for this screen by their outsides only: the account's own at its server and at [formerOrigins].
+     * They go with the account, as the question says ([passkeysLine]). Null where this device cannot tell: none is removed
+     * then, but nothing can open them once the account is gone. Any change makes a new screen: this one's confirm is STALE.
+     */
+    internal val queuedPasskeys: Int? = 0,
+    /**
+     * What the notes the deletion takes still have to tell, by kind only, the note of the vault open here included: the
+     * lines of [notedLines]. Any change makes a new screen: this one's confirm is STALE.
+     */
+    internal val untold: Set<io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind> = emptySet(),
+    /**
+     * The very entries behind [caughtLogins], [queuedPasskeys] and [heldCopies], from the same reading. Another entry in the
+     * place of one of them makes a new screen, also at the same number: this one's confirm is STALE, and nothing is sent.
+     */
+    internal val counted: CountedEntries = CountedEntries.NOT_READ,
 ) {
-    /** The lines of the question that count what deleting removes from this device, in order; empty when nothing is lost. Additive. */
+    /**
+     * How many logins autofill caught for this account wait in [store] and go with the deletion (the account's own, at
+     * its server and at [formerOrigins]), counted by the one rule the engine counts [caughtLogins] by: by what each
+     * entry's outside names; entries that name nobody are not counted. 0 where [store] holds no entry; null where it
+     * cannot be read now, where it holds entries and the screen was made without the account, or where an id of the
+     * account's is not one the deletion can keep: this device cannot tell. The engine draws the question's count itself
+     * ([caughtLine], [countLinesAndCaught]) and counts again at the confirm, where a changed count makes the confirm STALE
+     * with a new screen: this count is for a host that reads [store] itself. Additive.
+     */
+    fun caughtLoginsWaiting(store: SaveQueueStore): Int? =
+        CaughtLoginsCount.keptIdsWaiting(store, origin, userId, formerOrigins = formerOrigins)?.size
+
+    /**
+     * [countLines] for a question that shows [caught], the count of [caughtLoginsWaiting]: the caught logins' line comes
+     * after them, so after [CopyKey.DELETION_COUNTS_CLOSE] where that stands (it still comes only with an unsent or held
+     * line), and [passkeysLine] comes after the caught logins' line, then [notedLines] last; [countLines] alone where none
+     * of them stands. Additive.
+     */
+    fun countLinesWith(caught: Int?): List<CopyLine> = countLines + listOfNotNull(CaughtLoginsCount.line(caught), passkeysLine) + notedLines
+
+    /** The line of the caught logins this question counted: one, how many ({0}), or that this device cannot tell; null at 0. Additive. */
+    val caughtLine: CopyLine? get() = CaughtLoginsCount.line(caughtLogins)
+
+    /**
+     * The line of the passkeys that wait ([queuedPasskeys]): one, how many ({0}), or that this device cannot tell, each
+     * saying that they are lost with the account and that the person should make sure of another way to sign in to their
+     * sites; null at 0. Drawn after [caughtLine]. Additive.
+     */
+    val passkeysLine: CopyLine?
+        get() = QueuedPasskeysCount.line(queuedPasskeys, CopyKey.DELETION_PASSKEYS_LOST_ONE, CopyKey.DELETION_PASSKEYS_LOST_MANY, CopyKey.DELETION_PASSKEYS_UNKNOWN)
+
+    /**
+     * What the notes the deletion takes still have to tell ([untold]), the note of the vault open here included: one line
+     * per kind, each once, then [CopyKey.UNTOLD_GOES]; no name and no number. Empty where nothing stands. Drawn last,
+     * inside [countLinesWith] and [countLinesAndCaught]. Additive.
+     */
+    val notedLines: List<CopyLine> get() = io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind.lines(untold)
+
+    /** The lines the question draws: [countLines], then [caughtLine], then [passkeysLine], then [notedLines] last, each where there is one. Additive. */
+    val countLinesAndCaught: List<CopyLine> get() = countLinesWith(caughtLogins)
+
+    /** The lines about unsent changes and held vaults, which deleting removes from this device, in order; empty where both counts are 0. Additive. */
     val countLines: List<CopyLine>
         get() {
             val out = ArrayList<CopyLine>()
             when (val n = unsentChanges) {
-                null, 0 -> {}
+                null -> out += CopyLine.of(CopyKey.DELETION_UNSENT_UNKNOWN)
+                0 -> {}
                 1 -> out += CopyLine.of(CopyKey.DELETION_UNSENT_ONE, "1")
                 else -> out += CopyLine.of(CopyKey.DELETION_UNSENT, n.toString())
             }
@@ -56,7 +273,7 @@ class DeletionScreen internal constructor(
 class DeletionPlan internal constructor(
     /** The vaults that go with the account: its personal vault and every vault only it holds. By name, where this device can read it. */
     val deletedVaults: List<String>,
-    /** The shared vaults it leaves; one `leave` is signed for each. */
+    /** The shared vaults it leaves. A `leave` is signed for no other vault. */
     val leftVaults: List<String>,
     /** What stands in the way. The deletion is not offered while there is one. */
     val blockers: List<DeletionBlockerRow>,
@@ -101,7 +318,10 @@ interface AccountSettingsApi {
     /**
      * Delete the account: the typed address, the master password, and the code when the plan asks for one. The
      * leaves are built at the heads the server served, and a head dated more than a day ahead of this device's
-     * clock stops the deletion before anything is signed ([DeletionResult.FAR_FUTURE]).
+     * clock stops the deletion before anything is signed ([DeletionResult.FAR_FUTURE]). The yes stands for the vaults that
+     * [screen] names. Where the server's plan, read again before anything is signed, takes or leaves others, nothing is
+     * deleted. The answer is [DeletionResult.STALE] then, and the page names what holds now, or it is
+     * [DeletionResult.BLOCKED] where something stands in the way.
      */
     suspend fun deleteAccount(screen: DeletionScreen, typedEmail: String, password: String, code: String?): DeletionResult
 
@@ -398,16 +618,31 @@ enum class DeletionResult(override val trouble: Trouble? = null, override val se
     /** `401 credential_changed`. */
     CHANGED_ELSEWHERE,
 
-    /** No answer that says what happened: [DeletionScreen.outcomeUnknown]. */
+    /**
+     * No answer that says what happened: [DeletionScreen.outcomeUnknown]. Where the page went meanwhile (a lock, the
+     * server's end), this is also the answer to a refusal that does not prove that nothing was deleted.
+     */
     OUTCOME_UNKNOWN,
-    STALE(Trouble.STALE),
-    UNREACHABLE(Trouble.UNREACHABLE),
+
+    /**
+     * This try deleted nothing. The page has changed since the person opened it (other vaults or counts) and shows what
+     * holds now. Or it went meanwhile (a lock, the server's end), and nothing was sent or the server's answer proves that
+     * nothing was deleted.
+     */
+    STALE(Trouble.STALE, CopyKey.DELETION_PAGE_CHANGED),
+    UNREACHABLE(Trouble.UNREACHABLE, CopyKey.DELETION_NOTHING_DELETED),
     RATE_LIMITED(Trouble.RATE_LIMITED),
     UPDATE_REQUIRED(Trouble.UPDATE_REQUIRED),
     FAILED(Trouble.FAILED),
 
     /** [Trouble.SERVER_STOPPED]: this device's copy is stopped, and nothing was sent. Additive. */
     SERVER_STOPPED(Trouble.SERVER_STOPPED, CopyKey.RESTORED_NOT_ASKED),
+
+    /**
+     * A deletion the person confirmed is still under way: this press sent nothing and changed nothing, and that deletion
+     * goes on. An app says nothing for it, since the page already shows that deletion under way. Additive.
+     */
+    UNDER_WAY,
     ;
 
     override val done: Boolean get() = this == DONE

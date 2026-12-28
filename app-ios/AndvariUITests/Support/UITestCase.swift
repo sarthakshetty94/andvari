@@ -306,16 +306,18 @@ class UITestCase: XCTestCase {
     }
 
     /// Wait for [condition], answering the system's own alerts meanwhile: after every look that finds it false, the
-    /// deadline included, so a short wait whose one look outlasts it (a press checked for where a tap reaches it takes
-    /// seconds on a slow runner) still answers an alert that covers what it waits for.
+    /// last one included, as an alert can cover what the wait is for. The last look begins once the time is over, since
+    /// what a wait is for can come while a look runs. So a short wait that one look outlasts (a press checked for where
+    /// a tap reaches it takes seconds on a slow runner) looks a second time.
     @discardableResult
     func waitUntil(_ timeout: TimeInterval = 20, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while true {
+            let last = Date() >= deadline
             if condition() { return true }
             answerSystemAlerts()
             watchForAskLeftStanding()
-            if Date() >= deadline { return false }
+            if last { return false }
             Thread.sleep(forTimeInterval: 0.3)
         }
     }

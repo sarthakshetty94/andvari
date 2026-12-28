@@ -263,9 +263,9 @@ class IphoneFirstRunNoticesTest {
         }
     }
 
-    /** Attack: notices drawn twice, out of the phone's order, under one id, or left standing after the close. */
+    /** Attack: notices drawn twice, out of the phone's order, under one id, or left standing after their close. */
     @Test
-    fun threeNoticesStandInThePhonesOrderAndOneCloseTakesThemAll() {
+    fun threeNoticesStandInThePhonesOrderAndTheDeletionsHasACloseOfItsOwn() {
         val b = RowsBed(FakeScene.FIRST_RUN)
         says(b, n = FirstRunNotice.SIGNED_OUT_BY_SERVER, d = AccountDeletedNotice("ada@example.com", label), u = DeletionOutcomeUnknownNotice("ada@example.com", label))
         val l = b.screens.rows
@@ -276,7 +276,11 @@ class IphoneFirstRunNoticesTest {
         b.now += 1_000
         assertNotNull(b.row<IphoneRow.Notice>(l, deleted).dismiss).tap.press(emptyMap())
         b.m.onSnapshot(b.api.snapshot)
-        assertTrue(notices(b.screens.rows).isEmpty(), "none after one close")
+        assertEquals(listOf(notice, unknown), notices(b.screens.rows).map { it.id }, "the deletion's close takes that notice alone")
+        b.now += 2_000
+        assertNotNull(b.row<IphoneRow.Notice>(b.screens.rows, unknown).dismiss, "the bed: the close of the unknown deletion's notice").tap.press(emptyMap())
+        b.m.onSnapshot(b.api.snapshot)
+        assertTrue(notices(b.screens.rows).isEmpty(), "one close takes the other two")
         b.crashes.none()
     }
 

@@ -491,9 +491,42 @@ object ContentCopy {
     fun copied(target: String?) = fillNames(CopyKey.ITEM_COPIED_TO, targetVault(target))
     fun copiedToPersonal(count: Int) = counted(count, CopyKey.COPIED_TO_PERSONAL_ONE, CopyKey.COPIED_TO_PERSONAL_MANY)
 
-    /** NEW. A held vault's items copied out; [filesLeftOut] files the server no longer hands over. */
-    fun copiedOutOfHeld(count: Int, filesLeftOut: Int) =
-        counted(count, CopyKey.COPIED_OUT_OF_HELD_ONE, CopyKey.COPIED_OUT_OF_HELD_MANY) + filesNotHandedOver(filesLeftOut)
+    /**
+     * NEW. A held vault's items copied out; then the files left out of copies out of it ([heldFilesLeftOut]), this press's
+     * or an earlier one's; then [heldBack], the items the server refused, each by its name, said as no longer kept here
+     * when [ended] (the held copy ended in the same run). Where nothing was copied and something else is said (every item
+     * left held back, or files an earlier press left out), no count of none leads the line.
+     */
+    fun copiedOutOfHeld(count: Int, filesLeftOut: Int, filesUnopenable: Int = 0, heldBack: List<String> = emptyList(), ended: Boolean = false): String {
+        val after = listOf(heldFilesLeftOut(filesLeftOut, filesUnopenable), heldBackLine(heldBack, ended)).filter { it.isNotEmpty() }.joinToString(" ")
+        if (count == 0 && after.isNotEmpty()) return after
+        val lead = counted(count, CopyKey.COPIED_OUT_OF_HELD_ONE, CopyKey.COPIED_OUT_OF_HELD_MANY)
+        return if (after.isEmpty()) lead else "$lead $after"
+    }
+
+    /**
+     * NEW. The files left out of copies out of a held vault, whichever press made them, as a copy's answer, its failure or
+     * a lock's notice says them: [filesLeftOut] the server no longer hands over, then [filesUnopenable] that couldn't be
+     * opened. "" when there are none.
+     */
+    fun heldFilesLeftOut(filesLeftOut: Int, filesUnopenable: Int): String = listOf(
+        filesNotHandedOver(filesLeftOut).trimStart(),
+        if (filesUnopenable == 0) "" else counted(filesUnopenable, CopyKey.FILES_UNOPENABLE_ONE, CopyKey.FILES_UNOPENABLE_MANY),
+    ).filter { it.isNotEmpty() }.joinToString(" ")
+
+    /**
+     * The items a copy out of a held vault held back ([copiedOutOfHeld]), every one by its name as [CopyKey.HELD_BACK_NAME]
+     * says it: quoted once, or, for a blank name, the plain words that stand for one, unquoted. [ended]: the held copy
+     * ended in the same run, so they are no longer kept on this device either.
+     */
+    private fun heldBackLine(names: List<String>, ended: Boolean): String {
+        if (names.isEmpty()) return ""
+        val quoted = names.map { fillNames(CopyKey.HELD_BACK_NAME, trashItem(it)) }
+        val one = if (ended) CopyKey.HELD_BACK_ENDED_ONE else CopyKey.HELD_BACK_ONE
+        val many = if (ended) CopyKey.HELD_BACK_ENDED_MANY else CopyKey.HELD_BACK_MANY
+        return if (quoted.size == 1) fillNames(one, Slot(quoted.single(), named = false))
+        else fillNames(many, Slot(quoted.dropLast(1).joinToString(", "), named = false), Slot(quoted.last(), named = false))
+    }
 
     /**
      * [VaultContent.bringHeldItemsInto] with files the server no longer handed over: said by this content, never silently.
@@ -653,11 +686,14 @@ object ContentCopy {
     fun filesOnly(name: String, removalsNotKept: Boolean) =
         fillNames(if (removalsNotKept) CopyKey.KEPT_SAVE_FILES_ONLY_REMOVALS_KEPT else CopyKey.KEPT_SAVE_FILES_ONLY, said(name))
 
-    /** Round-10 review 3: what an earlier version kept on this device and this one could not carry over, counted. */
-    fun earlierRecords(count: Int) =
-        (if (count == 1) "One thing an earlier version of andvari kept on this device" else "$count things an earlier version of andvari kept on this device") +
-            " (a save with files that was cut short, a move that did not finish, or an entry in the list of automatic saves) could not be carried over to this version, so " +
-            (if (count == 1) "it was" else "they were") + " removed. Check that your recent changes are there, and make again any that are missing."
+    /**
+     * One of this account's own records on this device couldn't be read, or isn't this account's: the saves kept until they
+     * are done, the moves and copies that didn't finish, or an entry of the list of what autofill saved by itself. andvari
+     * can't tell what stood in it, or whether that work had reached the server. So the line names no item and gives no
+     * number: one record can hold several saves or moves.
+     */
+    const val RECORDS_LOST =
+        "andvari couldn't read some of its own records on this device, so a save, a move or a copy may not have finished. Check your vault for your latest changes, files included, and make any missing ones again."
 
     /** NEW. "Remove from this device" on a vault that is still open to this account. */
     const val STILL_YOURS = "This vault is still open to you. To stop having it, leave it under Shared vaults."
@@ -730,6 +766,7 @@ object ContentCopy {
         ItemRefusal.VAULT_CLOSED_FOR_WRITING -> closedForWriting(VaultClosedReason.DELETION_WAITING)
         ItemRefusal.PASSKEY_STAYS_MOVE -> PASSKEY_STAYS_MOVE
         ItemRefusal.PASSKEY_STAYS_COPY -> PASSKEY_STAYS_COPY
+        ItemRefusal.HELD_RUN_UNDER_WAY -> COPY_RUNNING
     }
 
     /** A change refused because the app interface closed the vault for writing on this device, for [reason]. */

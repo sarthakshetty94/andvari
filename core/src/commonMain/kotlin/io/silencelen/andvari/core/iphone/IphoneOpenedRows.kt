@@ -130,11 +130,13 @@ internal object IphoneOpenedRows {
     /**
      * A link for another server, in Android's order: the link's line and that server, the quiet line of what the switch
      * signs out here, then the switch's question as the model holds it open for this very link
-     * ([IphoneTrustModel.openedSwitchShown]). On its first step: the engine's lines on what this switch would lose (and
-     * what sending first answered), sending first where the engine offers it, trying the opening again where the words
-     * have it, and the switch ([IphoneActions.switchOpened]), off while busy or while its switch is under way. On its
-     * second step the switch's own question stands in the switch's place, its yes ([IphoneActions.confirmSwitch]) and
-     * its way back ([IphoneActions.backFromSwitch]). Every value is shown as a label: a server's name is nobody's word.
+     * ([IphoneTrustModel.openedSwitchShown]). On its first step: the engine's lines on what this switch would lose and
+     * what stays here (and what sending first answered), sending first where the engine offers it, trying the opening
+     * again where the words have it, and the switch ([IphoneActions.switchOpened]), off while busy or while its switch is
+     * under way. The switch is red, as the yes of a question is, where its own tap gives something up: a line says what
+     * is lost, and no second question follows ([SignOutAskState.endsAtOnce]). On its second step the switch's own
+     * question stands in the switch's place, its yes ([IphoneActions.confirmSwitch]) and its way back
+     * ([IphoneActions.backFromSwitch]). Every value is shown as a label: a server's name is nobody's word.
      */
     private fun otherInstance(form: IphoneForm, model: IphoneTrustModel, opened: OpenedInvite.OtherInstance, enabled: Boolean, actions: IphoneActions): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
@@ -178,7 +180,9 @@ internal object IphoneOpenedRows {
         }
         val awaited = model.openedSwitchAwaited(opened)
         val free = state == null || (!state.sending && !state.trying)
-        rows += form.press(SWITCH, IphoneSharingRows.line(opened.switchLabel), null, IphonePressStyle.SECOND, enabled && !awaited && free, awaited, emptyList()) { _, run ->
+        val givesUp = state != null && state.endsAtOnce && words != null && words.losses + words.noted > 0
+        val style = if (givesUp) IphonePressStyle.DANGER else IphonePressStyle.SECOND
+        rows += form.press(SWITCH, IphoneSharingRows.line(opened.switchLabel), null, style, enabled && !awaited && free, awaited, emptyList()) { _, run ->
             actions.switchOpened(opened)
             run.done()
         }

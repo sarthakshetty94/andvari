@@ -39,14 +39,16 @@ class KeepOffDialogDrawnTest {
         }
     }
 
-    private class At(val api: FakeDesktopAppApi, val m: TrustModel, val sw: Switch)
+    /** [now] is the app's clock. */
+    private class At(val api: FakeDesktopAppApi, val m: TrustModel, val sw: Switch, val now: LongArray)
 
     /** A stopped copy with the switch on and the question up. */
     private fun asked(): At {
         val sw = Switch()
         val api = FakeScenes.desktopAt(FakeScene.LOCKED)
         sw.api = api
-        val m = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { 0L }, sw.keeping)
+        val now = longArrayOf(0L)
+        val m = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { now[0] }, sw.keeping)
         m.onSnapshot(api.snapshot)
         m.run({ unlock(assertNotNull(snapshot.locked), FakeScenes.PASSWORD) })
         m.onSnapshot(api.snapshot)
@@ -58,7 +60,7 @@ class KeepOffDialogDrawnTest {
         m.onSnapshot(api.snapshot)
         m.setKeepSignIn(false)
         assertNotNull(m.keepOffAsked.value, "the question is up")
-        return At(api, m, sw)
+        return At(api, m, sw, now)
     }
 
     private fun At.lines(): List<String> {
@@ -70,9 +72,12 @@ class KeepOffDialogDrawnTest {
         }
     }
 
+    /** The focus goes through what the dialog says, the dialog stands there for two seconds, and then [text] is pressed. */
     private fun At.press(text: String) {
         val d = RestoreTestKit.Drawn { TrustApp(m, null, "log") }
         try {
+            d.goesThroughTheWords()
+            now[0] += 2_000L
             assertTrue(d.press(text), "$text is drawn and takes a press")
         } finally {
             d.close()

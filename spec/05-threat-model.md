@@ -44,7 +44,7 @@ both).
 | T4 | **Stolen device, UNLOCKED with vault open** | Out of scope: an open vault is an open vault. The window is bounded by the inactivity auto-lock (`autoLockSeconds`, enforced by all three clients incl. the Android autofill path — spec 01 §8 "Auto-lock") + policy clipboard clearing. Both timers are clamped on the client: effective auto-lock ∈ `[floor, 900 s]` and clipboard-clear ∈ `[1 s, 300 s]` — a server-supplied 0/absent/oversized value clamps into range (spec 03 §1.1). **A recovery kit on show** (rules of 2026-11-17; spec 01 §7, design §10) is a secret on the screen of a device nobody may be watching: a lock, by hand or by the idle limit, wipes it on every road, a kit shown with a refusal that came after a commit included, and a kit screen with no account open has its own idle limit (five minutes without a touch or a key, warned thirty seconds before). The person is told afterwards that the kit is gone and that the next sign-in shows a new one. The app interface wipes such a kit at every lock and keeps the notice until it is dismissed, and the browser's kit screens warn before their limit acts (2026-11-18). **Every kit on an app's screen** (rules of 2026-11-18; design §10) takes its limit and its warning from the shared code, is under the lock clock on every road (the print screen, the autofill road, visible without the focus, through the phone's sleep), keeps the phone's screen on up to its limit, offers no Copy or Cut in the fields it is typed into, and leaves nothing to print or on the clipboard after a lock. Since 2026-11-18 the Android app draws the notice that a kit is gone, locks a kit that came on show while it was away before it is drawn, keeps the lock clock on the print and autofill roads and while visible without the focus, keeps the screen on, and offers no Copy or Cut from the menu or a keyboard there. Since 2026-11-19 the shared code hands every kit its limit and its warning; on Android a lock empties what a kit's screens draw from, also while the app is away, a kit left for the print screen is covered with a clock that counts sleep, and an accessibility service cannot copy or cut from a kit's fields; the desktop app draws the notice, takes every kit's limit and warning from the kit, signals the warning to the operating system once, and after a lock leaves nothing to print and nothing it put on the clipboard. Since 2026-11-19 an unlock from Android's autofill window makes no kit (the app locks first where a kit is due when its own window comes on show), and a kit made in Settings runs from the kit's own limit. Since 2026-11-19 both apps tell the shared code when nothing of them is on show without a lock (on the desktop: the window minimised or hidden), and at the return a lock that fell due comes first, so a kit made while the app was away and wiped unseen is said as never shown. **What no app can keep from a kit on show** (known limits, 2026-11-18): while a computer sleeps a kit on show stays in memory, and hibernation writes memory to disk; an operating system's session lock without sleep is not noticed by the desktop app (the kit's own limit applies); text on the screen is readable by assistive technology and by anything that uses its interface; once a page has gone to the printer, the spooler's own timing is the system's, and a system's "Print to PDF" dialog left open after a lock stays on the screen, though it can save nothing of the kit; on Android, what the toolkit's own drawn nodes still hold until the first redraw after the return cannot be reached by the app, and whether a keyboard's own editing panel can copy from the fields a kit is typed into is up to the keyboard. |
 | T5 | **Malware on a client device** | Out of scope (keylogger gets the master password). This is the boundary every password manager shares. |
 | T6 | **Malicious/compromised web origin** (server serving hostile JS) | Accepted gap of the web client: page-load-time trust. Mitigations: CSP `default-src 'self'`; the page names the SHA-384 of every script and stylesheet file it loads (the hashed app files under assets/, and theme-boot.js, the one small unhashed boot file), except the proof-of-work worker it starts by URL; an immutable bundle file overwritten in place stays in browsers and at the edge until the names change, and the optional build salt renames every hashed file under assets/ for that case (theme-boot.js keeps its name and is revalidated at every load); no third-party origins: the page loads every file from the instance's own origin. A TLS-terminating proxy or CDN in front of an instance stands where the server stands in this row: it can serve hostile JS as a compromised server can, so the same accepted gap covers it. The public instance at vault.andvaripass.com sits behind Cloudflare, so for its web users Cloudflare holds that position. The apps, andvari-cli and the extension run no code that the origin or the proxy serves; native apps are the trust anchor. Recovery from a served-code compromise therefore needs new bundle names (a new release, or the build salt) and a cache purge at the edge. High-value operations never run in the web client. **The web client binds no identities** (spec 03 §15.9): it does not create, show, open or answer links, scan or display identity QRs, run or approve device links, sign instance cards, process link answers, or sign in as the operator account; those code paths are compiled out of the bundle and a source pin test enforces it. It may still recover its own account with the recovery kit, typed or pasted, from "Forgot your master password?" only (the kit was shown to this same web client at sign-up, so this exposes nothing new to its server), and cancel (veto) a recovery request for its own account. It pins the card chain of the one origin that serves it (spec 01 §5.3), so it notices a fork or a rollback on a later visit; it cannot follow a move. So a hostile bundle cannot learn a link secret and put its own key into *another* person's contacts. It still holds the user's UVK and can write account state (a planted contact, a wrong vault record): native devices ask before using a contact made elsewhere (R35). The durable web cache (spec 02 §8.1) sharpens T6's **timing**, not its ceiling: hostile same-origin script can exfiltrate persistent ciphertext + the wrapped accountKeys from a LOCKED/idle tab — an offline-cracking surface, floored by T8's KDF math and client-enforced at cache read — where previously it had to wait for the next unlock, which still hands hostile JS the master password itself. |
-| T7 | **Backup theft** (the operator's snapshots, and any offsite copy of them) | Backups contain only what T1 sees (ciphertext + metadata). Neutralized by design. |
+| T7 | **Backup theft, or a changed backup** (the operator's snapshots, and any offsite copy of them) | **Theft:** backups contain only what T1 sees (ciphertext + metadata). Neutralized by design. **A changed backup that the operator puts back** (2026-12-25): whoever changed it can do to the stored rows what T1 can. `andvari admin restored` and every start of the server refuse a database that holds a trigger, a view or anything else on the list of R47's fourth guard. The operator keeps backups where only they can change them (`docs/self-hosting.md`, "Backup"). |
 | T8 | **DB leak → offline cracking** | The server keeps the account's sign-in public key, not an Argon2id verifier: a leaked database, or anyone who sees one signature, can test master-password guesses offline at the client KDF's cost alone (Argon2id, spec 01 §1); no replay. The kit row holds a public key of a 256-bit secret: nothing to guess. Vault security rests on Argon2id(master password) at ≥64 MiB — weak master passwords remain the user's risk (policy enforces minimum strength at enrollment). The client offline caches (native SQLite / web IndexedDB, spec 02 §8/§8.1) widen **where** this sentence applies — a stolen device, a browser-profile leak, or an OS backup of one is the same offline-cracking surface as a server DB leak — not its math: the identical H1 floor is enforced server-side, client-side at every unlock, and at cache READ (a cached sub-floor `kdfParams` payload refuses offline unlock outright). **Pattern-aware strength estimate:** the estimator collapses a repeated block (charged once, `period + 1`) and a ±1 run (charged 2) before the length term — spec 07 §2.3 `effectiveLength`, vector-pinned. Deliberately asymmetric: the **enrollment / change-password floor still scores the pre-collapse proxy**. The residual is unchanged and owned by the user: a weak-but-non-repetitive master password is still accepted, and this row's Argon2id cost is what stands behind it. The recovery kit's secret is generated (256 bits) and never typed into a KDF, so a leaked `recoveryVerifier` is not crackable (spec 01 §2.1). |
 | T9 | **Recovery-sheet thief** (private instances with operator recovery) | Holds A4 ⇒ can decrypt every escrowed UVK of an operator-posture account **given the sealed blobs** (needs server data too), and act as those accounts (R3). Physical security of the two sheets + USB is the control; the annual drill verifies presence. Compromise response: a new recovery key with a signed rotation (spec 04 §5), every opted-in device re-seals, the old blobs are replaced with no copy retained and with `secure_delete` and a WAL truncate (spec 04 §3). Residual: backups taken before the rotation still hold the old blobs and must be rotated out. The sheet's seed also signs rotations and assisted-recovery payloads, so its thief can sign a rotation to a key of their own; opted-in devices follow a signed rotation, which is why the seed lives only offline. No public instance holds such a sheet under variant R. |
 | T10 | **Malicious server substituting a recovery key** | The escrow anchor is the **pinned card's `recoveryFp`** — from the baked root, a link offer, or the operator's own setup — at full length, never a typed sheet and never a served value alone (spec 04 §2). A key change without a rotation signed by the old seed reaches opted-in people only as a warning that defaults to turning operator recovery off, and the first-consent walk shows the same warning to anyone opting in afterwards. The weak case is a typed-address or enrol pin made on a server that was already hostile (R22). The kit is symmetric (no public key) and T10-immune by construction; the public instance has no escrow under variant R. |
@@ -895,9 +895,8 @@ own settings. Anybody who can reach the server learns from its rules that it was
 backup, and when, to the millisecond, and each later time; this gives no key, content or account, but
 can help time a false message asking members to sign in again (accepted on 2026-11-26). It refuses before it opens anything beside a leftover
 write-ahead file, its companion or a rollback journal, and while any process on the host has the
-database open; through a symbolic link it looks beside the link, while SQLite uses the files beside
-the file the link leads to, so a leftover write-ahead file there gets past it and damages the put-back
-file as below (not kept yet, 2026-11-21). **Three guards around the command** (2026-12-11):
+database open; through a symbolic link it looks beside the file the link leads to, as SQLite does.
+**Four guards around the command** (2026-12-11, the fourth 2026-12-25):
 (1) **The start refusal.** A put-back nightly snapshot is in rollback mode. The server's start and every
 other command of the tool refuse a database with data whose header does not say write-ahead mode, with
 "this is a put-back snapshot: run `andvari admin restored` first". The command switches the database to
@@ -921,19 +920,36 @@ those files; they stay for the operator. A copy to another
 file system is forced to the disk before the original is removed. Where a file cannot be moved, the
 run is rolled back and the database stays refused; files already moved stay in `blobs-unclaimed/`.
 Where the run fails at its last step after files were moved, the run says how many stay there. A run
-again is safe and counts them as set aside by an earlier run. **The server's other commands and its start have
-no guard yet** (decided on 2026-11-21, not merged): a write-ahead file beside a database whose header
-does not say write-ahead mode is to be refused before anything opens it, through a link too, and
-`andvari setup` beside leftover files is to create nothing; until then a write-ahead file of the
-replaced database beside the put-back file is applied to it at the first opening by the server's start
-or any of those commands: the put-back file is damaged for good (the command then ends with an error),
-and the leftover files are deleted, so only the backup's file brings it back; a rollback journal of
-another database is rolled into the put-back file without a word. **Limits that stay with the guard:**
-a link whose target does not exist yet (no database is harmed; a leftover write-ahead file there is
-deleted by SQLite; to be mended before the first public release); a hard link (its leftovers lie beside
-the other name); a link swapped between the guard's look and the opening; a put-back file that is itself in write-ahead mode, which
-only `andvari admin restored` refuses; and a journal of another database, which nothing can tell from
-the database's own, since a rollback journal carries nothing that ties it to one database file.
+again is safe and counts them as set aside by an earlier run. (4) **The schema.** It is read before anything
+else in the database, by one set of rules at three places: by the command, on the put-back file and again
+under its lock, before its first write; at every opening by the server's start or by a command that opens
+the database as the start does; and by `andvari admin backup`. Each refuses a database that holds a trigger,
+a view or a virtual table; a table that this version does not know and that refers (`REFERENCES`) to one it
+knows; an index that it does not know on a table it knows, if that index is unique, has a `WHERE` or indexes
+anything but plain columns; one of andvari's own names in another letter case, or on something of another kind
+(a table with the name of an index); a comment, or a name in square brackets or backquotes, in the text of a
+table of andvari's or of an index on one; a table of andvari's with options after its columns (such as
+`WITHOUT ROWID`), with a rule added among them that has no blank after its first word (such as
+`UNIQUE(vaultId)`), or with columns that the start-up step reads otherwise than SQLite does; the table
+`session_chains` not word for word as this version makes it, where the start-up step will write into it before
+it compares the tables; an index of andvari's on another table, or with another `UNIQUE` or `WHERE`; an index
+whose text names another table than its entry does; a table that only an earlier release made, in a database
+with this version's marker; an entry of the schema with a NUL byte in it, or with one of these in its text outside quotes and comments: a parameter (such as `?1` or `$name`), a non-ASCII character, or a control character other than a tab or a line end; and a table or an index of SQLite's
+own in any form but SQLite's. The refusal names what was found and comes before andvari's first write. A plain
+table that this version does not know passes with its indexes, since a newer version can have added it (spec 02
+§5.1, "What a later version may add"), and so does a plain index on a table it knows. What else differs in
+andvari's own tables and indexes is for the start-up step (spec 02 §5.1). The rows are not judged: a row that
+someone changed reads as the server's own. **The guard of the start and the other
+commands** (kept since 2026-11-21): the server's start and every command that opens the database refuse a
+write-ahead file beside a database whose header does not say write-ahead mode, before anything opens it,
+through a symbolic link too, and `andvari setup` creates nothing beside leftover files. SQLite would apply the
+write-ahead file of the replaced database to the put-back file, which would be damaged for good. **Limits
+that stay with the guard:** a hard link (its leftovers lie beside the other name); a link swapped between the
+guard's look and the opening; a write-ahead file beside a put-back file that is itself in write-ahead mode,
+which only `andvari admin restored` refuses; and a journal of another database, which nothing can tell from
+the database's own, since a rollback journal carries nothing that ties it to one database file: only
+`andvari admin restored` and `andvari admin backup` refuse a journal beside the database, and any other
+opening rolls it into the file without a word.
 **What it cannot end, accepted on 2026-11-20:** a device revoked after the snapshot
 holds a device secret the server knows again, so with the account's master password it signs in as a
 known device, with no link where the account requires one for new devices and no new-device mail; the
@@ -1833,26 +1849,40 @@ the real worker, so a record added later fails it until it is decided.
   identity key (`selfIdentityPub:<userId>`) (spec 01 §7). A mark that the extension now remembers a new account
   (`accountRemembered:<address>`, after "Forget the earlier account on this device") stays until the next sign-in
   under that address says it; "Remove data for this server" removes it.
-- **The count of Saves pressed while locked** (`answeredSaves:<userId>`, spec 01 section 8.4): a number and a random
-  mark, nothing of a login. A lock, a sign-out and "Remove data for this server" keep it, because a login it counts can
-  still be lost after any of them. It goes once every Save it counts is settled, or its line is dismissed; "Forget the
-  earlier account on this device" and "Forget this server" remove it.
+- **The marks of Saves pressed while locked** (`answeredSaves:<userId>`, spec 01 section 8.4): one random mark for each,
+  with the keys of other addresses whose vaults hold its login, and nothing of the login. A lock, a sign-out and "Remove
+  data for this server" keep them, because such a login can still be lost after any of them. A mark goes once its Save is
+  settled, or the line that tells it is dismissed; "Forget the earlier account on this device" and "Forget this server"
+  remove the record, and "Forget this server" also takes that server's key off every mark kept for another one, unless the
+  browser refuses that write. A mark that could not go along when the person followed the server to a new address stays
+  under the old one's key, and is told at the new one. When its Save lands there, the mark names the new address and stays,
+  so another address of the account can still call that login lost. It goes once the person lets the login go, dismisses the
+  line or forgets the old address; "Forget this server" and "Forget the earlier account on this device" at the new address
+  leave it.
 - **The records of saves not settled yet** (`sentSave:<userId>:<id>`, spec 01 section 8.4): sealed under a key of that
   account; ids, a revision, the sums of the envelopes sent and at most one random mark, nothing else of the item. A
   lock and a sign-out keep them, because the version such a save replaced may still have no copy. Each goes once its save
   is settled; "Forget the earlier account on this device", "Forget this server" and "Remove data for this server" remove
   them. A person who never signs in here again, or whose account was deleted, leaves them until one of those three, and
   so does a save over an item in a shared vault that the account no longer has.
-- **Lock:** the trust set, the count and the records of saves; with quick unlock on, also the quick-unlock record, its
+- **The note of caught logins that an older tab record still calls saved** (`unstoredLogins`): the tab records say of each
+  caught login whether the vault held it at the last read. Where that is over, as when another device has deleted the
+  login, andvari notes it here as it writes the next record, before the browser has answered. If the browser refuses that
+  one, or stops andvari first, the older one stands, and at its next start andvari goes by this note too: it counts the
+  login as one that the vault does not hold. The note has the random number of each record that may stand and a random
+  number for each such login, and nothing of the login, its site or its account. It says nothing about any other record.
+  It goes once the browser has taken the next record, and at a lock or a sign-out. Where it cannot be read, andvari counts
+  none of these logins as saved, so it can say that one is lost although the vault holds it.
+- **Lock:** the trust set, those marks and the records of saves; with quick unlock on, also the quick-unlock record, its
   co-key and the known-logins digest; with it off, also the digest. The sealed snapshot goes.
-- **Sign-out:** the trust set, the count and the records of saves only.
+- **Sign-out:** the trust set, those marks and the records of saves only.
 - **A kept token** (rules of 2026-11-19, spec 03 §2; kept since 2026-11-19): the token of a session that ended as not
   confirmed lives in the worker's memory only, so it is never in storage and goes at a restart of the worker.
 - **"Forget this server":** the remembered address, the format marker, the session-seal key and the tab facts.
 - **Deletion from this browser:** none; the extension cannot delete an account.
 - **Refusal by the server:** before the next lock, the trust set and the sealed snapshot, readable until that lock
   (design 2026-11-15 §4.4); the quick-unlock record and the digest go at the refusal. After the lock, the trust set,
-  the count and the records of saves only.
+  those marks and the records of saves only.
 - **What names the account in plain text:** the device record's key carries the address, until "Forget this server";
   the remembered address (A15 (c)) carries it in its value and stays even then.
 

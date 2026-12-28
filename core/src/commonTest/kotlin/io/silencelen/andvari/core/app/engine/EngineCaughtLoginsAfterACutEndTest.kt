@@ -255,7 +255,10 @@ class EngineCaughtLoginsAfterACutEndTest {
         val e = RestoredStopRig.env(crypto)
         e.copyAtRest()
         val b = e.bed()
-        assertEquals(PlainResult.DONE, e.app.instance.forgetServer(assertNotNull(e.app.snapshot.instance)))
+        assertEquals(PlainResult.UNSENT_NOT_CONFIRMED, e.app.instance.forgetServer(assertNotNull(e.app.snapshot.instance)))
+        assertEquals(sorted(b.staying, b.goingHere, b.goingThere, b.elsewhere), e.queuedFor())
+        val check = assertNotNull(e.app.instance.forgetServerCheck(assertNotNull(e.app.snapshot.instance)))
+        assertEquals(PlainResult.DONE, e.app.instance.forgetServerConfirmed(check))
         assertEquals(sorted(b.goingThere, b.elsewhere), e.queuedFor())
     }
 

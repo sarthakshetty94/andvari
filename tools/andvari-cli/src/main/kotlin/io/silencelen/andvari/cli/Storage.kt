@@ -2,6 +2,7 @@ package io.silencelen.andvari.cli
 
 import io.silencelen.andvari.core.client.DeviceStateFile
 import io.silencelen.andvari.core.client.JsonDeviceState
+import io.silencelen.andvari.core.client.renameOnDisk
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -14,9 +15,9 @@ import java.nio.file.attribute.PosixFilePermissions
  *
  * The text goes into a temporary file in the same directory with an unpredictable name ([Files.createTempFile]: a
  * random part from a secure generator, created so that it fails when the name exists and never through a link), readable
- * by the owner only from the moment it exists, written and forced to the disk, then renamed over [f] in one step. A
- * failure removes it. Nothing at a predictable name is ever deleted or written (the old
- * `<name>.tmp` let anyone who can write the directory aim the write).
+ * by the owner only from the moment it exists, written and forced to the disk, then renamed over [f] in one step. The disk
+ * is asked to take the rename, too ([renameOnDisk]). A failure removes the temporary file. Nothing at a predictable name is
+ * ever deleted or written (the old `<name>.tmp` let anyone who can write the directory aim the write).
  */
 class OwnerOnlyFile(private val f: File) : DeviceStateFile {
     override fun read(): String? = if (f.isFile) f.readText() else null
@@ -39,6 +40,7 @@ class OwnerOnlyFile(private val f: File) : DeviceStateFile {
                 ch.force(true)
             }
             Files.move(tmp, f.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            renameOnDisk(f)
         } catch (e: Exception) {
             runCatching { Files.deleteIfExists(tmp) }
             throw e

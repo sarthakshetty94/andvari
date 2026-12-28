@@ -25,82 +25,100 @@ internal sealed class CopyRoad(
     val why: CopyDeletion?,
     /** Which of the logins the phone caught go with it ([ContentStores.drop]); null: none, and their key stays. */
     val caught: CaughtLoginsGo?,
+    /**
+     * Of the logins [caught] says go, only those the person's question counted, by their ids; one caught since stays,
+     * sealed. Null: every one of them (the question could not tell which were there and said so, or no question counted
+     * them). The marks of an end keep the same ids at rest, for a start that finishes it.
+     */
+    val named: Set<String>?,
 ) {
     /**
-     * Any road that is not one of a stop's own ends: the logins caught for the account that goes go, unless [caught] says
-     * otherwise; another account's stay, sealed, for its own next sign-in.
+     * The copies at rest that the first step of a forgetting by this road has deleted, by server and account
+     * ([EngineAppApi.workGoes]): the end itself doesn't delete them a second time where the platform says that none lies there.
      */
-    class Other(why: CopyDeletion?, caught: CaughtLoginsGo = CaughtLoginsGo.THE_ACCOUNTS) : CopyRoad(why, caught)
+    val copiesGone: MutableSet<Pair<String, String>> = HashSet()
+
+    /**
+     * Any road that is not one of a stop's own ends: the logins caught for the account that goes go, unless [caught] says
+     * otherwise, and of those only the [named]; another account's stay, sealed, for its own next sign-in.
+     */
+    class Other(why: CopyDeletion?, caught: CaughtLoginsGo = CaughtLoginsGo.THE_ACCOUNTS, named: Set<String>? = null) : CopyRoad(why, caught, named)
 
     /** One of a stop's own ends. */
-    class StopEnd private constructor(why: CopyDeletion?, caught: CaughtLoginsGo?) : CopyRoad(why, caught) {
+    class StopEnd private constructor(why: CopyDeletion?, caught: CaughtLoginsGo?, named: Set<String>?) : CopyRoad(why, caught, named) {
         companion object {
             /**
              * The sign-out of [confirmed], the check the person confirmed: a stop's end only where that check asked the
              * question about the backup file ([SignOutCheck.restoredStop]); otherwise a sign-out like any other. The
-             * logins the phone caught beside the stopped copy stay for the account's next sign-in. Any other sign-out takes
-             * the account's own caught logins, and no other account's.
+             * logins the phone caught beside the stopped copy stay for the account's next sign-in, also where a start finishes
+             * the sign-out (its mark names none). Any other sign-out takes the account's own caught logins that the check
+             * counted, and no other account's.
              */
             fun afterSignOutQuestion(confirmed: SignOutCheck): CopyRoad =
-                if (confirmed.restoredStop) StopEnd(CopyDeletion.SIGNED_OUT, CaughtLoginsGo.NONE) else Other(CopyDeletion.SIGNED_OUT)
+                if (confirmed.restoredStop) StopEnd(CopyDeletion.SIGNED_OUT, CaughtLoginsGo.NONE, emptySet())
+                else Other(CopyDeletion.SIGNED_OUT, named = confirmed.counted.caughtIds)
 
             /**
              * "Keep me signed in" turned off after the person answered [confirmed]: the file goes, and the account's kept
              * records with it as at a sign-out. The person stays signed in: the logins the
              * phone caught and their key stay.
              */
-            fun afterKeepOffQuestion(@Suppress("UNUSED_PARAMETER") confirmed: KeepOffCheck): CopyRoad = StopEnd(CopyDeletion.SIGNED_OUT, null)
+            fun afterKeepOffQuestion(@Suppress("UNUSED_PARAMETER") confirmed: KeepOffCheck): CopyRoad = StopEnd(CopyDeletion.SIGNED_OUT, null, null)
 
             /**
              * "Forget this server", confirmed for [confirmed], the server on show: the logins caught for every account of that
-             * server go, and only those.
+             * server that its check counted go ([named]), and only those.
              */
-            fun forgettingTheServer(@Suppress("UNUSED_PARAMETER") confirmed: InstanceSnapshot): CopyRoad =
-                StopEnd(CopyDeletion.FORGOT_SERVER, CaughtLoginsGo.THE_SERVERS)
+            fun forgettingTheServer(@Suppress("UNUSED_PARAMETER") confirmed: InstanceSnapshot, named: Set<String>?): CopyRoad =
+                StopEnd(CopyDeletion.FORGOT_SERVER, CaughtLoginsGo.THE_SERVERS, named)
 
             /**
              * "Forget the server at the new address" for [confirmed], the card on show, once its check allowed it: the
              * person's yes where the check asked, or a check that asked nothing. What goes is as in the other forgetting.
              */
-            fun forgettingTheServer(@Suppress("UNUSED_PARAMETER") confirmed: InstanceCardState.Moved): CopyRoad =
-                StopEnd(CopyDeletion.FORGOT_SERVER, CaughtLoginsGo.THE_SERVERS)
+            fun forgettingTheServer(@Suppress("UNUSED_PARAMETER") confirmed: InstanceCardState.Moved, named: Set<String>?): CopyRoad =
+                StopEnd(CopyDeletion.FORGOT_SERVER, CaughtLoginsGo.THE_SERVERS, named)
 
             /**
              * The forgetting after a deletion whose outcome is not known, of [confirmed], the check the person confirmed: a
              * stop's end only where that check asked the question about the backup file ([ForgetUnknownDeletion.restoredStop]).
-             * The logins caught beside the copy stay: the account may still be there, and its next sign-in takes them.
+             * The logins caught beside the copy stay: the account may still be there, and its next sign-in takes them (a start
+             * that finishes the forgetting takes none either). Otherwise the account's own that the check counted go.
              */
             fun afterForgetQuestion(confirmed: ForgetUnknownDeletion): CopyRoad =
-                if (confirmed.restoredStop) StopEnd(CopyDeletion.FORGOT_SERVER, CaughtLoginsGo.NONE) else Other(CopyDeletion.FORGOT_SERVER)
+                if (confirmed.restoredStop) StopEnd(CopyDeletion.FORGOT_SERVER, CaughtLoginsGo.NONE, emptySet())
+                else Other(CopyDeletion.FORGOT_SERVER, named = confirmed.counted.caughtIds)
 
             /**
              * "Forget the earlier account on this device", of [confirmed], the confirmation the person took: a stop's end only
              * where that confirmation said that the stopped copy goes ([EarlierAccountKnown.restoredStop]). Either way the
-             * logins caught for that account go, and only those.
+             * logins caught for that account that the confirmation counted go, and only those.
              */
             fun forgettingTheEarlierAccount(confirmed: EarlierAccountKnown): CopyRoad =
-                if (confirmed.restoredStop) StopEnd(CopyDeletion.FORGOT_SERVER, CaughtLoginsGo.THE_ACCOUNTS)
-                else Other(CopyDeletion.FORGOT_SERVER, CaughtLoginsGo.THE_ACCOUNTS)
+                if (confirmed.restoredStop) StopEnd(CopyDeletion.FORGOT_SERVER, CaughtLoginsGo.THE_ACCOUNTS, confirmed.counted.caughtIds)
+                else Other(CopyDeletion.FORGOT_SERVER, CaughtLoginsGo.THE_ACCOUNTS, confirmed.counted.caughtIds)
 
             /**
              * The deletion of the account that its server confirmed, of [confirmed], the mark of the deletion the person
              * confirmed (kept at rest, so a deletion a stop cut is finished by the same end). It asks nothing about a backup
              * file and cannot: a copy stopped after the deletion's question came after it (the deletion is not offered on a
              * stopped copy), and the account's keys are forgotten with the deletion, so the copy could never be opened again
-             * on this device. The logins caught for that account go, and only those.
+             * on this device. The logins caught for that account go, and only those: every one, since those its yes did not
+             * count are written into the mark first, and said.
              */
             fun afterConfirmedDeletion(@Suppress("UNUSED_PARAMETER") confirmed: EngineAccountSettings.Companion.DeletionMark): CopyRoad =
-                StopEnd(CopyDeletion.ACCOUNT_DELETED, CaughtLoginsGo.THE_ACCOUNTS)
+                StopEnd(CopyDeletion.ACCOUNT_DELETED, CaughtLoginsGo.THE_ACCOUNTS, null)
 
             /**
              * The removal of the account a phone holds as its server's operator, of [confirmed], the card on show whose
              * confirmation says that the removal deletes this phone's copy
              * ([io.silencelen.andvari.core.app.HeldOperatorAccount.removeLine]): a stopped copy goes with it, so that none
              * is left at rest with nothing on the device that leads to it. What else goes is what a sign-out takes, as the
-             * removal of a copy that is not stopped takes it: of the logins the phone caught, that account's own.
+             * removal of a copy that is not stopped takes it: of the logins the phone caught, that account's own that the card
+             * counted.
              */
-            fun removingTheHeldAccount(@Suppress("UNUSED_PARAMETER") confirmed: io.silencelen.andvari.core.app.HeldOperatorAccount): CopyRoad =
-                StopEnd(CopyDeletion.SIGNED_OUT, CaughtLoginsGo.THE_ACCOUNTS)
+            fun removingTheHeldAccount(confirmed: io.silencelen.andvari.core.app.HeldOperatorAccount): CopyRoad =
+                StopEnd(CopyDeletion.SIGNED_OUT, CaughtLoginsGo.THE_ACCOUNTS, confirmed.counted.caughtIds)
         }
     }
 }

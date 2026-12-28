@@ -40,16 +40,19 @@ import org.jetbrains.skia.Surface as SkiaSurface
 
 /**
  * The desktop's first screen after the person's own sign-out that its server did not confirm, drawn in a window from
- * the fake: its one-time notice says so in the approved words, with Dismiss under it. Dismiss, pressed as a click on it
- * does, takes the notice away, read in the app's state after the press.
+ * the fake: its notice says so in the approved words, with Dismiss under it. Dismiss, pressed as assistive technology
+ * does, leads to the notice first and then takes it away, read in the app's state after the press.
  */
 class SignOutNotConfirmedNoticeDesktopTest {
     private companion object {
         /** The notice's approved words, copied as they are. */
-        const val WORDS = "You're signed out, but andvari couldn't confirm that your server ended this device's sign-in, so it may stay signed in until it runs out. To end it now, open Settings → Your devices on another of your devices, find this device, and choose Sign this device out."
+        const val WORDS = "andvari couldn't confirm with the server that every sign-out on this device went through, so one or more sign-ins may still be open there. On another device, open each account that was signed out on this one, and look under Settings → Your devices. If this device is still signed in there, choose Sign this device out."
         const val WIDTH = 1100
         const val HEIGHT = 800
     }
+
+    /** The time by the clock of the app's model. */
+    private var now = 0L
 
     /** The fake at the first screen after a sign-out its server did not confirm, reached by the scene's name, with the desktop's model over it. */
     private fun firstScreen(): Triple<FakeDesktopAppApi, TrustModel, EntryScreen.FirstRun> {
@@ -58,7 +61,7 @@ class SignOutNotConfirmedNoticeDesktopTest {
             "the fake has a scene for the first screen after a sign-out its server did not confirm",
         )
         val api = FakeScenes.desktopAt(scene)
-        val model = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { 0L })
+        val model = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { now })
         val screen = assertIs<EntryScreen.FirstRun>(api.snapshot.entry)
         assertEquals("SIGN_OUT_NOT_CONFIRMED", screen.notice?.name, "the first screen's notice is the unconfirmed sign-out's")
         return Triple(api, model, screen)
@@ -85,7 +88,12 @@ class SignOutNotConfirmedNoticeDesktopTest {
         try {
             assertEquals(1, window.texts().count { it == WORDS }, "the notice stands before Dismiss: ${window.texts()}")
             assertEquals(1, window.texts().count { it == dismiss }, "one Dismiss is drawn: ${window.texts()}")
+            // It counts once it has stood there for a second. The notice had no focus yet, so the first press only leads to it.
+            now += 1_000
             assertEquals(true, window.press(dismiss), "Dismiss is pressed where it is drawn")
+            assertEquals(1, window.texts().count { it == WORDS }, "the notice still stands: ${window.texts()}")
+            now += 1_000
+            assertEquals(true, window.press(dismiss), "Dismiss is pressed again")
         } finally {
             window.close()
         }
@@ -101,7 +109,7 @@ class SignOutNotConfirmedNoticeDesktopTest {
         private var t = 0L
 
         /** The window's own queue: what its effects start runs after the frame is drawn, as on the window's event thread. */
-        private val queued = ArrayDeque<Runnable>()
+        private val queued = java.util.concurrent.ConcurrentLinkedDeque<Runnable>()
         private val events = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) {
                 queued.addLast(block)
@@ -160,7 +168,7 @@ class SignOutNotConfirmedNoticeDesktopTest {
         /** The texts drawn inside the window. */
         fun texts(): List<String> = nodes().flatMap { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
 
-        /** Presses what draws [text], as a click on it does. */
+        /** Presses what draws [text], as assistive technology does. */
         fun press(text: String): Boolean {
             var n = nodes().firstOrNull { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == text } }
             while (n != null) {

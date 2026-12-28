@@ -27,7 +27,7 @@ class FakeSignOutNotConfirmedTest {
         val app = FakeScenes.at(scene)
         assertNull(app.snapshot.account, "signed out")
         assertEquals(notConfirmed, firstRun(app).notice?.name, "the first screen's notice")
-        app.entry.dismissNotice(firstRun(app))
+        app.entry.dismissSignOutNotConfirmed(firstRun(app))
         assertNull(firstRun(app).notice, "the dismiss takes it away")
     }
 

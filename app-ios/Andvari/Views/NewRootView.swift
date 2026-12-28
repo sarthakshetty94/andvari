@@ -40,9 +40,21 @@ enum NewEngineSwitch {
 /// beside `-AndvariDemoVault`, the demo vault is the same, but a move of its shared vault was left unfinished, so the
 /// offer to finish that move stands above every page of the open vault (a UI test presses it over an open editor so);
 /// without `-AndvariDemoVault` that argument does nothing. Started with `-AndvariDemoKeptVault` beside
-/// `-AndvariDemoVault`, the demo vault is the same, but its sign-out counts one vault kept under Recently removed, and
-/// its account's deletion counts that vault and two changes not sent, so the questions before both say what goes too (a
-/// UI test pictures them so); without `-AndvariDemoVault` that argument does nothing. Started with
+/// `-AndvariDemoVault`, the demo vault is the same, but its sign-out and the forgetting of its server count one vault
+/// kept under Recently removed, and its account's deletion counts that vault and two changes not sent, so the questions
+/// before all three say what goes too (a UI test pictures them so); without `-AndvariDemoVault` that argument does
+/// nothing. Started with
+/// `-AndvariDemoAccountDeleted` beside `-AndvariDemoVault` or `-AndvariDemoFirstRun`, the app opens as after a start
+/// that finished another account's deletion, with a login and a passkey that came in late, and passkeys that may still
+/// be here: the lock screen of the demo vault, or the first screen, says so in one notice until it is closed (a UI test
+/// pictures both so); beside neither, that argument does nothing. Started with `-AndvariDemoSignOutNotConfirmed` beside
+/// `-AndvariDemoVault`, the lock screen of the demo vault says, in one notice until it is closed, that the server didn't
+/// confirm a sign-out on this phone (a UI test pictures it so); without `-AndvariDemoVault` that argument does nothing.
+/// Started with `-AndvariDemoForgetAccount` and the name of an account
+/// after it, the app opens over a made-up one with an account to forget or to remove, of which this phone keeps one
+/// vault under Recently removed: `no-answer`, signed in, its deletion without an answer; `admin`, on the first screen,
+/// held here because it became its server's admin account; `earlier`, at the sign-in of an account that was made again (a
+/// UI test pictures the question before each so). Started with
 /// `-AndvariDemoFirstRunNotice`, over the made-up first run with one notice on its
 /// first screen (a recovery that stopped), signed out. Where
 /// the bridge hands out no interface (the release framework, which every build that leaves the project links), nothing
@@ -64,6 +76,9 @@ enum DemoSwitch {
     static let keyChangedArgument = "-AndvariDemoKeyChanged"
     static let moveUnfinishedArgument = "-AndvariDemoMoveUnfinished"
     static let keptVaultArgument = "-AndvariDemoKeptVault"
+    static let accountDeletedArgument = "-AndvariDemoAccountDeleted"
+    static let signOutNotConfirmedArgument = "-AndvariDemoSignOutNotConfirmed"
+    static let forgetAccountArgument = "-AndvariDemoForgetAccount"
 
     /// How far the demo vault's clock stands on with `-AndvariDemoCodeNearZero`: 26 s into a 30 s period.
     static let codeNearZeroMs: Int64 = 26_000
@@ -74,7 +89,7 @@ enum DemoSwitch {
         let arguments = ProcessInfo.processInfo.arguments
         return arguments.contains(vaultArgument) || arguments.contains(firstRunArgument) || arguments.contains(kitInSettingsArgument)
             || arguments.contains(kitAfterSignUpArgument) || arguments.contains(kitAfterRecoveryArgument)
-            || arguments.contains(firstRunNoticeArgument)
+            || arguments.contains(firstRunNoticeArgument) || arguments.contains(forgetAccountArgument)
     }
 
     /// Tell the shared code to build the screen model over the interface the launch asks for, where the bridge hands one.
@@ -83,10 +98,17 @@ enum DemoSwitch {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains(firstRunArgument) {
             if let app = AndvariBridge.shared.fakeApp(scene: FakeScene.firstRun) {
+                if arguments.contains(accountDeletedArgument) {
+                    anotherAccountDeleted(in: app)
+                }
                 _ = IphoneApp.shared.drawOver(app: app)
             }
         } else if arguments.contains(firstRunNoticeArgument) {
             if let app = AndvariBridge.shared.fakeApp(scene: FakeScene.firstRunRecoveryStopped) {
+                _ = IphoneApp.shared.drawOver(app: app)
+            }
+        } else if let at = arguments.firstIndex(of: forgetAccountArgument) {
+            if let app = appWithAccountToForget(arguments.dropFirst(at + 1).first) {
                 _ = IphoneApp.shared.drawOver(app: app)
             }
         } else if arguments.contains(kitInSettingsArgument) {
@@ -121,7 +143,14 @@ enum DemoSwitch {
                 }
                 if arguments.contains(keptVaultArgument) {
                     app.script.heldCopiesAtSignOut(count: KotlinInt(int: 1))
+                    app.script.heldCopiesAtForget(count: KotlinInt(int: 1))
                     app.script.deletionTakes(unsent: KotlinInt(int: 2), held: KotlinInt(int: 1))
+                }
+                if arguments.contains(accountDeletedArgument) {
+                    anotherAccountDeleted(in: app)
+                }
+                if arguments.contains(signOutNotConfirmedArgument) {
+                    app.script.signOutNotConfirmedOnLockScreen()
                 }
                 if arguments.contains(sessionEndedArgument) {
                     app.script.sessionEndedByServer()
@@ -129,6 +158,42 @@ enum DemoSwitch {
                 _ = IphoneApp.shared.drawOver(app: app)
             }
         }
+    }
+
+    /// `-AndvariDemoForgetAccount`: the made-up app for the account named [which], one vault of it kept under Recently
+    /// removed. The account that was made again is met as the UI test signs in to it, by its own email and password.
+    private static func appWithAccountToForget(_ which: String?) -> FakeAppApi? {
+        let app: FakeAppApi?
+        switch which {
+        case "no-answer":
+            app = AndvariBridge.shared.fakeApp(scene: FakeScene.deletionOutcomeUnknown)
+        case "admin":
+            app = AndvariBridge.shared.fakeApp(scene: FakeScene.firstRun)
+            app?.script.heldAsOperator = FakeScript.HeldOperator(
+                email: "ada@example.com", serverName: "Family", origin: "https://family.example", unsentChanges: KotlinInt(int: 0),
+                keptNoCopy: false, userId: "held-account", notStored: false, untold: []
+            )
+        case "earlier":
+            app = AndvariBridge.shared.fakeApp(scene: FakeScene.signIn)
+            if let script = app?.script {
+                _ = script.publicInstance.addAccount(email: "ada@example.com", password: "correct horse battery staple")
+                script.earlierAccountKnown = true
+                script.earlierCopyKept = true
+                script.earlierCopyUnsent = KotlinInt(int: 0)
+                script.identityFault = true
+            }
+        default:
+            return nil
+        }
+        app?.script.heldCopiesAtForget(count: KotlinInt(int: 1))
+        app?.script.changed()
+        return app
+    }
+
+    /// `-AndvariDemoAccountDeleted`: a start of the app finished the deletion of another account. One login and one
+    /// passkey came in late, and passkeys may still be here, so the notice says all it can.
+    private static func anotherAccountDeleted(in app: FakeAppApi) {
+        app.script.accountDeletedAtStart(email: "ada@example.com", late: KotlinInt(int: 1), latePasskeys: 1, passkeysMayBeLeft: true)
     }
 
     /// The demo vault's account, on the pretend public server where the demo built it.

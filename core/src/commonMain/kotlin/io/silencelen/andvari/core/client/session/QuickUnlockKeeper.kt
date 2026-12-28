@@ -709,9 +709,15 @@ class QuickUnlockKeeper(
     private fun putOffer(origin: String, userId: String, o: Offer) =
         state.set(offerKey(origin, userId), WireJson.json.encodeToString(Offer.serializer(), o))
 
+    /**
+     * The latest time this device's clock has shown, [now] included. It is stored only when it is at least a minute past the
+     * stored one: storing it writes the whole file of the device's records, and every page that the open vault publishes
+     * asks for it, even the one for each letter typed in the search. So the stored time can be less than a minute behind.
+     */
     private fun bumpHighWater(now: Long): Long {
-        val hw = maxOf(state.get(KEY_HIGH_WATER)?.toLongOrNull() ?: 0L, now)
-        state.set(KEY_HIGH_WATER, hw.toString())
+        val stored = state.get(KEY_HIGH_WATER)?.toLongOrNull() ?: 0L
+        val hw = maxOf(stored, now)
+        if (hw - stored >= HIGH_WATER_STORED_EVERY_MS) state.set(KEY_HIGH_WATER, hw.toString())
         return hw
     }
 
@@ -761,6 +767,7 @@ class QuickUnlockKeeper(
         const val KEY_SEALED = "ovh.quick"
         const val KEY_STAMP = "ovh.quick.stamp"
         const val KEY_HIGH_WATER = "ovh.quick.hw"
+        private const val HIGH_WATER_STORED_EVERY_MS = 60_000L
     }
 }
 

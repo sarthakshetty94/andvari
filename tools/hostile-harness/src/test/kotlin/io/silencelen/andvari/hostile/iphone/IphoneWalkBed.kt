@@ -379,6 +379,18 @@ class IphoneWalk(
     }
 }
 
+/** One object that a walk met, and the way to it from where the walk began. */
+class Met(val what: Any, private val from: Met?, private val by: Any) {
+    /** The start by its class, a field by its name, an element of a list, map or array by its place. It names no value. */
+    val way: String get() = generateSequence(this) { it.from }.toList().asReversed().joinToString("") { m ->
+        when {
+            m.by is Int -> "[${m.by}]"
+            m.from == null -> "${m.by}"
+            else -> ".${m.by}"
+        }
+    }
+}
+
 /**
  * Every object reachable from [root], deeply: fields, lists, maps, arrays, the scope's jobs and the continuations of
  * the work under way. Objects in [stop] are not walked into, and neither is any object of the shared code outside the
@@ -386,34 +398,38 @@ class IphoneWalk(
  * what the engine keeps is then not the model's. Nothing of the server, the proxy, the command-line tool, the HTTP
  * client or a thread is walked into either: they are not the device's memory under test.
  */
-fun deeplyReached(root: Any, stop: List<Any>, stopAtTheEngine: Boolean): List<Any> {
+fun deeplyReached(root: Any, stop: List<Any>, stopAtTheEngine: Boolean): List<Met> {
     val seen = java.util.IdentityHashMap<Any, Boolean>()
-    val out = ArrayList<Any>()
-    val queue = ArrayDeque<Any>()
-    queue.add(root)
+    val out = ArrayList<Met>()
+    val queue = ArrayDeque<Met>()
+    queue.add(Met(root, null, root.javaClass.simpleName))
     val frameCaller = Class.forName("kotlin.coroutines.jvm.internal.BaseContinuationImpl").getDeclaredField("completion").also { it.isAccessible = true }
     val outside = listOf("io.silencelen.andvari.server.", "io.silencelen.andvari.cli.", "io.silencelen.andvari.hostile.", "io.ktor.", "java.net.http.", "jdk.internal.net.")
     while (queue.isNotEmpty()) {
         check(seen.size < 1_500_000) { "the walk did not end: it would prove nothing" }
-        val o = queue.removeFirst()
+        val met = queue.removeFirst()
+        val o = met.what
+        fun goOn(to: Any?, by: Any) {
+            if (to != null && !seen.containsKey(to)) queue.add(Met(to, met, by))
+        }
         if (seen.put(o, true) != null || stop.any { it === o }) continue
         val c = o.javaClass
         val name = c.name
         if (outside.any { name.startsWith(it) }) continue
         if (stopAtTheEngine && name.startsWith("io.silencelen.andvari.core.") && !name.startsWith("io.silencelen.andvari.core.iphone.")) {
-            if (frameCaller.declaringClass.isInstance(o)) frameCaller.get(o)?.let { queue.add(it) }
+            if (frameCaller.declaringClass.isInstance(o)) goOn(frameCaller.get(o), frameCaller.name)
             continue
         }
-        out += o
+        out += met
         if (o is String || o is CharArray || o is ByteArray || o is Class<*> || o is ClassLoader || o is Thread || o is Number || o is Boolean || o is Char || o is Enum<*>) continue
         if (c.isArray) {
-            if (!c.componentType.isPrimitive) (o as Array<*>).forEach { if (it != null) queue.add(it) }
+            if (!c.componentType.isPrimitive) (o as Array<*>).forEachIndexed { i, v -> goOn(v, i) }
             continue
         }
-        if (o is Collection<*>) runCatching { o.forEach { if (it != null) queue.add(it) } }
-        if (o is Map<*, *>) runCatching { o.forEach { (k, v) -> k?.let { queue.add(it) }; v?.let { queue.add(it) } } }
+        if (o is Collection<*>) runCatching { o.forEachIndexed { i, v -> goOn(v, i) } }
+        if (o is Map<*, *>) runCatching { o.entries.forEachIndexed { i, (k, v) -> goOn(k, i); goOn(v, i) } }
         if (name.startsWith("java.") || name.startsWith("jdk.") || name.startsWith("sun.")) continue
-        for (f in runCatching { fields(c) }.getOrDefault(emptyList())) if (!f.type.isPrimitive) runCatching { f.get(o) }.getOrNull()?.let { queue.add(it) }
+        for (f in runCatching { fields(c) }.getOrDefault(emptyList())) if (!f.type.isPrimitive) goOn(runCatching { f.get(o) }.getOrNull(), f.name)
     }
     return out
 }
@@ -422,30 +438,60 @@ private fun fields(c: Class<*>) = generateSequence(c) { it.superclass }.takeWhil
     .flatMap { it.declaredFields.asSequence() }.filter { !Modifier.isStatic(it.modifiers) }.onEach { it.isAccessible = true }.toList()
 
 /** Every object the model reaches through its own fields, its flows' values and the kit hold's, one level into lists and arrays. */
-fun reached(m: IphoneTrustModel): List<Any> {
-    val out = ArrayList<Any>()
-    fun add(v: Any?) {
+fun reached(m: IphoneTrustModel): List<Met> {
+    val out = ArrayList<Met>()
+    fun add(v: Any?, from: Met, by: Any) {
+        val met = Met(v ?: return, from, by)
         when (v) {
-            null -> Unit
-            is StateFlow<*> -> add(v.value)
-            is Array<*> -> { out += v; v.forEach { if (it != null) out += it } }
-            is Collection<*> -> v.forEach { if (it != null) out += it }
-            else -> out += v
+            is StateFlow<*> -> add(v.value, met, "value")
+            is Array<*> -> { out += met; v.forEachIndexed { i, e -> if (e != null) out += Met(e, met, i) } }
+            is Collection<*> -> v.forEachIndexed { i, e -> if (e != null) out += Met(e, met, i) }
+            else -> out += met
         }
     }
-    for (f in fields(IphoneTrustModel::class.java)) add(f.get(m))
-    for (f in fields(KitHold::class.java)) add(f.get(m.kitHold))
+    val model = Met(m, null, m.javaClass.simpleName)
+    val hold = Met(m.kitHold, model, "kitHold")
+    for (f in fields(IphoneTrustModel::class.java)) add(f.get(m), model, f.name)
+    for (f in fields(KitHold::class.java)) add(f.get(m.kitHold), hold, f.name)
     return out
 }
 
 /**
- * Of [found], what holds one of [texts], as a `String` or as chars: the kinds of the objects. A `String` counts when it
- * is one of [texts], or, unless [exact], when it holds one (a kit's group is four characters, so over the engine's many
- * encoded strings only an exact match says anything).
+ * Of [found], what holds one of [texts], as a `String` or as chars. For each of those objects: its kind, its length, the
+ * way to it where it is a [Met], and which of [texts] it holds, by their numbers. None of its text is named.
+ *
+ * [texts] are groups of a kit: three or four characters of base64url. An encoded value or a plain word can have the same
+ * characters in it by chance. So a group counts where it stands apart, with no character of base64url right before it or
+ * right after it, or where it is joined to the group that follows it or comes before it in [texts] or in the [kit].
+ * With [exact], for the many encoded values of the engine, a `String` counts only when it is one of [texts].
  */
-fun holding(found: List<Any>, texts: List<String>, exact: Boolean = false): List<String> = found.filter { o ->
-    (o is String && texts.any { if (exact) it == o else it in o }) || (o is CharArray && o.concatToString().let { s -> texts.any { it in s } })
-}.map { it.javaClass.simpleName }
+fun holding(found: List<Any>, texts: List<String>, exact: Boolean = false, kit: List<String> = texts): List<String> {
+    val next = texts.zipWithNext() + kit.zipWithNext()
+    return found.mapNotNull { f ->
+        val o = if (f is Met) f.what else f
+        val s = when (o) {
+            is String -> o
+            is CharArray -> o.concatToString()
+            else -> return@mapNotNull null
+        }
+        val held = texts.indices.filter { i ->
+            if (exact && o is String) s == texts[i]
+            else standsApart(texts[i], s) || next.any { (a, b) -> (texts[i] == a || texts[i] == b) && joined(a, b, s) }
+        }
+        if (held.isEmpty()) null
+        else "${o.javaClass.simpleName} of ${s.length} characters${if (f is Met) " at ${f.way}" else ""} holds ${held.joinToString { "no. ${it + 1}" }} of ${texts.size}"
+    }
+}
+
+/** Whether [text] is somewhere in [s] with no character of base64url right before it or right after it. */
+private fun standsApart(text: String, s: String): Boolean =
+    generateSequence(s.indexOf(text)) { s.indexOf(text, it + 1) }.takeWhile { it >= 0 }
+        .any { !ofBase64Url(s.getOrNull(it - 1)) && !ofBase64Url(s.getOrNull(it + text.length)) }
+
+private fun ofBase64Url(c: Char?): Boolean = c != null && (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '-' || c == '_')
+
+/** Whether [s] has [a] and then [b], with nothing, `-` or `_` between them. With anything else there, [standsApart] decides. */
+private fun joined(a: String, b: String, s: String): Boolean = listOf("", "-", "_").any { a + it + b in s }
 
 /**
  * Launch [block] in this scope (the iPhone's main thread), as a screen launches a content's call. What it throws still

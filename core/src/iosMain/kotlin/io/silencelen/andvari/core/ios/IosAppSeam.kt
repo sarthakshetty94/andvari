@@ -196,8 +196,6 @@ class IosAppSeam internal constructor(
     val placeholders: List<String>,
     private val secureFile: KeychainStateFile,
     internal val crypto: CryptoProvider,
-    /** The queue of logins autofill caught, the very one the engine takes them from. */
-    private val saveQueue: SaveQueueStore,
 ) {
     /** The saved sign-in is there but cannot be read now: the first screen says so instead of being silent. */
     val savedSignInUnreadable: Boolean get() = secureFile.unreadable
@@ -207,12 +205,6 @@ class IosAppSeam internal constructor(
      * name that starts with `new`, `copy`, `alloc` or `init` with a `do` prefix.
      */
     fun signedInAgain() = secureFile.signedInAgain()
-
-    /**
-     * Runs [count] over the queue of logins that autofill caught and that still wait on this phone, and hands back its
-     * answer; null where the queue cannot be read now.
-     */
-    internal fun caughtLoginsWaiting(count: (SaveQueueStore) -> Int?): Int? = count(saveQueue)
 
     internal companion object {
         /**
@@ -335,10 +327,15 @@ class IosAppSeam internal constructor(
                     // at all. The rename never replaces a file, so a followed move carries the copy to the new names.
                     // The cache opens through `openSqlBox`, whose iPhone actual (SqlBox.ios.kt) needs the sqlite3 interop:
                     // the Linux compile probe stubs it, so the SQLite side of this has been compiled only on a Mac.
+                    // With the file system's existence check, as on Android: where no database is there, its mark and
+                    // whether it holds unsent changes are read as none without opening one, so an opening held in memory
+                    // makes no file, and whether a copy may lie at rest is told by that check alone. A followed move whose
+                    // rename will carry the copy whole leaves it unread.
                     cacheFiles = SqliteVaultCacheFiles(
                         IosFiles.dir(layout.vaultCacheDir, FileClasses.OPEN_OR_NEW),
                         IosFiles::moveWithoutReplacing,
                         IosFiles::remove,
+                        IosFiles::exists,
                     ),
                     // What a lock cut short (a move, a save with files, the applied saves), over the old path's file
                     // stores in the app's own container; the save queue and the fill snapshot in the App Group, where the
@@ -368,7 +365,7 @@ class IosAppSeam internal constructor(
             api.start()
             // For the lifetime of the process, as the API itself: the Safari extension's native handler reads it.
             GroupServerShare.follow(api, GroupServerShare(layout.groupSuite), CoroutineScope(SupervisorJob() + shareContext))
-            return IosAppSeam(api, spec?.joinBase, spec?.placeholders.orEmpty(), secureFile, crypto, saveQueue)
+            return IosAppSeam(api, spec?.joinBase, spec?.placeholders.orEmpty(), secureFile, crypto)
         }
 
         /**

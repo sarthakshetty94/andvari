@@ -4,10 +4,14 @@ import io.silencelen.andvari.app.autofill.AutofillSave
 import io.silencelen.andvari.app.autofill.caughtWords
 import io.silencelen.andvari.app.autofill.copyIsStopped
 import io.silencelen.andvari.core.app.AppPlatform
+import io.silencelen.andvari.core.app.CopyKey
+import io.silencelen.andvari.core.app.InMemorySaveQueue
+import io.silencelen.andvari.core.app.SaveQueue
 import io.silencelen.andvari.core.app.SignOutCheck
 import io.silencelen.andvari.core.app.fake.FakeAppApi
 import io.silencelen.andvari.core.app.fake.FakeScene
 import io.silencelen.andvari.core.app.fake.FakeScenes
+import io.silencelen.andvari.core.client.OriginCanon
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -24,8 +28,13 @@ import kotlin.test.assertTrue
 class CaughtLoginsOnAStoppedCopyTest {
     private fun keyOf(t: UiText): Placeholder = assertIs<UiText.Ph>(t).placeholder
 
-    private fun checkOf(stopped: Boolean): SignOutCheck? {
+    /** The sign-out's check over a copy that is [stopped] or not, with [caught] logins that wait for the account. */
+    private fun checkOf(stopped: Boolean, caught: Int = 0): SignOutCheck? {
         val api: FakeAppApi = FakeScenes.onPlatform(AppPlatform.ANDROID, FakeScene.LOCKED)
+        val server = api.script.publicInstance
+        val at = OriginCanon.canonicalOrigin(server.origin)
+        val entry = """{"v":${SaveQueue.VERSION},"origin":"$at","userId":"${assertNotNull(server.accounts[FakeScenes.EMAIL]).userId}","sealed":"AAAA"}"""
+        api.script.caughtQueue = InMemorySaveQueue().also { queue -> repeat(caught) { queue.add("caught-$it", entry.encodeToByteArray()) } }
         val m = TrustModel(api, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined), BuildConstants.JOIN_BASE, { 0L })
         m.onSnapshot(api.snapshot)
         m.run({ unlock(assertNotNull(snapshot.locked), FakeScenes.PASSWORD) })
@@ -59,17 +68,19 @@ class CaughtLoginsOnAStoppedCopyTest {
 
     @Test
     fun theQuestionDrawsItsLineOverAStoppedCopyWithACaughtLogin() {
-        val check = checkOf(true)
-        assertTrue(restoredLines(check).isNotEmpty(), "the copy is stopped")
-        // Over a stopped copy every caught login stays, whoever's it is: the count of the account's own does not matter.
-        for (own in listOf(0, 1, 3, null)) {
-            assertEquals(listOf(Placeholder.SIGN_OUT_CAUGHT_LOGINS_KEPT), caughtLoginsLines(check, true, own).map { keyOf(it) }, "own: $own")
+        val one = UiText.of(CopyKey.SIGN_OUT_CAUGHT_LOGINS_KEPT_ONE).shown()
+        val three = UiText.of(CopyKey.SIGN_OUT_CAUGHT_LOGINS_KEPT_MANY, "3").shown()
+        for ((caught, line) in listOf(1 to one, 3 to three)) {
+            val check = checkOf(true, caught)
+            assertTrue(restoredLines(check).isNotEmpty(), "the copy is stopped")
+            // Over a stopped copy the account's caught logins stay: the line is the check's own, whatever the phone's own read gave.
+            for (own in listOf(0, 1, 3, null)) assertEquals(listOf(line), caughtLoginsLines(check, own).map { it.shown() }, "caught: $caught, own: $own")
         }
     }
 
     @Test
     fun theQuestionDrawsNoLineOverAStoppedCopyWithAnEmptyQueue() {
-        assertEquals(emptyList(), caughtLoginsLines(checkOf(true), false, 0))
+        assertEquals(emptyList(), caughtLoginsLines(checkOf(true), 0))
     }
 
     /**
@@ -80,14 +91,13 @@ class CaughtLoginsOnAStoppedCopyTest {
     fun theQuestionSaysWhatIsLostOverACopyThatIsNotStoppedWithACaughtLogin() {
         val check = checkOf(false)
         assertTrue(restoredLines(check).isEmpty())
-        assertEquals(listOf(Placeholder.SIGN_OUT_CAUGHT_LOGINS_LOST_ONE), caughtLoginsLines(check, true, 1).map { keyOf(it) })
-        val many = caughtLoginsLines(check, true, 3)
+        assertEquals(listOf(Placeholder.SIGN_OUT_CAUGHT_LOGINS_LOST_ONE), caughtLoginsLines(check, 1).map { keyOf(it) })
+        val many = caughtLoginsLines(check, 3)
         assertEquals(listOf(Placeholder.SIGN_OUT_CAUGHT_LOGINS_LOST_MANY), many.map { keyOf(it) })
         assertEquals(listOf("3"), assertIs<UiText.Ph>(many.single()).args)
-        assertEquals(listOf(Placeholder.SIGN_OUT_CAUGHT_LOGINS_UNKNOWN), caughtLoginsLines(check, true, null).map { keyOf(it) })
-        assertEquals(listOf(Placeholder.SIGN_OUT_CAUGHT_LOGINS_UNKNOWN), caughtLoginsLines(check, false, null).map { keyOf(it) }, "can't tell, whatever the plain read gave")
-        assertEquals(emptyList(), caughtLoginsLines(check, true, 0), "another account's only: they stay, nothing to say")
-        assertEquals(emptyList(), caughtLoginsLines(null, true, 2))
+        assertEquals(listOf(Placeholder.SIGN_OUT_CAUGHT_LOGINS_UNKNOWN), caughtLoginsLines(check, null).map { keyOf(it) })
+        assertEquals(emptyList(), caughtLoginsLines(check, 0), "another account's only: they stay, nothing to say")
+        assertEquals(emptyList(), caughtLoginsLines(null, 2))
     }
 
     /** What the question reads of this account's caught logins: null where the queue can't be read, so it says it can't tell. */
@@ -111,7 +121,7 @@ class CaughtLoginsOnAStoppedCopyTest {
     @Test
     fun theTwoNewLinesHaveWordsWithNoSlotAndDifferFromEachOtherAndFromTheOldOne() {
         val a = assertNotNull(Placeholder.SAVE_QUEUED_COPY_STOPPED.words)
-        val b = assertNotNull(Placeholder.SIGN_OUT_CAUGHT_LOGINS_KEPT.words)
+        val b = UiText.of(CopyKey.SIGN_OUT_CAUGHT_LOGINS_KEPT_ONE).shown()
         val old = assertNotNull(Placeholder.SAVE_QUEUED.words)
         for (w in listOf(a, b)) assertFalse('{' in w, "no slot")
         assertNotEquals(a, b)

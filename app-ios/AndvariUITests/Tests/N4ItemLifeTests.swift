@@ -8,6 +8,10 @@ final class N4ItemLifeTests: UITestCase {
     /// A deleted login leaves the list and stands in the Trash; restored there, it stands in the list again; deleted
     /// again and deleted for good in the Trash, it stands neither in the Trash nor in the list.
     func test01_ADeletedLoginIsRestoredFromTheTrashThenDeletedForGood() {
+        // It adds a login, deletes it, restores it, deletes it again and then for good. After each of these it looks in
+        // the list, and after a deletion in the Trash too. On a slow simulator that can take most of the ten minutes
+        // XCTest allows by default.
+        executionTimeAllowance = 900
         // Drawn at the test's start, so that a retry of the test on the same instance gets a name of its own.
         let stamp = newRunStamp()
         let name = "Life Trash " + stamp

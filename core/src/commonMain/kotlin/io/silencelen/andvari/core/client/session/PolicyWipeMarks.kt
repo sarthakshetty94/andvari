@@ -160,11 +160,13 @@ class PolicyWipeMarks(private val state: DeviceState) {
     /**
      * A wipe the person's own act calls for (a sign-out, forgetting the server, an account's deletion) waits behind the
      * policy's run: it is kept here, durably, before anything lets go of the account, so a stop meanwhile does not
-     * forget it; the next start makes it ([ownWipes]). [why] is the act's name.
+     * forget it; the next start makes it ([ownWipes]). [why] is the act's name. [caught]: the ids of the caught logins that
+     * go with the act, written after its name ([io.silencelen.andvari.core.app.CaughtNamed]); null: its question could not
+     * tell, or the act is a deletion, and every one goes.
      */
-    fun ownWipeWaits(origin: String, userId: String, why: String) {
+    fun ownWipeWaits(origin: String, userId: String, why: String, caught: Set<String>? = null) {
         val rest = lines(OWN_KEY).filterNot { it.size >= 2 && it[0] == origin && it[1] == userId }
-        setLines(OWN_KEY, rest + listOf(listOf(origin, userId, why)))
+        setLines(OWN_KEY, rest + listOf(listOfNotNull(origin, userId, why, io.silencelen.andvari.core.app.CaughtNamed.field(caught))))
     }
 
     /** The waiting own wipe of [userId] at [origin] was made. */
@@ -200,6 +202,10 @@ class PolicyWipeMarks(private val state: DeviceState) {
 
     /** The own wipes still waiting, as (origin, user id, the act's name). */
     fun ownWipes(): List<Triple<String, String, String>> = lines(OWN_KEY).mapNotNull { if (it.size < 3) null else Triple(it[0], it[1], it[2]) }
+
+    /** The ids of the caught logins that the own wipe of [userId] waiting at [origin] names ([ownWipeWaits]); null: every one goes. */
+    fun ownWipeCaught(origin: String, userId: String): Set<String>? =
+        io.silencelen.andvari.core.app.CaughtNamed.ids(lines(OWN_KEY).firstOrNull { it.size >= 3 && it[0] == origin && it[1] == userId }?.getOrNull(3))
 
     private fun setLines(key: String, list: List<List<String>>) {
         state.set(key, list.joinToString("\n") { it.joinToString("|") }.ifEmpty { null })

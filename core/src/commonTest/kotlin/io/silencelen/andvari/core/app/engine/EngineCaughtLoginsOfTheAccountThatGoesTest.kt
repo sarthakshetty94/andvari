@@ -102,8 +102,11 @@ class EngineCaughtLoginsOfTheAccountThatGoesTest {
     @Test fun forgettingTheServerOfACopyNotStoppedTakesOnlyTheEntriesOfItsAccounts() = runBlocking<Unit> {
         val e = RestoredStopRig.env(crypto)
         e.copyAtRest()
-        val (_, _, elsewhere) = e.threeEntries()
-        assertEquals(PlainResult.DONE, e.app.instance.forgetServer(assertNotNull(e.app.snapshot.instance)))
+        val (own, sameServer, elsewhere) = e.threeEntries()
+        assertEquals(PlainResult.UNSENT_NOT_CONFIRMED, e.app.instance.forgetServer(assertNotNull(e.app.snapshot.instance)))
+        assertEquals(listOf(own, sameServer, elsewhere).sortedBy { "${it.first}|${it.second}" }, e.queuedFor())
+        val check = assertNotNull(e.app.instance.forgetServerCheck(assertNotNull(e.app.snapshot.instance)))
+        assertEquals(PlainResult.DONE, e.app.instance.forgetServerConfirmed(check))
         assertEquals(listOf(elsewhere), e.queuedFor())
         assertNull(e.queue.publication())
     }

@@ -39,9 +39,9 @@ class HeldCountUnknownLinesTest {
         assertNull(check(0, 0).heldLine)
     }
 
-    @Test fun theDeletionWithNothingUnsentSaysThatKeptVaultsMayGoThenItsClosingLine() {
+    @Test fun theDeletionWithNoUnsentChangeCountedSaysThatKeptVaultsMayGoThenItsClosingLine() {
         assertEquals(listOf("DELETION_HELD_UNKNOWN", "DELETION_COUNTS_CLOSE"), keys(screen(0, null).countLines))
-        assertEquals(listOf("DELETION_HELD_UNKNOWN", "DELETION_COUNTS_CLOSE"), keys(screen(null, null).countLines))
+        assertEquals(listOf("DELETION_UNSENT_UNKNOWN", "DELETION_HELD_UNKNOWN", "DELETION_COUNTS_CLOSE"), keys(screen(null, null).countLines))
     }
 
     @Test fun theDeletionWithChangesUnsentCountsThemThenTheUnknownLineThenTheClosingLine() {

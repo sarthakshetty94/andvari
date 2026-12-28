@@ -120,7 +120,7 @@ class WaitingPasskeyDrainTest {
     }
 
     private suspend fun drain(r: ItemRig, w: Waiting, v: Vault, held: (PasskeyRecord) -> ContentPasskeys.Held = { v.held(it) }) =
-        ContentPasskeys(w, LocalRecords(unlock(r), r.crypto)).read(ORIGIN, { true }, held) { pk, site -> v.save(pk, site) }
+        ContentPasskeys(w, LocalRecords(unlock(r), r.crypto)).read(ORIGIN, { true }, held, mayTake = { true }) { pk, site -> v.save(pk, site) }
 
     @Test
     fun aWaitingPasskey_standsInThePersonalVaultAfterTheFirstRead_andItsEntryGoesAfterTheWrite() = runBlocking<Unit> {

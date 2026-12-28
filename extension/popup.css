@@ -395,11 +395,11 @@ input:disabled { opacity: 0.6; cursor: not-allowed; }
    last line of words, or under it on the right where that line is full; in the link gold, but for the danger strip's
    (below). The words keep the line's whole width, so three notices stay whole in the popup's first view; the press keeps
    its 24 px height, set on the line of words it ends without making that line taller. */
-#item-replay > .must-change-strip, #item-replay > .item-replay-note, #copy-notices > .must-change-strip, #copy-notices > .item-replay-note, #held-saves-lost { display: flow-root; }
-#item-replay .item-replay-dismiss, #copy-notices .item-replay-dismiss, #held-saves-lost .item-replay-dismiss { float: right; margin: -4px 0 -4px 12px; }
+#item-replay > .must-change-strip, #item-replay > .item-replay-note, #copy-notices > .must-change-strip, #copy-notices > .item-replay-note, #held-saves-lost, #server-leftovers { display: flow-root; }
+#item-replay .item-replay-dismiss, #copy-notices .item-replay-dismiss, #held-saves-lost .item-replay-dismiss, #server-leftovers .item-replay-dismiss { float: right; margin: -4px 0 -4px 12px; }
 /* On the danger strip the link gold is too faint in the light theme (4.39 to 1), so there the press has the strip's own
    color, and an underline tells it apart. */
-#item-replay .must-change-strip .item-replay-dismiss, #copy-notices .must-change-strip .item-replay-dismiss, #held-saves-lost .item-replay-dismiss { color: inherit; text-decoration: underline; }
+#item-replay .must-change-strip .item-replay-dismiss, #copy-notices .must-change-strip .item-replay-dismiss, #held-saves-lost .item-replay-dismiss, #server-leftovers .item-replay-dismiss { color: inherit; text-decoration: underline; }
 /* Where a new login is saved: the popup's switch and the options page's default list the same rows (vaultrows.ts). */
 .save-vault[hidden], .vault-rows:empty { display: none; }
 .vault-rows { display: flex; flex-direction: column; gap: 2px; margin: 4px 16px 6px; }
@@ -410,7 +410,14 @@ input:disabled { opacity: 0.6; cursor: not-allowed; }
 }
 .vault-row[aria-checked="true"] { border-color: var(--edge-strong); }
 .vault-row.greyed { cursor: default; }
-.vault-row-line { font-size: 12px; overflow-wrap: anywhere; } /* an owner's label wraps, never cut short */
+/* A name takes two lines at most, then an ellipsis, so that the line under it, which says whose vault it is, stays in sight.
+   The padding keeps what a letter draws outside its line (the marks of Vietnamese or Thai) from being cut off, and the
+   margin takes that room back. */
+.vault-row-name {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+  max-width: calc(100% + 4px); padding: 4px 2px 2px; margin: -4px -2px -2px;
+}
+.vault-row-line { overflow-wrap: anywhere; } /* an owner's label wraps and is never cut; its size comes from .muted */
 
 /* ---- "Unsealing…" — honest KDF progress (the ~6 s Argon2id), indeterminate gold sweep ---- */
 .kdf { margin-top: 12px; }

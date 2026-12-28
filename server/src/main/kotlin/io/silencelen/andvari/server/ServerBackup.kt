@@ -55,8 +55,10 @@ import java.time.format.DateTimeFormatter
  *    and says to move it out of the data folder. Then the command opens its one connection to the database, in the
  *    driver's read-only open mode: the system opens the database file for reading only, so neither this connection nor
  *    its close can write into it, whatever a look missed (SQLite may still make and write the `-shm` file beside it, and
- *    makes an empty `-wal` where none is there). Then the start's decision ([Db.decide]), on that connection: a database
- *    the server's start would refuse is refused with the start's own sentence. Neither the start's change of the journal
+ *    makes an empty `-wal` where none is there). On that connection come the schema, read by the rules every opening of
+ *    the server's database reads it with ([SchemaGuard.foreignAtOpening]), and then the start's decision ([Db.decide]):
+ *    a database that either of them refuses is not backed up. The first is said in this command's own words, since a
+ *    server runs on that database now; the second in the start's own sentence. Neither the start's change of the journal
  *    mode nor its catch-up is done: the command adds no row and no table and leaves the journal mode as it is.
  * 3. **The backup folder**, `backup/` in the data folder (the folder of the database's path as configured; a link in
  *    the database's own name is not followed for this, so the folder lies where the guide's restore lines name it). It
@@ -195,6 +197,19 @@ object ServerBackup {
             "nothing was changed. Move this file out of the data folder and keep it, before the server is stopped or " +
             "started; then run this command again."
 
+    /**
+     * The refusal where the schema of the database at [path] holds [found] ([SchemaGuard.foreignAtOpening]). A server runs
+     * on that database now, so the line says to stop it before anything is undone or put back.
+     */
+    private fun holdsForeign(path: String, found: List<String>): String {
+        val list = found.joinToString("; ").let { if (it.length > 300) it.take(300) + "…" else it }
+        return "the database $path holds something that this version of andvari doesn't know, or knows in another form ($list). " +
+            "No snapshot was taken. The server won't start again while this is in the database. If you or a tool you use did " +
+            "this, stop the server, undo it, start the server and run this command again. Otherwise someone else changed this " +
+            "database: stop the server, copy the newest snapshot without it into place, one kept where only you can change it, " +
+            "then run `andvari admin restored`."
+    }
+
     /** The refusal when the header of the database file does not say write-ahead mode: [named] is the database file. */
     private fun notWriteAhead(named: String): String =
         "the header of the database file $named does not say write-ahead mode. No snapshot was taken, and nothing was changed."
@@ -266,9 +281,9 @@ object ServerBackup {
             if (File(file.path + "-journal").exists()) stop(besideAJournal(file.name, link))
             // The one connection to the database, in the driver's read-only open mode: the system opens the file for
             // reading only, so neither this connection nor its close can write into the database, whatever state the
-            // looks missed.
+            // looks missed. SQLite's trusted_schema is off on it ([SchemaGuard.distrusted]).
             val source = try {
-                DriverManager.getConnection(Db.address(path), Db.byUri(SQLiteConfig().apply { setReadOnly(true) }))
+                SchemaGuard.distrusted(DriverManager.getConnection(Db.address(path), Db.byUri(SQLiteConfig().apply { setReadOnly(true) })))
             } catch (e: SQLException) {
                 stop(HostCli.databaseFailed(path, e))
             }
@@ -280,6 +295,9 @@ object ServerBackup {
                         st.execute("PRAGMA busy_timeout=5000")
                         st.execute("PRAGMA synchronous=FULL")
                     }
+                    // The schema first, by the rules every opening of the database reads it with ([SchemaGuard.foreignAtOpening]):
+                    // a database that the server's next start would refuse is not backed up.
+                    SchemaGuard.foreignAtOpening(source).let { if (it.isNotEmpty()) stop(holdsForeign(path, it)) }
                     if (Db.decide(source)) stop("the database at $path holds no instance yet, so there is nothing to back up; no backup folder was made")
                 } catch (e: SQLException) {
                     stop(HostCli.databaseFailed(path, e))
@@ -574,7 +592,8 @@ object ServerBackup {
             if (Files.size(temporary) == 0L) failed("the snapshot $temporary is empty", unchanged)
             val readOnly = Db.byUri(SQLiteConfig().apply { setReadOnly(true) })
             val (answers, marker) = try {
-                DriverManager.getConnection(Db.address(temporary.toString()), readOnly).use { c ->
+                // SQLite's trusted_schema is off on it ([SchemaGuard.distrusted]).
+                SchemaGuard.distrusted(DriverManager.getConnection(Db.address(temporary.toString()), readOnly)).use { c ->
                     val answers = c.queryAll("PRAGMA integrity_check") { it.getString(1) }
                     answers to (if (IntegrityCheck.passed(answers)) c.queryOne("SELECT value FROM meta WHERE key='baseline'") { it.getString(1) } else null)
                 }

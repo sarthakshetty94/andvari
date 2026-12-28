@@ -38,7 +38,7 @@ import java.io.File
 import java.lang.reflect.Proxy
 
 /**
- * The first screen after a sign-out the server did not confirm, with its one-time notice, drawn the way
+ * The first screen after a sign-out the server did not confirm, with its notice, drawn the way
  * [ScreenImagesTest] draws its shots: the same phones, themes and font scales ([ScreenDrawing.Variant]), the same
  * renderer settings, and the same 1000-pixel-high frames. Light and dark at the normal font scale, and light at the
  * largest (2.0), each on the small phone and the large one.

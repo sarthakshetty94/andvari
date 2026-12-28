@@ -290,6 +290,18 @@ internal fun NSData.toByteArray(): ByteArray {
 }
 
 /**
+ * Asks the disk to take the rename that has just given a file in [dir] its name, and waits for the answer. The system may
+ * otherwise write a rename to the disk some time after the call that made it. If the folder can't be synced, nothing is
+ * undone: the new file is whole and in its place by then, and the system writes the rename in its own time.
+ */
+internal fun syncFolder(dir: String) {
+    val folder = open(dir, O_RDONLY)
+    if (folder < 0) return
+    if (fcntl(folder, F_FULLFSYNC) != 0) fsync(folder)
+    close(folder)
+}
+
+/**
  * One sealed record in a file (the AutoFill snapshot, the saved list, unfinished moves, kept saves), replaced by a
  * rename so a reader sees the old one or the new one, never a torn one. Ciphertext, excluded from backup, with the
  * protection class [protection] ([FileClasses]).
@@ -306,6 +318,7 @@ internal class FileFillSnapshots(private val path: String, private val protectio
             return@runCatching false
         }
         NSURL.fileURLWithPath(path).setResourceValue(true, forKey = NSURLIsExcludedFromBackupKey, error = null)
+        syncFolder(path.substringBeforeLast('/'))
         true
     }.getOrDefault(false)
 
@@ -339,6 +352,7 @@ internal class FileFillUnlock(private val path: String, private val protection: 
             return@runCatching false
         }
         NSURL.fileURLWithPath(path).setResourceValue(true, forKey = NSURLIsExcludedFromBackupKey, error = null)
+        syncFolder(path.substringBeforeLast('/'))
         true
     }.getOrDefault(false)
 
@@ -376,6 +390,7 @@ internal class FileBlobStore(private val dir: String) : BlobStore, StrictBlobSto
             fm.removeItemAtPath(tmp, error = null)
             return@runCatching false
         }
+        syncFolder(dir)
         true
     }.getOrDefault(false)
 
@@ -413,7 +428,8 @@ internal class FileBlobStore(private val dir: String) : BlobStore, StrictBlobSto
  * (SafariWebExtensionHandler.swift). Every write is a rename into place; entries are ciphertext. An entry is never
  * replaced: it goes into place with RENAME_EXCL, which fails when the name is taken, here and in the handler alike.
  * [keepsAll]: a listing never removes anything (the store of waiting passkeys, whose entries a site already relies
- * on); a file it does not take stays where it is, unread.
+ * on: only the app's reading takes one, once it is in a vault, or the deletion of its account made on this device); a
+ * file it does not take stays where it is, unread.
  * [inBackup]: the folder is part of the phone's backup; only for a store whose entries are the only copy of something
  * and are sealed to the account. Every other queue stays out of the backup.
  */

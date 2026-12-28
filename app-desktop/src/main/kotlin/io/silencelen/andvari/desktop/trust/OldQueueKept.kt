@@ -1,11 +1,14 @@
 package io.silencelen.andvari.desktop.trust
 
+import io.silencelen.andvari.core.client.renameOnDisk
 import java.io.File
 import java.io.IOException
+import java.nio.channels.FileChannel
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.sql.DriverManager
 import java.util.Properties
 
@@ -127,8 +130,9 @@ internal object OldQueue {
 
     /**
      * A rename where both places are on one volume (as the data folder's own are). Where they are not, a copy, compared
-     * byte for byte with its source before the source is removed; a copy that differs, or a source that cannot be
-     * removed, takes the copy away again and leaves the source. Nothing standing at the target is ever replaced.
+     * byte for byte with its source and put on the disk before the source is removed. The copy is taken away again, and the
+     * source left, where the two differ, where the disk doesn't take the copy, or where the source cannot be removed. Nothing
+     * standing at the target is ever replaced.
      */
     val renameOrCopy = OldFileMove { from, to ->
         if (SafeDelete.exists(to)) return@OldFileMove false
@@ -152,10 +156,14 @@ internal object OldQueue {
             false
         }
         if (!made) return false
-        val kept = sameBytes(from, to) && runCatching { Files.delete(from.toPath()) }.isSuccess
+        val kept = sameBytes(from, to) && onTheDisk(to) && runCatching { Files.delete(from.toPath()) }.isSuccess
         if (!kept) runCatching { Files.deleteIfExists(to.toPath()) }
         return kept
     }
+
+    /** Whether the disk took what [f] holds. It is also asked to take the file's name in its folder ([renameOnDisk]). */
+    private fun onTheDisk(f: File): Boolean = runCatching { FileChannel.open(f.toPath(), StandardOpenOption.WRITE).use { it.force(true) } }.isSuccess
+        .also { renameOnDisk(f) }
 
     private fun sameBytes(a: File, b: File): Boolean = try {
         a.inputStream().buffered().use { x ->

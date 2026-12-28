@@ -37,7 +37,8 @@ data class WaitingPasskey(
  * one the save queue is sealed to) and kept as an entry of its own kind in a store of its own: never the save queue's,
  * whose readers remove what they cannot read and whose entries age out. The site already holds the public half once
  * an entry is here, so nothing ages, replaces or supersedes one: only the app's own reading may take it, once it is in
- * a vault. Its bounds are its own: [MAX_ENTRY_BYTES] an entry and [MAX_ENTRIES] waiting for one account.
+ * a vault, or the deletion of its account made on this device. Its bounds are its own: [MAX_ENTRY_BYTES] an entry and
+ * [MAX_ENTRIES] waiting for one account.
  */
 object PasskeyQueue {
     /** The form of an entry's outside and of its seal: 2 is a bare `crypto_box_seal` to the published key. */

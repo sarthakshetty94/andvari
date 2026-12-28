@@ -121,6 +121,9 @@ class PolicyWipeNoticeReachTest {
         }
     }
 
+    /** The app's own clock, in milliseconds. It stands until a test moves it. */
+    private var nowMs = 0L
+
     /** The open vault under the longest notice there is: five lines. */
     private fun openUnderTheLongestNotice(): Pair<NoticeOver, TrustModel> {
         val fake = FakeScenes.onPlatform(AppPlatform.ANDROID, FakeScene.VAULTS)
@@ -128,7 +131,7 @@ class PolicyWipeNoticeReachTest {
         val notice = StandIns.rebuilt(assertNotNull(fake.snapshot.policyWipe, "the fake's notice"), "held" to 2, "parked" to 2)
         assertEquals(5, notice.lines.size, "the longest notice says five lines")
         val api = NoticeOver(fake, notice)
-        val m = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), BuildConstants.JOIN_BASE, { 0L }).also { it.onSnapshot(api.snapshot) }
+        val m = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), BuildConstants.JOIN_BASE, { nowMs }).also { it.onSnapshot(api.snapshot) }
         assertEquals(AppPhase.UNLOCKED, api.snapshot.phase, "over the open vault")
         return api to m
     }
@@ -241,6 +244,8 @@ class PolicyWipeNoticeReachTest {
         assertEquals(tops.sorted(), tops, "the lines in the shared code's order")
 
         // And pressed, it closes the notice: that very notice is dismissed, once, and is no longer drawn.
+        // Its press counts once the app has been open for a second and a half.
+        nowMs += 1_500
         assertTrue(pressOf(closeNode).config[SemanticsActions.OnClick].action!!())
         shown.settle()
         assertEquals(listOf(notice), api.dismissed, "Close dismissed the notice on show")

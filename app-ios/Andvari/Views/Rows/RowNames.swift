@@ -19,6 +19,30 @@ enum RowNames {
         id(row) + ".heading"
     }
 
+    /// The id of a notice's words, as `heading` is of a question's.
+    static func wordsId(_ row: IphoneRow.Notice) -> String {
+        id(row) + ".words"
+    }
+
+    /// The ids of a naming row's two lines: the account's, and the server's.
+    static func accountId(_ row: IphoneRow.Naming) -> String {
+        id(row) + ".account"
+    }
+
+    static func serverId(_ row: IphoneRow.Naming) -> String {
+        id(row) + ".server"
+    }
+
+    /// The id of a naming row's first line, which is the one VoiceOver is sent to.
+    static func firstLineId(_ row: IphoneRow.Naming) -> String {
+        row.account == nil ? serverId(row) : accountId(row)
+    }
+
+    /// The id of a row's top, where the page is shown from when the row comes up in the place of a press (`RowFromTop`).
+    static func top(_ row: IphoneRow) -> String {
+        id(row) + ".top"
+    }
+
     // MARK: - Words
 
     /// The words of a text as the shared code shows them; a placeholder already carries its marks.

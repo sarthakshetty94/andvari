@@ -164,13 +164,9 @@ export function offersSince(world: any, from: number): any[] {
     .filter((p: any) => p !== null);
 }
 
-/** The newest Update offer (by its number) of [itemId] since [from], counting one an answer carried. */
-export function newestUpdateOffer(world: any, from: number, itemId: string, answer?: any): any | null {
-  const all = offersSince(world, from).filter((p: any) => updatesLogin(p) === itemId);
-  const carried = answer?.pending;
-  if (carried && updatesLogin(carried) === itemId) all.push(carried);
-  all.sort((a: any, b: any) => (a.offerSeq ?? 0) - (b.offerSeq ?? 0));
-  return all.at(-1) ?? null;
+/** The last Update offer of [itemId] among [offers], which are in the order they came. */
+export function newestUpdateOffer(offers: any[], itemId: string): any | null {
+  return offers.filter((p: any) => p && updatesLogin(p) === itemId).at(-1) ?? null;
 }
 
 /** The offer the page would draw if it loaded now (null: none). */

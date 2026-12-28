@@ -12,7 +12,7 @@ import { Children, cloneElement, type CSSProperties, isValidElement, type ReactE
  * inside the same `.field` so spacing is preserved.
  *
  * BL-2: apply ONLY to blocks whose single child is itself a labelable element
- * (`input` / `select` / `textarea`). For `.secret-row` wrappers, `PasswordField` (which
+ * (`input` / `select` / `textarea`), or a component that gives the id it gets to one (`VaultPicker`). For `.secret-row` wrappers, `PasswordField` (which
  * never forwards `id` to its inner input), and multi-control blocks, put an `aria-label`
  * on the actual inner `<input>` instead — `cloneElement` here would land the id on a
  * wrapper `<div>` and associate the label with nothing. The one wrapper it does see through is a

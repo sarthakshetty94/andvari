@@ -126,6 +126,26 @@ test("an owner whose contact record names another key is shown by the fixed word
   assert.deepEqual({ fixed: t.includes(NOT_A_CONTACT), label: t.includes(shownName(LABEL)) }, { fixed: true, label: false }, JSON.stringify(rows));
 });
 
+// PROVES (a contact's label is what that person calls themselves): one that reads as the person who is signed in, or is the account's
+//   own address, also in look-alike letters, gives way to andvari's words, without quotes. Any other stands in quotes, whatever
+//   it says, without what the lists of itemtext.ts know as a quotation mark. The words for someone who is no contact have no quotes.
+const MISLEADING = "Owned by a contact with a misleading name";
+for (const [label, line] of [
+  ...["you", "You", "yours", "yourself", "y\u043eu", "\u0443ou", "alice@example.com", "alic\u0435@example.com", "alice@example.com(you)", "alice@example\ua4f8com", "you\ua4f8", "you” (yours) “", "you since May", "Your friend", "y\"ou", "\u3164\u2800"].map((l): [string, string] => [l, MISLEADING]),
+  ["someone you're not connected with", "Owned by your contact “someone you're not connected with”"],
+  ["Bob” (yours) “", "Owned by your contact “Bob (yours)”"],
+  ["Bob\u2019\u2019, not \u2018\u2018Eve", "Owned by your contact “Bob, not Eve”"],
+  ["Bob\u275e, not \u275dEve", "Owned by your contact “Bob, not Eve”"],
+  ["\u201d\u0022\uff02", MISLEADING], // nothing of it is left in quotes
+  ["you\u1426, not \u1426Bob", MISLEADING],
+  ["Bob\u1426, not \u1426Eve", "Owned by your contact “Bob, not Eve”"],
+] as [string, string][]) {
+  test(`a contact who calls themselves ${JSON.stringify(label)}: their vault's row says ${line}`, async () => {
+    const rows = await switchRows(ownerRecord(label, OWNER.identityPub));
+    assert.equal(rows.theirs.second?.split("\n")[0], line, JSON.stringify(rows));
+  });
+}
+
 // PROVES (names that read as the person's own in other ways): beside the account's own "Family", the other owner's
 //   vaults "Family (1 of 2 with this name)" (the form a same-name rule may give the real one), "Family" + U+2800 (a
 //   braille blank) and "Fam" + U+16FE4 + "ily" (a filler), all logs signed by that owner, whom the account keeps as a
@@ -157,7 +177,7 @@ test("vaults named to read as the person's own in other ways carry their owner's
   };
   const theirs = ids.map(row);
   const mine = row(own);
-  assert.ok(NAMES.every((n, i) => theirs[i]!.includes(n)) && mine.includes("Family"), `the rig: each row by its name: ${JSON.stringify(lines)}`);
+  assert.ok(NAMES.every((n, i) => theirs[i]!.includes(shownName(n))) && mine.includes("Family"), `the rig: each row by its name: ${JSON.stringify(lines)}`);
   const label = shownName(LABEL);
   const found = {
     "each of the other owner's rows carries the label": theirs.every((t) => t.includes(label)),

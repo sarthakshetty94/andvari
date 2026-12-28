@@ -1,10 +1,8 @@
 package io.silencelen.andvari.desktop.trust
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -12,7 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.core.app.AppSnapshot
 import io.silencelen.andvari.core.app.CopyKey
 import io.silencelen.andvari.core.app.IntentResult
@@ -29,7 +27,8 @@ import kotlinx.coroutines.Job
 // server, whose switch signs out) asks through one [SignOutAsk]: it reads the shared code's check when its confirmation
 // opens; with changes waiting it shows how many are lost, offers to send them first, and only a second confirmation
 // signs out; while locked it says that this computer cannot tell, and still asks twice; with nothing waiting the
-// confirmation signs out as before.
+// confirmation signs out as before. Where the account's notes here still have something to tell that the sign-out deletes,
+// each confirmation says that too; where nothing else would be lost, the first one signs out over it.
 
 /** What a confirmation ends with: a sign-out, or the switch to the server of an invitation, which signs out here. */
 internal sealed class SignOutAct {
@@ -62,6 +61,9 @@ internal class SignOutAsk(private val model: TrustModel, val act: SignOutAct, pr
     /** The check's line of the vaults kept under Recently removed that the sign-out also removes; null when there are none. */
     val heldLine: UiText? get() = check?.heldLine?.let { UiText.of(it) }
 
+    /** The check's lines of what the account's notes here still have to tell, which goes with the sign-out; empty when that is nothing. */
+    val notedLines: List<UiText> get() = check?.notedLines.orEmpty().map { UiText.of(it) }
+
     /**
      * The question about a backup file, where the copy is stopped at a jump of the server's change counter (the shared
      * code's [SignOutCheck.restoredLine]): first in the question's text. Null otherwise.
@@ -78,6 +80,12 @@ internal class SignOutAsk(private val model: TrustModel, val act: SignOutAct, pr
     val unopenableLine: UiText? get() = check?.unopenableLine?.let { UiText.of(it) }
     val tryAgainLabel: UiText? get() = check?.tryAgainLabel?.let { UiText.of(it) }
     val deleteCopyLabel: UiText? get() = check?.deleteCopyLabel?.let { UiText.of(it) }
+
+    /** What the question says about what goes with its yes, line by line. */
+    val losses: List<String> get() = (listOfNotNull(restoredLine, unopenableLine, line, heldLine) + notedLines).map { it.shown() }
+
+    /** [losses], and what the last try said. The question's yes belongs to that ([Held]). */
+    val says: List<String> get() = losses + listOfNotNull(said?.shown())
 
     /** The answer of this question that is on its way; the answers wait for it, whichever way it ends. */
     private var answer: Job? by mutableStateOf(null)
@@ -130,14 +138,14 @@ internal class SignOutAsk(private val model: TrustModel, val act: SignOutAct, pr
 
     /**
      * The first confirmation's main button: over what waits, it opens the second confirmation; otherwise it signs out.
-     * Where the check asks only about a stopped copy (its backup line, no count's line), this question was that
-     * confirmation: it signs out (or switches) over the check on show.
+     * Where the check asks only about a stopped copy (its backup line, no count's line) or says only what the account's
+     * notes still have to tell, this question was that confirmation: it signs out (or switches) over the check on show.
      */
     fun proceed() {
         said = null
         val c = check
         if (c?.needsConfirmation == true) {
-            if (c.restoredLine != null && c.line == null && c.heldLine == null) {
+            if (c.line == null && c.heldLine == null && !c.unopenableCopy) {
                 go(c)
                 return
             }
@@ -203,10 +211,11 @@ internal fun unconfirmedLine(act: SignOutAct): UiText = when (act) {
 
 /**
  * What a first sign-out question says of its check, in the order it is drawn: the backup line of a stopped copy first
- * ([RestoredStopAsk]), then the count's line, the line of the vaults kept under Recently removed, and what the last try
- * said ([UnsentLines]).
+ * ([RestoredStopAsk]), then the count's line, the line of the vaults kept under Recently removed, what the account's notes
+ * still have to tell, and what the last try said ([UnsentLines]).
  */
-internal fun firstQuestionLines(ask: SignOutAsk): List<UiText> = listOfNotNull(ask.restoredLine, ask.line, ask.heldLine, ask.said)
+internal fun firstQuestionLines(ask: SignOutAsk): List<UiText> =
+    listOfNotNull(ask.restoredLine, ask.line, ask.heldLine) + ask.notedLines + listOfNotNull(ask.said)
 
 /**
  * The way to the backup screen is offered in a first sign-out question: where the copy is stopped (its backup line is
@@ -234,57 +243,63 @@ internal fun RestoredStopAsk(model: TrustModel, ask: SignOutAsk, s: AppSnapshot,
     }
 }
 
-/** The check's line, its line of the vaults kept under Recently removed, and what the last try said, in the error tone, inside a confirmation. */
+/**
+ * The check's line, its line of the vaults kept under Recently removed, what the account's notes still have to tell, and what
+ * the last try said, in the error tone, inside a confirmation.
+ */
 @Composable
 internal fun UnsentLines(ask: SignOutAsk) {
     ask.line?.let { Say(it, color = MaterialTheme.colorScheme.error) }
     ask.heldLine?.let { Say(it, color = MaterialTheme.colorScheme.error) }
+    for (line in ask.notedLines) Say(line, color = MaterialTheme.colorScheme.error)
     ask.said?.let { Say(it, color = MaterialTheme.colorScheme.error) }
 }
 
 /**
  * The sign-out question over a copy of the account that cannot be opened, and so cannot be backed up first: the shared
- * code's line says so, and its two answers stand beside the way out, which comes first and is never disabled. The first
- * answer tries the opening again, the second deletes the copy; neither is available while an answer is on its way.
+ * code's line says so, then comes what the account's notes still have to tell ([SignOutAsk.notedLines]). Its two answers
+ * stand after the way out, which comes first and is never disabled. The first answer tries the opening again, the second
+ * deletes the copy; neither is available while an answer is on its way.
  */
 @Composable
 internal fun UnopenableCopyQuestion(ask: SignOutAsk, model: TrustModel, kept: MasterPasswordPrompt?, s: AppSnapshot) {
-    AlertDialog(
+    QuestionDialog(
+        words = ask.losses to unfinishedRestore(model),
         onDismissRequest = ask::leave,
         title = { Say(Placeholder.SIGN_OUT_CONFIRM) },
         text = {
-            Column {
-                if (kept != null) {
-                    kept.email?.let { Say(UiText.Plain(it)) }
-                    InstanceName(kept.instance, MaterialTheme.typography.bodyMedium)
-                }
-                ask.unopenableLine?.let { Say(it, color = MaterialTheme.colorScheme.error) }
-                ask.said?.let { Say(it, color = MaterialTheme.colorScheme.error) }
-                UnfinishedRestoreLine(model)
+            if (kept != null) {
+                kept.email?.let { Say(UiText.Plain(it)) }
+                InstanceName(kept.instance, MaterialTheme.typography.bodyMedium)
             }
+            ask.unopenableLine?.let { Say(it, color = MaterialTheme.colorScheme.error) }
+            for (line in ask.notedLines) Say(line, color = MaterialTheme.colorScheme.error)
+            ask.said?.let { Say(it, color = MaterialTheme.colorScheme.error) }
+            UnfinishedRestoreLine(model)
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f, fill = false)) { DialogButton(UiText.ph(Placeholder.STAY_SIGNED_IN), onClick = ask::leave) }
-                ask.tryAgainLabel?.let { Box(Modifier.weight(1f, fill = false)) { DialogButton(it, enabled = !s.busy && !ask.answering) { ask.tryAgain() } } }
-                ask.deleteCopyLabel?.let { Box(Modifier.weight(1f, fill = false)) { DialogButton(it, enabled = !s.busy && !ask.answering) { ask.deleteCopy() } } }
-            }
+            DialogButton(UiText.ph(Placeholder.STAY_SIGNED_IN), onClick = ask::leave)
+            ask.tryAgainLabel?.let { DialogButton(it, enabled = !s.busy && !ask.answering) { ask.tryAgain() } }
+            ask.deleteCopyLabel?.let { YesButton(ask.says to unfinishedRestore(model), it, enabled = !s.busy && !ask.answering) { ask.deleteCopy() } }
         },
     )
 }
 
 /**
- * A confirmation's buttons in one row, in this order: the way out, "try sending them first" where it is offered, then
- * the main action. They stand in one row of their own, not in the dialog's two button slots: the dialog stacks those
- * with the main action on top once a label is too long for one line (seen on the display), and the way out must come
- * first however long the words are. Each button shares the row's width and wraps its own words.
+ * A confirmation's buttons, in this order: the way out, "try sending them first" where it is offered, then the main action.
+ * They stand in rows of their own, not in the dialog's two button slots: Material's dialog stacks those with the main action
+ * on top once a label is too long for one line (seen on the display), and the way out must come first however long the words
+ * are. A button that doesn't fit beside the others goes to the next row, so its words stay on one line. Where the main
+ * action waits ([Held] around them), the other two still count at once. The way out of a switch's first question is off
+ * while the switch is on its way.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ConfirmationButtons(wayOut: UiText, onWayOut: () -> Unit, ask: SignOutAsk?, s: AppSnapshot, main: UiText, onMain: () -> Unit) {
-    Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f, fill = false)) { DialogButton(wayOut, onClick = onWayOut) }
-        ask?.sendFirstLabel?.let { Box(Modifier.weight(1f, fill = false)) { DialogButton(it, enabled = !s.busy) { ask.sendFirst() } } }
-        Box(Modifier.weight(1f, fill = false)) { DialogButton(main, enabled = !s.busy, onClick = onMain) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Held(null) { DialogButton(wayOut, enabled = !(s.busy && ask?.act is SignOutAct.Switch), onClick = onWayOut) }
+        ask?.sendFirstLabel?.let { Held(null) { DialogButton(it, enabled = !s.busy) { ask.sendFirst() } } }
+        DialogButton(main, enabled = !s.busy, onClick = onMain)
     }
 }
 
@@ -295,16 +310,19 @@ internal fun ConfirmationButtons(wayOut: UiText, onWayOut: () -> Unit, ask: Sign
 @Composable
 internal fun SecondConfirmation(ask: SignOutAsk, s: AppSnapshot, close: () -> Unit) {
     val switch = ask.act is SignOutAct.Switch
-    AlertDialog(
+    QuestionDialog(
+        words = ask.losses,
         onDismissRequest = close,
         title = { Say(UiText.ph(if (switch) Placeholder.SWITCH_SECOND_CONFIRM else Placeholder.SIGN_OUT_SECOND_CONFIRM), style = MaterialTheme.typography.titleMedium) },
-        text = { Column { UnsentLines(ask) } },
+        text = { UnsentLines(ask) },
         confirmButton = {
-            ConfirmationButtons(
-                // Sending first is offered in the first confirmation; this one only goes on or goes back.
-                if (switch) UiText.of(CopyKey.CANCEL) else UiText.ph(Placeholder.STAY_SIGNED_IN), close, null, s,
-                UiText.ph(if (switch) Placeholder.SWITCH_ALL_THE_SAME else Placeholder.SIGN_OUT_ALL_THE_SAME),
-            ) { ask.confirmLoss() }
+            Held(ask.says) {
+                ConfirmationButtons(
+                    // Sending first is offered in the first confirmation; this one only goes on or goes back.
+                    if (switch) UiText.of(CopyKey.CANCEL) else UiText.ph(Placeholder.STAY_SIGNED_IN), close, null, s,
+                    UiText.ph(if (switch) Placeholder.SWITCH_ALL_THE_SAME else Placeholder.SIGN_OUT_ALL_THE_SAME),
+                ) { ask.confirmLoss() }
+            }
         },
     )
 }

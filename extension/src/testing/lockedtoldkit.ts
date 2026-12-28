@@ -3,16 +3,17 @@
 // Every check runs the real background.ts, driven through bgharness.ts.
 import { strict as assert } from "node:assert";
 import * as v8 from "node:v8";
+import type { PendingSave } from "../messages.ts";
 import { Chain, connect, settle } from "./bgharness.ts";
 import { pressOf } from "./lockedsaveseam.ts";
 import { SHOP, TAB, twoAccounts } from "./lockedsavekit.ts";
 
 /** The names the change adds, all in one place. */
 export const RECORD = "answeredSaves:"; // the record at rest: this, then the account's id
-const LOST_FIELD = "heldSavesLost"; // the popup's status read: { count, tell }, or null
+const LOST_FIELD = "heldSavesLost"; // the popup's status read: the mark of each lost Save, or null
 export const NOT_KEPT = "locked_not_kept"; // the answer to a press on a login that can't wait for the unlock
-export type Lost = { count: number; tell: string };
-export const dismissOf = (l: Lost): { type: string; [k: string]: unknown } => ({ type: "dismissHeldSavesLost", count: l.count, tell: l.tell });
+export type Lost = readonly string[];
+export const dismissOf = (l: Lost): { type: string; [k: string]: unknown } => ({ type: "dismissHeldSavesLost", marks: l });
 
 export const MIN = 60_000;
 /** Past the time a press counts by itself, and within the time a login captured while locked is held. */
@@ -34,12 +35,16 @@ export async function lockedWorld(opts: { setup?: (ctx: any) => void; before?: (
   await lockAgain(made);
   return made;
 }
-/** While locked: a login caught on [origin] in [tab], and Save pressed on its banner; the press is kept for the unlock. */
-export async function pressedWhileLocked(made: any, password = PW, tab = TAB, origin = SHOP): Promise<void> {
+/** While locked: a login caught on [origin] in [tab], and Save pressed on its banner; the press is kept for the unlock. That
+ *  banner's offer. */
+export async function pressedWhileLocked(made: any, password = PW, tab = TAB, origin = SHOP): Promise<PendingSave> {
   const caught = await made.w.page({ type: "capturedCredential", username: "sam", password }, tab, origin);
   assert.ok(caught?.pending, `rig: a banner was drawn while locked: ${JSON.stringify(caught)}`);
   await pressKept(made, caught.pending, tab, origin);
+  return caught.pending;
 }
+/** What the page sends when the person presses Not now on the banner drawn for [offer]. */
+export const notNowOn = (offer: PendingSave | null): Record<string, unknown> => ({ type: "resolvePendingSave", action: "dismiss", offerSeq: offer?.offerSeq });
 export async function pressKept(made: any, offer: any, tab = TAB, origin = SHOP): Promise<void> {
   const pressed = await made.w.page(pressOf(offer), tab, origin);
   assert.equal(pressed?.code, "locked", `rig: the press is kept for the unlock: ${JSON.stringify(pressed)}`);
@@ -63,6 +68,28 @@ export async function restart(made: any, browserToo = false): Promise<void> {
   if (browserToo) made.world.session.clear();
   made.w = await made.world.start();
   await settle(80);
+}
+/** Once, in a later worker's life: [then] runs as that worker's lock takes its first step, the removal of the sealed records. The answer: whether that lock has begun. */
+function onceItLocks(made: any, then: (life: any) => void): () => boolean {
+  const { world } = made, { install } = world;
+  let locks = false;
+  world.install = function (life: any): unknown {
+    const installed = install.call(this, life);
+    const area = (globalThis as any).chrome.storage.session, { remove } = area;
+    area.remove = (keys: unknown) => {
+      if (!locks && [keys].flat().includes("tabs")) (locks = true), then(life);
+      return remove.call(area, keys);
+    };
+    return installed;
+  };
+  return () => locks;
+}
+/** From the next worker's start on, the trusted store opens [ms] after the first step of that worker's lock; with 0, at once. */
+export function opensLate(made: any, ms: number): () => boolean {
+  let free: () => void = () => {};
+  const freed = new Promise<void>((r) => (free = r));
+  if (ms > 0) made.world.idbOpenHold = (db: string) => (db === "andvari-trusted" ? freed : null);
+  return onceItLocks(made, () => setTimeout(() => ((made.world.idbOpenHold = null), free()), ms));
 }
 /** The server takes the next save at once, or refuses it; its answer waits for [release]. */
 export function holdSave(made: any, lands: boolean): { came: boolean; release: () => void } {
@@ -177,12 +204,13 @@ export function holdTabsWrite(): { release: () => void } {
     },
   };
 }
-/** The browser's session storage refuses every write of the tabs' record until [release]. */
-export function refuseTabsWrite(): { release: () => void } {
+/** The browser's session storage refuses every write of the tabs' record until [release]; how many times so far. */
+export function refuseTabsWrite(): { times: () => number; release: () => void } {
   const area = (globalThis as any).chrome.storage.session;
   const set = area.set;
-  area.set = (items: Record<string, unknown>) => ("tabs" in items ? Promise.reject(new Error("QUOTA_BYTES quota exceeded")) : set.call(area, items));
-  return { release: () => void (area.set = set) };
+  let times = 0;
+  area.set = (items: Record<string, unknown>) => ("tabs" in items ? (times++, Promise.reject(new Error("QUOTA_BYTES quota exceeded"))) : set.call(area, items));
+  return { times: () => times, release: () => void (area.set = set) };
 }
 /** No key store answers, so a captured login is held in the worker's memory only. */
 export const noKeyStore = ({ world }: any): void => {
@@ -213,13 +241,21 @@ export async function chooseServer(made: any, origin: string): Promise<void> {
   else assert.equal(r?.ok, true, `rig: ${origin} is the server now: ${JSON.stringify(r)}`);
 }
 
+/** A copy of the server at another address, with the same account in it. */
+export function copyOfTheServer(made: any): { server: any; there: any } {
+  const server = otherServer(made).server;
+  const there = server.addAccount({ email: made.acct.email, password: made.acct.password });
+  there.userId = made.acct.userId;
+  return { server, there };
+}
+
 // ---- reading ----
 
 /** What the popup of the open vault is given, as its render reads it. */
 export async function told(made: any): Promise<Lost | null> {
   return ((await made.w.popup({ type: "status", takeLost: true }))?.[LOST_FIELD] ?? null) as Lost | null;
 }
-export const toldCount = async (made: any): Promise<number> => (await told(made))?.count ?? 0;
+export const toldCount = async (made: any): Promise<number> => (await told(made))?.length ?? 0;
 /** How many captured logins and cards the worker still holds. A held login is sealed in storage, so a search there for its
  *  password finds nothing while it is held too. */
 export const held = async (made: any): Promise<number> => (await made.w.popup({ type: "status" }))?.unsavedCaptures;
@@ -243,10 +279,13 @@ export async function loginsInMemory(): Promise<number> {
   }
   return found;
 }
-/** The counts at rest, by account id. */
+/** How many Saves are counted at rest, by account id, at whatever address. */
 export function atRest(made: any): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const [k, v] of made.world.trusted() as Map<string, any>) if (k.includes(RECORD)) out[k.slice(k.indexOf(RECORD) + RECORD.length)] = v?.count;
+  for (const [k, v] of made.world.trusted() as Map<string, any>) {
+    const account = k.slice(k.indexOf(RECORD) + RECORD.length);
+    if (k.includes(RECORD)) out[account] = (out[account] ?? 0) + Object.keys(v ?? {}).length;
+  }
   return out;
 }
 /** The account is told [count]; the line stands at the next opening, and at the next unlock, until it is dismissed. */
@@ -256,7 +295,7 @@ export async function assertToldUntilDismissed(made: any, count: number, why: st
   await lockAgain(made);
   await unlock(made);
   const line = await told(made);
-  assert.equal(line?.count, count, "and after another unlock, as nobody dismissed it");
+  assert.equal(line?.length, count, "and after another unlock, as nobody dismissed it");
   await made.w.popup(dismissOf(line!));
   assert.equal(await toldCount(made), 0, "dismissed, it is gone");
   assert.deepEqual(atRest(made), {}, "and nothing is left at rest");

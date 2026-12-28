@@ -45,7 +45,7 @@ internal fun EntryScreens(model: TrustModel, s: AppSnapshot, screen: EntryScreen
     // (a tapped link over an open form, or Back from it) starts with empty fields.
     key(screen.journey) {
         when (screen) {
-            is EntryScreen.FirstRun -> FirstRunScreen(model, s, screen)
+            is EntryScreen.FirstRun -> ToldOnce(firstRunTells(screen)) { FirstRunScreen(model, s, screen) }
             is EntryScreen.InviteEntry -> InviteEntryScreen(model, s, screen)
             is EntryScreen.OwnServer -> OwnServerScreen(model, s, screen)
             is EntryScreen.TrustGate -> TrustGateScreen(model, s, screen)
@@ -84,11 +84,21 @@ internal fun EntryScreens(model: TrustModel, s: AppSnapshot, screen: EntryScreen
 // ---- §12.1: the first screen ----
 
 /**
- * The first screen's notice after a deletion done on this device: the shared code's line
- * ([io.silencelen.andvari.core.app.AccountDeletedNotice.line]);
- * while its words are still to come it shows as a placeholder.
+ * What the first screen tells once and the Dismiss under any of these puts away together, so each of them begins that press's
+ * second anew. What only this screen or the lock screen says isn't among them: it has a press of its own ([OnlyTelling]).
  */
-internal fun accountDeletedLine(screen: EntryScreen.FirstRun): UiText? = screen.accountDeleted?.let { UiText.of(it.line) }
+private fun firstRunTells(screen: EntryScreen.FirstRun): List<Any?> =
+    listOf(screen.notice, screen.sessionNotConfirmed, screen.lateRecovery, screen.deletionOutcomeUnknown)
+
+/**
+ * The paragraphs of the notice that an account was deleted from this phone: the shared code's own list
+ * ([io.silencelen.andvari.core.app.AccountDeletedNotice.lines]), what went first. The one list both screens draw.
+ */
+internal fun accountDeletedLines(notice: io.silencelen.andvari.core.app.AccountDeletedNotice): List<UiText> =
+    notice.lines.map { UiText.of(it) }
+
+/** The first paragraph of the first screen's notice that an account was deleted from this phone; null without one. */
+internal fun accountDeletedLine(screen: EntryScreen.FirstRun): UiText? = screen.accountDeleted?.let { accountDeletedLines(it).first() }
 
 /**
  * The first screen's line after a session this phone could not confirm with its server ([EntryScreen.FirstRun.sessionNotConfirmed]).
@@ -115,14 +125,24 @@ internal fun appDeletionLine(copyKept: Boolean): Placeholder =
     if (copyKept) Placeholder.DELETION_CANNOT_TELL else Placeholder.DELETION_CANNOT_TELL_NO_COPY
 
 /**
- * A first screen notice's second paragraph: 8 dp under the first, said in the same plain way, so the two read as one
- * notice under its one Dismiss.
+ * A notice's next paragraph: 8 dp under the one before it, said in the same plain way, so they read as one notice under
+ * its one Dismiss. [modifier] is the paragraph's own, as its notice draws the others.
  */
 @Composable
-internal fun NoticeSecondParagraph(text: UiText) {
+internal fun NoticeSecondParagraph(text: UiText, modifier: Modifier = Modifier) {
     Gap(8)
-    Say(text)
+    Say(text, modifier)
 }
+
+/**
+ * The notice that an account was deleted from this phone, on the first screen and on the lock screen of another
+ * account kept here: [line], then each of [more] as a paragraph of its own ([accountDeletedLines]), all in the plain
+ * color, and under the last one the one Dismiss for all of them. [paragraph] is every paragraph's modifier: the lock
+ * screen's fill its column, so the words start where the column does, as its other notices' do ([EndLine]).
+ */
+@Composable
+internal fun AccountDeletedNews(line: UiText, more: List<UiText>, enabled: Boolean, paragraph: Modifier = Modifier, onDismiss: () -> Unit) =
+    OnlyTelling(listOf(line) + more, enabled, paragraph, onDismiss)
 
 /**
  * §12.1: three buttons of equal size and style, none preselected or focused, then "Already have an account? Sign in"
@@ -133,37 +153,31 @@ internal fun FirstRunScreen(model: TrustModel, s: AppSnapshot, screen: EntryScre
     AuthColumn(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Sigil()
         Gap(24)
-        // Forget this server chosen while an item's editor held work not saved: that work was not kept. Beside the
-        // screen's notice (or the unconfirmed session's line) it is that notice's second paragraph, under its one
-        // Dismiss; alone it is the notice, in the same place. Dismiss takes it away with the rest.
-        val notKeptAtForget = screen.editorNotKeptAtForget?.let { UiText.of(CopyKey.FORGOT_SERVER_EDITOR_NOT_KEPT) }
-        val notConfirmedLine = sessionNotConfirmedLine(screen, signOutWayOutStands(s))
-        screen.notice?.let { notice ->
-            Say(
-                when (notice) {
-                    FirstRunNotice.RECOVERY_STOPPED -> UiText.Plain(Approved.RECOVERY_CHECK_STOPPED)
-                    FirstRunNotice.SIGNED_OUT_BY_SERVER -> UiText.ph(Placeholder.NOTICE_SIGNED_OUT_BY_SERVER)
-                    FirstRunNotice.OPERATOR_NEEDS_COMPUTER -> UiText.ph(Placeholder.NOTICE_OPERATOR_NEEDS_COMPUTER)
-                    FirstRunNotice.SIGN_OUT_NOT_CONFIRMED -> UiText.ph(Placeholder.NOTICE_SIGN_OUT_NOT_CONFIRMED)
-                },
-            )
-            notKeptAtForget?.let { NoticeSecondParagraph(it) }
-            Quieter(UiText.ph(Placeholder.DISMISS)) { model.act { entry.dismissNotice(screen) } }
+        // Work in an item's editor that wasn't kept: the shared code's line, as handed. Only this line says so, so it stands
+        // first, with a Dismiss of its own, and no other Dismiss takes it away.
+        screen.editorNotKeptAtForget?.let { line ->
+            OnlyTelling(listOf(UiText.Plain(line))) { model.act { entry.dismissEditorNotKept(screen) } }
             Gap()
         }
-        if (notKeptAtForget != null && screen.notice == null && notConfirmedLine == null) {
-            Say(notKeptAtForget)
-            Quieter(UiText.ph(Placeholder.DISMISS)) { model.act { entry.dismissNotice(screen) } }
+        screen.notice?.let { notice ->
+            val line = when (notice) {
+                FirstRunNotice.RECOVERY_STOPPED -> UiText.Plain(Approved.RECOVERY_CHECK_STOPPED)
+                FirstRunNotice.SIGNED_OUT_BY_SERVER -> UiText.ph(Placeholder.NOTICE_SIGNED_OUT_BY_SERVER)
+                FirstRunNotice.OPERATOR_NEEDS_COMPUTER -> UiText.ph(Placeholder.NOTICE_OPERATOR_NEEDS_COMPUTER)
+                FirstRunNotice.SIGN_OUT_NOT_CONFIRMED -> UiText.ph(Placeholder.NOTICE_SIGN_OUT_NOT_CONFIRMED)
+            }
+            if (notice == FirstRunNotice.SIGN_OUT_NOT_CONFIRMED) {
+                // Only this notice, here or on the lock screen, says that a server didn't confirm a sign-out.
+                OnlyTelling(listOf(line)) { model.act { entry.dismissSignOutNotConfirmed(screen) } }
+            } else {
+                Say(line)
+                Quieter(UiText.ph(Placeholder.DISMISS)) { model.act { entry.dismissNotice(screen) } }
+            }
             Gap()
         }
         // After "Sign in again" from a session this phone could not confirm with its server: that end, as the shared code
         // says it (the notice above is empty then), never "signed out by its server".
-        if (notConfirmedLine != null && notKeptAtForget != null && screen.notice == null) {
-            Say(notConfirmedLine)
-            NoticeSecondParagraph(notKeptAtForget)
-            Quieter(UiText.ph(Placeholder.DISMISS)) { model.act { entry.dismissNotice(screen) } }
-            Gap()
-        } else sessionNotConfirmedLine(screen, signOutWayOutStands(s))?.let { line ->
+        sessionNotConfirmedLine(screen, signOutWayOutStands(s))?.let { line ->
             Say(line)
             Quieter(UiText.ph(Placeholder.DISMISS)) { model.act { entry.dismissNotice(screen) } }
             Gap()
@@ -189,10 +203,11 @@ internal fun FirstRunScreen(model: TrustModel, s: AppSnapshot, screen: EntryScre
             Quieter(UiText.ph(Placeholder.DISMISS), enabled = !s.busy) { model.act { entry.dismissNotice(screen) } }
             Gap()
         }
-        // A deletion done here: the shared code's notice, once, with a dismiss (dismissNotice clears it with `notice`).
+        // A deletion done here: the shared code's notice, once, each of its lines a paragraph of its own. Only this can say what
+        // came in from autofill after the yes, so only its own Dismiss takes it away.
         accountDeletedLine(screen)?.let { line ->
-            Say(line)
-            Quieter(UiText.ph(Placeholder.DISMISS), enabled = !s.busy) { model.act { entry.dismissNotice(screen) } }
+            val more = screen.accountDeleted?.let { accountDeletedLines(it).drop(1) }.orEmpty()
+            AccountDeletedNews(line, more, enabled = !s.busy) { model.act { entry.dismissAccountDeletedNotice(screen) } }
             Gap()
         }
         // An outcome nobody can tell yet: the shared code's notice, or the app's own line where it gives none.
@@ -218,9 +233,13 @@ internal fun FirstRunScreen(model: TrustModel, s: AppSnapshot, screen: EntryScre
 /**
  * The account a hand-over made its server's operator, on a phone (§9.1): the phone stopped using
  * it and keeps its copy locked; the shared code's line says so for as long as it stands (it has no dismiss), in a card
- * of the current app's notice style, as information rather than a warning. "Remove from this phone" asks first, with
- * the shared code's sentence of what is lost ([io.silencelen.andvari.core.app.HeldOperatorAccount.removeLine]); only the
- * confirmation removes it, and nothing is sent.
+ * of the current app's notice style, as information rather than a warning. Under it the card says, where that holds, that
+ * some changes may not have been stored on this phone. "Remove from this phone" asks first, with the shared code's
+ * sentence of what is lost ([io.silencelen.andvari.core.app.HeldOperatorAccount.removeLineWith]). Under it, each where it
+ * holds, stand the card's line about changes that may not have been stored; that this phone's copy may hold saves the
+ * server no longer has (the copy is stopped, or may be); the vaults kept under Recently removed and the logins autofill
+ * caught that go too; and last what the account's notes still have to tell. Only the confirmation removes the account, and
+ * nothing is sent.
  */
 @Composable
 internal fun HeldOperatorCard(model: TrustModel, s: AppSnapshot, held: io.silencelen.andvari.core.app.HeldOperatorAccount) {
@@ -236,6 +255,7 @@ internal fun HeldOperatorCard(model: TrustModel, s: AppSnapshot, held: io.silenc
     androidx.compose.material3.Card(Modifier.fillMaxWidth(), colors = andvariCardColors(), border = andvariCardEdge()) {
         Column(Modifier.padding(16.dp)) {
             Say(held.line)
+            held.notStoredLine?.let { Say(it, Modifier.padding(top = 8.dp)) }
             Gap(8)
             androidx.compose.material3.TextButton(onClick = { asking = true }, enabled = !s.busy) {
                 Say(UiText.ph(Placeholder.OPERATOR_HELD_REMOVE))
@@ -243,9 +263,17 @@ internal fun HeldOperatorCard(model: TrustModel, s: AppSnapshot, held: io.silenc
         }
     }
     if (asking) {
-        androidx.compose.material3.AlertDialog(
+        // Counted as the question is drawn. The shared code counts again at the yes: where a login was caught since, it
+        // removes nothing and hands a new card: the question closes, and the next press opens one that counts it.
+        val caught = phoneCaughtLogins(androidx.compose.ui.platform.LocalContext.current, held::caughtLoginsWaiting)
+        AlertDialog(
             onDismissRequest = { asking = false },
-            text = { Say(held.removeLine) },
+            text = {
+                WithWhatElseGoes(
+                    text = { Say(held.removeLineWith(caught)) },
+                    lines = listOfNotNull(held.notStoredLine, held.stoppedLine, held.heldLine, held.caughtLine(caught)) + held.notedLines,
+                )
+            },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = { asking = false; removeHeldOperator(model, held) }) {
                     Say(UiText.ph(Placeholder.OPERATOR_HELD_REMOVE_CONFIRM))
@@ -253,6 +281,19 @@ internal fun HeldOperatorCard(model: TrustModel, s: AppSnapshot, held: io.silenc
             },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { asking = false }) { Say(CopyKey.CANCEL) } },
         )
+    }
+}
+
+/**
+ * The text of a question whose yes deletes: [text], then each of [lines], the shared code's lines of what else goes (the
+ * vaults kept under Recently removed, the logins autofill caught, what the account's notes still have to tell), a
+ * paragraph of its own in the same plain ink. It scrolls, so that no line of what goes is cut off.
+ */
+@Composable
+private fun WithWhatElseGoes(text: @Composable () -> Unit, lines: List<io.silencelen.andvari.core.app.CopyLine>) {
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        text()
+        for (line in lines) Say(line, Modifier.padding(top = 8.dp))
     }
 }
 
@@ -487,7 +528,8 @@ internal fun InstanceCard(model: TrustModel, s: AppSnapshot, instance: io.silenc
                 // the backup screen is not drawn: it makes a file of the copy open here, not of a copy held there.
                 val asking = remember(card) { mutableStateOf(false) }
                 val check = if (asking.value) model.forgetAtNewAddressAsk(card) else null
-                val lines = forgetCheckLines(check, contentOpen = false).first
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val lines = forgetCheckLines(check, contentOpen = false) { phoneCaughtLogins(context, it::caughtLoginsWaiting) }.first
                 AskFirst(s, UiText.ph(Placeholder.FORGET_OTHER_SERVER), UiText.Plain(card.toOrigin), quiet = false,
                     state = asking,
                     extra = { lines.forEach { Say(UiText.of(it), color = MaterialTheme.colorScheme.error) } },
@@ -560,7 +602,8 @@ internal fun ForgetServerButton(model: TrustModel, s: AppSnapshot, instance: io.
     // The check is read while the question is up, and again whenever what is on show changes.
     val check = if (state.value) model.api.instance.forgetServerCheck(instance)?.takeIf { it.needsConfirmation } else null
     val content by model.content.collectAsState()
-    val (lines, offersBackup) = forgetCheckLines(check, content != null)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val (lines, offersBackup) = forgetCheckLines(check, content != null) { phoneCaughtLogins(context, it::caughtLoginsWaiting) }
     val backup = content?.let { rememberTransferActions(it) }
     AskFirst(s, UiText.of(CopyKey.FORGET_THIS_SERVER), UiText.Plain(instance.label.name.ifEmpty { instance.label.origin } + "\n" + instance.label.origin), quiet,
         state = state,
@@ -581,20 +624,27 @@ internal fun ForgetServerButton(model: TrustModel, s: AppSnapshot, instance: io.
 /**
  * What the question of "Forget this server" says under the server's name, as the shared code hands it and in this order:
  * the question about a backup file over a copy stopped at a jump of the server's counter, then the changes that never
- * reached the server and go with the copy (their count, or that it cannot be told, as over a locked copy); and whether
- * the way to the backup screen stands between them, which needs the vault's content open ([contentOpen]). Where the first
- * line points at that way (this account's copy is not the stopped one), it is drawn only with it. Nothing where the shared code needs no
- * confirmation.
+ * reached the server and go with the copy (their count, or that it cannot be told, as over a locked copy), then the
+ * vaults kept under Recently removed that go too, then the logins autofill caught that go ([caught], asked as the question
+ * is drawn: how many, or null where this phone cannot tell), and last what the notes of the accounts it deletes still have
+ * to tell; and whether the way to the backup screen stands under the first of them, which needs the vault's content open
+ * ([contentOpen]). Where the first line points at that way (this account's copy is not the stopped one:
+ * [OVER_THE_BACKUP]), it is drawn only with it. Nothing where the shared code needs no confirmation: where a login was
+ * caught since it said so, it refuses the yes, and the question comes back.
  */
 internal fun forgetCheckLines(
     check: io.silencelen.andvari.core.app.ForgetServerCheck?,
     contentOpen: Boolean = true,
+    caught: (io.silencelen.andvari.core.app.ForgetServerCheck) -> Int? = { 0 },
 ): Pair<List<io.silencelen.andvari.core.app.CopyLine>, Boolean> {
     if (check == null || !check.needsConfirmation) return emptyList<io.silencelen.andvari.core.app.CopyLine>() to false
     val backup = check.backupOffered && contentOpen
-    val first = check.restoredLine?.takeIf { it.key != io.silencelen.andvari.core.app.CopyKey.FORGET_UNSENT_KEEP_BACKUP || backup }
-    return listOfNotNull(first, check.countLine) to backup
+    val first = check.restoredLine?.takeIf { it.key !in OVER_THE_BACKUP || backup }
+    return listOfNotNull(first, check.countLine, check.heldLine, check.caughtLine(caught(check))) + check.notedLines to backup
 }
+
+/** The line that points at the way to the backup under it, in both its forms. */
+private val OVER_THE_BACKUP = setOf(CopyKey.FORGET_UNSENT_KEEP_BACKUP, CopyKey.FORGET_UNSENT_KEEP_BACKUP_PASSKEYS)
 
 /**
  * A button whose act runs only from the question it opens: [what] as the title and the confirm, [detail] as its text,
@@ -605,7 +655,7 @@ internal fun AskFirst(s: AppSnapshot, what: UiText, detail: UiText, quiet: Boole
     var asking by state
     if (quiet) Quieter(what, enabled = !s.busy) { asking = true } else Second(what, enabled = !s.busy) { asking = true }
     if (asking) {
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { asking = false },
             title = { Say(what) },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) { Say(detail); extra() } },

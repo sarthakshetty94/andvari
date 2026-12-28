@@ -271,6 +271,8 @@ class EngineStoppedCopyAsksNothingTest {
         w("VaultContent.csvFile/2") { c().csvFile(true, true) }
         w("VaultContent.exportSaved/2") { c().exportSaved("backup.andvari", "Downloads") }
         w("VaultContent.exportNotSaved/1") { c().exportNotSaved(false) }
+        w("VaultContent.backupSaved/3") { c().backupSaved(any(), "backup.andvari", "Downloads") }
+        w("VaultContent.backupNotSaved/2") { c().backupNotSaved(any(), false) }
         w("VaultContent.closeExport/0") { c().closeExport() }
         w("VaultContent.fillLogins/1") { c().fillLogins(listOf("bank.test")) }
         w("VaultContent.fillMatches/2") { c().fillMatches(bank(), listOf("bank.test")) }
@@ -308,6 +310,9 @@ class EngineStoppedCopyAsksNothingTest {
         w("EntryApi.openInviteEntry/1") { en.openInviteEntry(any()) }
         w("EntryApi.createAccountOnAndvari/1") { en.createAccountOnAndvari(any()) }
         w("EntryApi.dismissNotice/1") { en.dismissNotice(any()) }
+        w("EntryApi.dismissAccountDeletedNotice/1") { en.dismissAccountDeletedNotice(any()) }
+        w("EntryApi.dismissEditorNotKept/1") { en.dismissEditorNotKept(any()) }
+        w("EntryApi.dismissSignOutNotConfirmed/1") { en.dismissSignOutNotConfirmed(any()) }
         w("EntryApi.removeHeldOperatorAccount/1") { en.removeHeldOperatorAccount(any()) }
         w("EntryApi.openOwnServer/1") { en.openOwnServer(any()) }
         w("EntryApi.openSignIn/1") { en.openSignIn(any()) }
@@ -630,6 +635,8 @@ class EngineStoppedCopyAsksNothingTest {
         w("DesktopAppApi.keepOffAskedCopy/1") { a.keepOffAskedCopy(any()) }
         w("DesktopAppApi.keepOffConfirmed/1") { a.keepOffConfirmed(any()) }
         w("AppApi.signInAgain/1") { a.signInAgain(any()) }
+        w("AppApi.dismissAccountDeleted/1") { a.dismissAccountDeleted(locked()) }
+        w("AppApi.dismissSignOutNotConfirmedAtLock/1") { a.dismissSignOutNotConfirmedAtLock(locked()) }
         w("AppApi.lock/0") { a.lock() }
         w("AppApi.quickUnlock/1") { a.quickUnlock(locked()) }
         // The quick unlock of the surface that only fills, at the lock screen as the app's own quick unlock was.

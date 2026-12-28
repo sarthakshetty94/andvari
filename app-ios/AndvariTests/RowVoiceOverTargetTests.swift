@@ -108,6 +108,62 @@ final class RowVoiceOverTargetTests: XCTestCase {
         RowVoiceOverTarget.Stand(page: settings, lines: lines)
     }
 
+    /// The lower of two notices, once the upper one is closed.
+    private let close = "lock.signOutNotConfirmed.dismiss"
+    private let lower = RowVoiceOverTarget.Line(id: "lock.accountDeleted.words", key: "1", after: ["lock.signOutNotConfirmed.dismiss"])
+
+    func testALineInThePlaceOfThePressInUseTakesVoiceOver() {
+        var target = RowVoiceOverTarget()
+        target.press(close, on: settings.mark)
+        XCTAssertEqual(target.meets(from: stand(), to: stand(lower)), lower)
+        XCTAssertFalse(target.pressCounts(voiceOver: true), "the line is waiting for VoiceOver")
+    }
+
+    func testThePressVoiceOverStandsOnIsInUseThoughNobodyPressedIt() {
+        var target = RowVoiceOverTarget()
+        target.heard(close, on: settings.mark, drawn: [close])
+        XCTAssertEqual(target.meets(from: stand(), to: stand(lower)), lower)
+    }
+
+    func testAPressThatGoesStaysInUseWhileVoiceOverIsOnItsWay() {
+        var target = RowVoiceOverTarget()
+        target.press(close, on: settings.mark)
+        target.heard(nil, on: settings.mark, drawn: ["lock.unlock"])
+        XCTAssertEqual(target.meets(from: stand(), to: stand(lower)), lower)
+    }
+
+    func testALineInThePlaceOfAPressThatVoiceOverLeftDoesNotTakeIt() {
+        var target = RowVoiceOverTarget()
+        target.press(close, on: settings.mark)
+        target.heard(nil, on: settings.mark, drawn: [close])
+        XCTAssertNil(target.meets(from: stand(), to: stand(lower)))
+        XCTAssertTrue(target.pressCounts(voiceOver: true), "no line is waiting for VoiceOver")
+    }
+
+    func testALineInThePlaceOfAPressThatIsNotTheOneInUseDoesNotTakeVoiceOver() {
+        var target = RowVoiceOverTarget()
+        target.heard("lock.unlock", on: settings.mark, drawn: [close, "lock.unlock"])
+        XCTAssertNil(target.meets(from: stand(), to: stand(lower)))
+        XCTAssertTrue(target.pressCounts(voiceOver: true), "no line is waiting for VoiceOver")
+    }
+
+    /// With VoiceOver on a notice's words, that notice's Close is the press in use, also when the notice goes by itself.
+    func testTheWordsOfANoticeStandForItsClose() {
+        var target = RowVoiceOverTarget()
+        target.heard("lock.signOutNotConfirmed.words", on: settings.mark, drawn: [close], closes: ["lock.signOutNotConfirmed.words": close])
+        XCTAssertEqual(target.meets(from: stand(), to: stand(lower)), lower)
+    }
+
+    /// Two pages can draw the same notice, and VoiceOver can stay on its Close as one page follows the other.
+    func testAPressThatVoiceOverStaysOnAfterAChangeOfPageIsInUse() {
+        var target = RowVoiceOverTarget()
+        target.heard(close, on: health.mark, drawn: [close])
+        XCTAssertEqual(target.change(from: health, to: settings, drawn: [close]), .noPress)
+        XCTAssertNil(target.inUse, "the change of page alone tells nothing")
+        target.heard(close, on: settings.mark, drawn: [close])
+        XCTAssertEqual(target.meets(from: stand(), to: stand(lower)), lower)
+    }
+
     func testEachStepOfAQuestionTakesVoiceOverOnce() {
         var target = RowVoiceOverTarget()
         XCTAssertEqual(target.meets(from: stand(), to: stand(first)), first)
@@ -188,6 +244,28 @@ final class RowVoiceOverTargetTests: XCTestCase {
         XCTAssertEqual(said.map { String($0.characters) }, [lost, "What else."], "the other line comes after it, and neither is said twice")
         XCTAssertEqual(said.last?.accessibilitySpeechAnnouncementPriority, .low, "the other line waits for it")
         XCTAssertTrue(desk.voiceOver.pressCounts(voiceOver: true))
+    }
+
+    /// The list's desk, with a notice drawn as two lines. VoiceOver has to meet the first one. If the system does not report
+    /// it there in time, both lines are said, in one announcement of high priority.
+    @MainActor
+    func testWhereVoiceOverDoesNotGetThereAllTheLinesOfTheNoticeAreSaid() {
+        let desk = RowDesk()
+        var said: [AttributedString] = []
+        desk.announce = { said.append($0) }
+        let notice = RowVoiceOverTarget.Line(id: "vault.notice.2.0", key: "1", after: ["vault.notice.1.close"])
+        desk.voiceOver.press("vault.notice.1.close", on: settings.mark)
+        let now = RowHeard(
+            stand: stand(notice),
+            meetWords: ["vault.notice.2.0": "The first loss.", "vault.notice.2.1": "The second loss."],
+            statuses: [:],
+            meetRows: ["vault.notice.2.0": ["vault.notice.2.0", "vault.notice.2.1"]]
+        )
+        XCTAssertEqual(desk.hears(from: RowHeard(stand: stand(), meetWords: [:], statuses: [:]), to: now), notice)
+        XCTAssertFalse(desk.sendsVoiceOver(to: notice, time: desk.voiceOver.cameUp, at: .say))
+        XCTAssertEqual(said.map { String($0.characters) }, ["The first loss.\nThe second loss."])
+        XCTAssertEqual(said.first?.accessibilitySpeechAnnouncementPriority, .high, "with high priority")
+        XCTAssertFalse(desk.voiceOver.pressCounts(voiceOver: true), "no press counts yet")
     }
 
     func testALineThatComesBackWaitsItsOwnTime() {

@@ -27,6 +27,8 @@ Sources, all read offline and nothing fetched:
   * Web vault and browser extension: the entries of web/ and extension/ package-lock.json that are
     not marked "dev", with the licence the lock (or the package's package.json) states, and each
     package's own LICENSE file from node_modules where it has one.
+  * Unicode's confusables data, under Unicode-3.0: parts of it are in the lists of look-alike
+    characters (itemtext.ts in web/ and extension/).
   * The Public Suffix List (spec/psl/), under MPL-2.0.
 The server is not an app and is left out.
 
@@ -66,8 +68,9 @@ NPM_SECTIONS = [
     ("Web vault", "web"),
     ("Browser extension", "extension"),
 ]
+LOOKS_SECTION = "Look-alike characters"
 # The order of the sections in the file.
-SECTION_ORDER = ["Android app", WINDOWS_SECTION, LINUX_SECTION, "iPhone app"] + [t for t, _ in NPM_SECTIONS]
+SECTION_ORDER = ["Android app", WINDOWS_SECTION, LINUX_SECTION, "iPhone app"] + [t for t, _ in NPM_SECTIONS] + [LOOKS_SECTION]
 # The iPhone app carries the Safari build of the extension (app-ios/scripts/prepare.sh).
 IPHONE_SECTION = "iPhone app"
 DESKTOP_SECTIONS = [WINDOWS_SECTION, LINUX_SECTION]
@@ -744,6 +747,16 @@ def spdx_ids(expression: str) -> list[str]:
     return named + [t for t in tokens if t and t.upper() not in ("OR", "AND", "WITH")]
 
 
+# ---------------------------------------------------------------- look-alike characters
+
+def add_look_alike_characters(n: Notices) -> None:
+    """Unicode's confusables.txt: parts of it are in the lists of look-alike characters (itemtext.ts, shown-name.json)."""
+    n.row(LOOKS_SECTION, 2, "Unicode confusables data 18.0.0 (confusables.txt), used in part", "Unicode-3.0", [
+        "© 2026 Unicode®, Inc.",
+        "Source: web/src/ui/itemtext.ts, extension/src/itemtext.ts and spec/test-vectors/shown-name.json in the public repository",
+    ])
+
+
 # ---------------------------------------------------------------- PSL
 
 def psl_notice() -> tuple[str, str]:
@@ -859,6 +872,7 @@ def build(args) -> str:
                 for sid in spdx_ids(e["licence"]):
                     n.sources.append((sid, ident, text))
 
+    add_look_alike_characters(n)
     psl_version, psl_text = psl_notice()
     texts, no_marker, missing = licence_texts(n)
     # Every problem is gathered first, so that one run lists all of them.

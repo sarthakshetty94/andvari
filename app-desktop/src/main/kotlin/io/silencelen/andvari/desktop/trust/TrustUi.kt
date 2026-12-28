@@ -250,11 +250,14 @@ internal fun focusMark(words: String, shape: Shape = ButtonDefaults.shape, tone:
 /** The width of the focus mark. */
 internal val FOCUS_MARK_WIDTH = 2.dp
 
+/** The room between the focus mark and the words it stands round, at each side ([FOCUS_LINE_ROOM]). */
+internal val FOCUS_LINE_SIDE = 8.dp
+
 /**
- * The room inside the focus mark of a line that takes the focus ([heardOnce], [KitIdleWarningLine]), so the mark does
- * not touch the words. It stands whether the mark is drawn or not, so nothing moves as the focus comes and goes.
+ * The room inside the focus mark of a line that takes the focus ([heardOnce], [KitIdleWarningLine], [OnlyTelling]), so the
+ * mark does not touch the words. It stands whether the mark is drawn or not, so nothing moves as the focus comes and goes.
  */
-private val FOCUS_LINE_ROOM = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+internal val FOCUS_LINE_ROOM = Modifier.padding(horizontal = FOCUS_LINE_SIDE, vertical = 4.dp)
 
 /**
  * A kit's idle warning line. Compose for desktop hands no live region to the platform's accessibility, so the line is
@@ -379,7 +382,8 @@ internal val LocalHeardAnswer = staticCompositionLocalOf<Any?> { null }
  * may hold that state. [retry] is the screen's password field, which a wrong answer's line hands a typed key back to.
  * [outside] says whether the focus is outside the part of the screen the lines belong to; if it is, a line heard once
  * does not take it as it comes. For the item editor, that is whenever the editor itself does not hold the focus
- * ([FocusWithin]); elsewhere it is always false. A line heard for one answer ([heardForAnswer]) does not read it.
+ * ([FocusWithin]); on the lock screen, while a notice stands above its mark, which takes the focus itself; elsewhere it is
+ * always false. A line heard for one answer ([heardForAnswer]) does not read it.
  */
 internal class HeardLines(val outside: () -> Boolean = { false }, val typing: () -> Boolean) {
     var words: String? = null
@@ -450,9 +454,9 @@ internal fun Say(
     // A web address in the line is drawn with its breaks ([addressBreaks]); the line is spoken as it is held.
     val drawn = addressBreaks(text.shown())
     if (text.isPlaceholder) {
-        Text(drawn, modifier.spokenWithoutMarks(drawn), style = style.copy(fontStyle = FontStyle.Italic), color = MaterialTheme.colorScheme.tertiary)
+        Text(drawn, modifier.lineOfTheQuestion(text.shown()).spokenWithoutMarks(drawn), style = style.copy(fontStyle = FontStyle.Italic), color = MaterialTheme.colorScheme.tertiary)
     } else {
-        Text(drawn, modifier.spokenWithoutMarks(drawn), style = style, color = color)
+        Text(drawn, modifier.lineOfTheQuestion(text.shown()).spokenWithoutMarks(drawn), style = style, color = color)
     }
 }
 
@@ -495,7 +499,7 @@ internal fun InstanceName(label: InstanceLabel, style: TextStyle = MaterialTheme
     // Centred under a centred head (the lock screen), as the current app centres what it names there.
     val place = if (centered) Modifier.fillMaxWidth() else Modifier
     Column(place.padding(vertical = 4.dp), horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
-        if (label.name.isNotEmpty()) Text(label.name, style = style)
+        if (label.name.isNotEmpty()) Text(label.name, Modifier.lineOfTheQuestion(label.name), style = style)
         Origin(label.origin)
         if (label.selfNamed) Say(CopyKey.AS_THE_SERVER_NAMES_ITSELF, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -529,7 +533,7 @@ internal fun SaidHere(model: TrustModel, s: AppSnapshot) {
             ErrorBar(said.text) { model.clearSaid() }
         }
         // Nothing failed: said in the plain tone, with nothing to dismiss or try again.
-        else Text(said.text.shown(), Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
+        else Text(said.text.shown(), Modifier.fillMaxWidth().padding(vertical = 8.dp).lineOfTheQuestion(said.text.shown()).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
     }
     // Under the refused answer's line: "Forget the earlier account on this device", where the shared code offers it on this screen.
     EarlierAccountOffer(model, s)
@@ -576,7 +580,7 @@ internal fun ErrorBar(text: UiText, onDismiss: () -> Unit) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             // A placeholder keeps its italics and brackets, in the bar's own tone so it can be read there.
             val style = MaterialTheme.typography.bodySmall.let { if (text.isPlaceholder) it.copy(fontStyle = FontStyle.Italic) else it }
-            Text(text.shown(), Modifier.weight(1f).let { if (heardFor != null) it.heardForAnswer(text, heardFor) else it }, style = style, color = tone)
+            Text(text.shown(), Modifier.weight(1f).let { if (heardFor != null) it.heardForAnswer(text, heardFor) else it.lineOfTheQuestion(text.shown()) }, style = style, color = tone)
             val (source, mark) = focusMark(UiText.ph(Placeholder.DISMISS).shown())
             TextButton(onClick = guarded(onClick = onDismiss), modifier = mark, interactionSource = source, colors = ButtonDefaults.textButtonColors(contentColor = tone)) {
                 Text(UiText.ph(Placeholder.DISMISS).shown(), style = MaterialTheme.typography.labelLarge.copy(fontStyle = FontStyle.Italic))
@@ -640,7 +644,10 @@ internal fun Actions(content: @Composable () -> Unit) =
 @Composable
 internal fun Second(text: UiText, enabled: Boolean = true, onClick: () -> Unit) {
     val (source, mark) = focusMark(text.shown())
-    OutlinedButton(onClick = guarded(onClick = onClick), enabled = enabled, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).then(mark), interactionSource = source) { Say(text) }
+    OutlinedButton(onClick = guarded(onClick = onClick), enabled = enabled, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).then(mark), interactionSource = source) {
+        // Such a button can stand among a question's words. What it reads isn't one of the question's lines.
+        CompositionLocalProvider(LocalLines provides null) { Say(text) }
+    }
 }
 
 @Composable
@@ -1023,7 +1030,7 @@ internal fun addressBreaks(text: String): String = WEB_ADDRESS.replace(text) { a
 @Composable
 internal fun AddressText(value: String, modifier: Modifier = Modifier, color: Color = Color.Unspecified, style: TextStyle = LocalTextStyle.current) {
     val drawn = addressWrap(value)
-    Text(drawn, modifier.spokenWithoutMarks(drawn), color = color, style = style)
+    Text(drawn, modifier.lineOfTheQuestion(value).spokenWithoutMarks(drawn), color = color, style = style)
 }
 
 /**

@@ -62,7 +62,7 @@ class HeldOperatorOnPhoneTest {
         assertTrue("screen.heldAsOperator?.let { held ->\n            HeldOperatorCard(model, s, held)" in firstRun)
         val card = entry.substringAfter("internal fun HeldOperatorCard(").substringBefore("\n}\n")
         assertTrue("Say(held.line)" in card, "the shared code's line, as information")
-        assertTrue("text = { Say(held.removeLine) }" in card, "what is lost is said before the removal")
+        assertTrue("text = { Say(held.removeLineWith(caught)) }" in card, "what is lost is said before the removal")
         assertTrue("onClick = { asking = true }" in card, "the button only asks")
         assertEquals(1, Regex("removeHeldOperator\\(").findAll(card).count(), "the confirmation is the one place it is removed")
         assertTrue("dismissNotice" !in card, "the line has no dismiss")

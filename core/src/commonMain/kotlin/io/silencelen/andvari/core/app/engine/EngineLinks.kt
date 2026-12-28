@@ -608,12 +608,13 @@ internal class EngineLinks(private val app: EngineAppApi, unbound: Unbound) : Li
         switchTo(prompt, check)
 
     /**
-     * The switch is a sign-out: with changes on this device not sent, it needs the person's second
-     * confirmation of the check on show ([confirmed]), checked before the other server is asked anything and again just
-     * before the sign-out (the wait for its answer is time in which more can be changed).
+     * The switch is a sign-out. If its check asks first ([io.silencelen.andvari.core.app.SignOutCheck.needsConfirmation]),
+     * the switch needs the person's yes to the check on show ([confirmed]). That is tested before the other server is asked
+     * anything, and again just before the sign-out, because more can change while its answer is awaited.
      */
     private fun unsentRefused(confirmed: io.silencelen.andvari.core.app.SignOutCheck?): Boolean {
-        val now = app.signOutCheck() ?: return true
+        // The check is read again for a yes: it also stands if the notes have less to tell by now ([EngineAppApi.signOutCheckAt]).
+        val now = app.signOutCheckAt(atYes = confirmed != null) ?: return true
         return now.needsConfirmation && now !== confirmed
     }
 

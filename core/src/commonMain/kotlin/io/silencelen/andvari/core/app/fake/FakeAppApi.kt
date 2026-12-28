@@ -485,6 +485,63 @@ open class FakeAppApi(
     /** This fake's lock screen never says [io.silencelen.andvari.core.app.LockedScreen.editorNotKept], so nothing is told. */
     override fun editorNotKeptShown() {}
 
+    /**
+     * As the engine: a deletion's notice a start made where another account is kept here ([FakeScript.accountDeletedAtStart]).
+     * The lock screen says it ([io.silencelen.andvari.core.app.LockedScreen.accountDeleted]) through every unlock and lock
+     * until [dismissAccountDeleted]; an end of the kept account hands it to the first screen. Memory only.
+     */
+    private var deletedAtStart: io.silencelen.andvari.core.app.AccountDeletedNotice? = null
+
+    /** As the engine: on the lock screen on show that says the notice, it goes for good; anywhere else nothing happens. */
+    override fun dismissAccountDeleted(screen: LockedScreen) {
+        if (closed || phase != AppPhase.LOCKED || snapshot.locked !== screen || deletedAtStart == null) return
+        deletedAtStart = null
+        publish()
+    }
+
+    /** [FakeScript.editorNotKeptAtForget]: the first screen says the editor's line too, as the engine's does. */
+    internal fun editorLineAtForget() = entryPart.sayEditorNotKept()
+
+    /**
+     * [FakeScript.signOutNotConfirmedOnFirstScreen]: the first screen says the notice of a sign-out that was not confirmed,
+     * as the engine's does.
+     */
+    internal fun signOutNoticeAtFirstScreen() = entryPart.saySignOutNotConfirmed()
+
+    /**
+     * As the engine: the lock screen says the notice of a sign-out that its server did not confirm
+     * ([io.silencelen.andvari.core.app.LockedScreen.signOutNotConfirmed]). Here only [dismissSignOutNotConfirmedAtLock] ends
+     * it. The stand-in keeps it in memory only, and apart from the first screen's ([signOutNoticeAtFirstScreen]).
+     */
+    private var signOutNoticeLocked = false
+
+    /** [FakeScript.signOutNotConfirmedOnLockScreen]: the lock screen says the notice of a sign-out that was not confirmed. */
+    internal fun signOutNoticeAtLockScreen() {
+        signOutNoticeLocked = true
+        publish()
+    }
+
+    /** As the engine: on the lock screen on show that says the notice, it goes, and nothing else; anywhere else nothing happens. */
+    override fun dismissSignOutNotConfirmedAtLock(screen: LockedScreen) {
+        if (closed || phase != AppPhase.LOCKED || snapshot.locked !== screen || !signOutNoticeLocked) return
+        signOutNoticeLocked = false
+        publish()
+    }
+
+    /** [FakeScript.accountDeletedAtStart]: starts the app first where it has not started. */
+    internal fun accountDeletedAtStart(email: String, late: Int?, latePasskeys: Int, passkeysMayBeLeft: Boolean) {
+        if (closed) return
+        if (phase == AppPhase.STARTING) start()
+        val kept = storedSession
+        // With an account kept, the deleted one was at its server, which stays; with nobody signed in, its server went too.
+        val notice = io.silencelen.andvari.core.app.AccountDeletedNotice(
+            email, label(kept?.first ?: script.publicInstance), serverForgotten = kept == null,
+            lateCaughtLogins = late, passkeysMayBeLeft = passkeysMayBeLeft, latePasskeys = latePasskeys,
+        )
+        if (kept != null || phase != AppPhase.ENTRY) deletedAtStart = notice else entryPart.reset(null, notice)
+        publish()
+    }
+
     /** This fake never drops an editor at a policy's removal of the copy or a followed move, so there is none to let go. */
     override fun editorLetGoAfterClose() {}
 
@@ -771,7 +828,7 @@ open class FakeAppApi(
     internal fun kitVoidedNotKept() {
         val wiped = kitPart.wipeNotKeptAtLock(anotherKept = storedSession != null, threeWrong = true) ?: return
         kitWiped = wiped
-        if (entryScreen == null) entryPart.reset(null, notConfirmed = entryPart.notConfirmedShown())
+        if (entryScreen == null) entryPart.resetAfterKitWiped()
         publish()
     }
 
@@ -794,8 +851,9 @@ open class FakeAppApi(
                 publish()
             } else if (wiped != null) {
                 // As the engine: the first screen it comes back to keeps its mark of a kept session not confirmed, so that
-                // line and the notice of the wiped kit stand side by side.
-                if (entryScreen == null) entryPart.reset(null, notConfirmed = entryPart.notConfirmedShown())
+                // line and the notice of the wiped kit stand side by side. It also keeps the lines that can each be the only
+                // word on what they say.
+                if (entryScreen == null) entryPart.resetAfterKitWiped()
                 publish()
             }
             return
@@ -882,13 +940,29 @@ open class FakeAppApi(
         val unlockTries = unopenable && phase == AppPhase.LOCKED
         // As the engine: the held copies the sign-out also removes ([FakeScript.heldCopiesAtSignOut]).
         val held = script.heldAtSignOut
+        // As the engine: the logins caught for the account that the sign-out takes ([FakeScript.caughtQueue]); none over a
+        // copy stopped at a jump, whose sign-out keeps them. Other entries than those counted, also at the same count, make a
+        // new check.
+        val counted = script.countedOf(server.origin, account.userId)
+        val caught = if (restored) 0 else counted.caught?.size
+        // As the engine: over such a copy those logins stay, and the question names them as kept (its caughtKeptLine).
+        val caughtKept = if (restored) counted.caught?.size else 0
+        // As the engine: the passkeys made for the account that wait ([FakeScript.passkeyQueue]), counted by their outsides,
+        // over a stopped copy too: the sign-out keeps them. Other entries than those counted make a new check.
+        val passkeys = counted.passkeys?.size
+        // As the engine: what the account's notes still have to tell and the sign-out deletes ([FakeScript.untoldAtSignOut]),
+        // with the vault open or locked, and what a script raised on the content ([FakeVaultContent.raiseBackupNotSaved],
+        // [FakeVaultContent.raiseOnlyInMemory]). Here every change makes a new check, less to tell included.
+        val untold = script.untoldOf(script.untoldAtSignOut) + (open ?: lockedContent)?.untilClosed().orEmpty()
         val shown = checkShown
         if (shown != null && shown.origin == server.origin && shown.userId == account.userId && shown.unsentChanges == count && shown.canSendFirst == canSend &&
-            shown.restoredStop == restored && shown.unopenableCopy == unopenable && shown.unlockTriesAgain == unlockTries && shown.heldCopies == held
+            shown.restoredStop == restored && shown.unopenableCopy == unopenable && shown.unlockTriesAgain == unlockTries && shown.heldCopies == held &&
+            shown.vaultOpen == (open != null) && shown.counted.sameAs(counted) && shown.untold == untold
         ) {
             return shown
         }
-        return io.silencelen.andvari.core.app.SignOutCheck(count, canSend, server.origin, account.userId, restored, unopenable, unlockTries, held).also { checkShown = it }
+        // As the engine: the vault's state chooses the words where the count cannot be told (here only while locked).
+        return io.silencelen.andvari.core.app.SignOutCheck(count, canSend, server.origin, account.userId, restored, unopenable, unlockTries, held, open != null, caught, queuedPasskeys = passkeys, caughtKept = caughtKept, untold = untold, counted = counted).also { checkShown = it }
     }
 
     override suspend fun tryOpeningAgain(check: io.silencelen.andvari.core.app.SignOutCheck): PlainResult {
@@ -1016,11 +1090,28 @@ open class FakeAppApi(
         val (server, account) = storedSession?.takeIf { script.deletionOutcomeUnknown && phase != AppPhase.STARTING } ?: return null.also { forgetShown = null }
         val unsent = unsentHere()
         val restored = keptCopyStoppedAtJump()
+        // As the engine: the vaults kept under Recently removed that go with the copy ([FakeScript.heldCopiesAtForget]).
+        val held = script.heldAtForget
+        // As the engine: the logins caught for the account that the forgetting takes ([FakeScript.caughtQueue]); none over a
+        // copy stopped at a jump, whose forgetting keeps them. Other entries than those counted, also at the same count, make
+        // a new check.
+        val counted = script.countedOf(server.origin, account.userId)
+        val caught = if (restored) 0 else counted.caught?.size
+        // As the engine: over such a copy those logins stay, and the question names them as kept (its caughtKeptLine).
+        val caughtKept = if (restored) counted.caught?.size else 0
+        // As the engine: the passkeys made for the account that wait ([FakeScript.passkeyQueue]), counted by their outsides,
+        // over a stopped copy too; the forgetting keeps them. Other entries than those counted make a new check.
+        val passkeys = counted.passkeys?.size
+        // As the engine: what the account's notes still have to tell ([FakeScript.untoldAtForgetAfterDeletion]); a
+        // change makes a new check.
+        val untold = script.untoldOf(script.untoldAtForgetAfterDeletion)
         val shown = forgetShown
-        if (shown != null && shown.origin == server.origin && shown.userId == account.userId && shown.unsentChanges == unsent && shown.restoredStop == restored) {
+        if (shown != null && shown.origin == server.origin && shown.userId == account.userId && shown.unsentChanges == unsent && shown.restoredStop == restored &&
+            shown.heldCopies == held && shown.counted.sameAs(counted) && shown.untold == untold
+        ) {
             return shown
         }
-        return io.silencelen.andvari.core.app.ForgetUnknownDeletion(account.email, label(server), server.origin, account.userId, unsent, restored).also { forgetShown = it }
+        return io.silencelen.andvari.core.app.ForgetUnknownDeletion(account.email, label(server), server.origin, account.userId, unsent, restored, held, caught, queuedPasskeys = passkeys, caughtKept = caughtKept, untold = untold, counted = counted).also { forgetShown = it }
     }
 
     /** As the engine: exactly that account goes from this device, its copy with it; the server's pin stays. */
@@ -1028,6 +1119,7 @@ open class FakeAppApi(
         if (forgetAfterUnknownDeletionCheck() !== check) return PlainResult.STALE
         val (_, account) = storedSession ?: return PlainResult.STALE
         forgetShown = null
+        if (script.forgettingRefused) return notAllRemoved(ofItsServer = true)
         // The end of that session at its server, best effort.
         account.devices.firstOrNull { it.deviceId == deviceId }?.live = false
         confirmedContacts.remove(account.userId)
@@ -1040,6 +1132,15 @@ open class FakeAppApi(
         lockedContent = null
         lockedFor = null
         return PlainResult.DONE
+    }
+
+    /**
+     * As the engine: a forgetting that this device refused ([FakeScript.forgettingRefused]) leaves the account as it stands,
+     * and locks an open vault where the forgetting was of that vault's own server ([ofItsServer]).
+     */
+    internal fun notAllRemoved(ofItsServer: Boolean): PlainResult {
+        if (ofItsServer && phase == AppPhase.UNLOCKED) lock() else publish()
+        return PlainResult.NOT_ALL_REMOVED
     }
 
     override suspend fun signOut(): PlainResult {
@@ -1062,6 +1163,8 @@ open class FakeAppApi(
         val outcome = script.signOutEnds
         if (!outcome.unconfirmed) stored.second.devices.firstOrNull { it.deviceId == deviceId }?.live = false
         endSession(if (outcome.unconfirmed) FirstRunNotice.SIGN_OUT_NOT_CONFIRMED else null)
+        // As the engine: what the question said of the account's note goes with the sign-out.
+        lockedContent?.signedOut()
         return PlainResult.DONE
     }
 
@@ -1484,7 +1587,8 @@ open class FakeAppApi(
         quickOffer = QuickUnlockRules.ReofferInputs(dismissed = false, unlocks = 0, reoffers = 0)
         kept.clear()
         phase = AppPhase.ENTRY
-        entryPart.reset(notice, deleted)
+        // As the engine: with no notice of its own, the first screen says the one the lock screen still says.
+        entryPart.reset(notice, deleted ?: deletedAtStart.also { deletedAtStart = null })
         publish()
         // A copy stopped at a jump of the server's counter goes with the session's end, and its stop with it. That is the
         // engine's answer where the end is the person's own confirmed act (the answered sign-out, "Forget this server", the
@@ -1537,6 +1641,9 @@ open class FakeAppApi(
 
     private val kept = HashMap<String, Kept>()
     private val usedSlots = HashSet<String>()
+
+    /** What the deletion's question on show counted: the same object while the entries are the same. */
+    private var deletionCounted: io.silencelen.andvari.core.app.CountedEntries? = null
 
     /** The object in [slot] as long as its content, [signature], is the same; a new one otherwise. */
     private fun <T : Any> keep(slot: String, signature: String, build: () -> T): T = keepOf(slot, emptyList(), signature, build)
@@ -1625,8 +1732,13 @@ open class FakeAppApi(
         val atServer = !server.offlineCacheAllowed
         val notConfirmed = byServer && sessionNotConfirmed
         val mark = keptMark()
-        return keepOf("locked", listOf(l), "${account.email}:$quick:$byServer:$previous:$unknown:$notConfirmed:$mark:$atServer") {
-            LockedScreen(MasterPasswordPrompt(account.email, l, mark), quick, byServer, previous, unknown, notConfirmed, if (atServer) CopyLine.of(CopyKey.UNLOCK_KEYS_AT_SERVER) else null)
+        val deleted = deletedAtStart
+        val signOutOwed = signOutNoticeLocked
+        return keepOf("locked", listOf(l, deleted), "${account.email}:$quick:$byServer:$previous:$unknown:$notConfirmed:$mark:$atServer:$signOutOwed") {
+            LockedScreen(
+                MasterPasswordPrompt(account.email, l, mark), quick, byServer, previous, unknown, notConfirmed,
+                if (atServer) CopyLine.of(CopyKey.UNLOCK_KEYS_AT_SERVER) else null, accountDeleted = deleted, signOutNotConfirmed = signOutOwed,
+            )
         }
     }
 
@@ -1903,7 +2015,24 @@ open class FakeAppApi(
             deviceLink = hostLink,
             recovery = recoveryScreen,
             kit = kitScreen,
-            deletion = deletion,
+            // As the engine: the caught logins and the passkeys that wait for the account ([FakeScript.caughtQueue],
+            // [FakeScript.passkeyQueue]), counted by their outsides, are on the question. Other entries of either, also at the
+            // same count, make another question, so a yes to the older one is STALE.
+            deletion = deletion?.let { d ->
+                val now = script.countedOf(s.server.origin, a.userId)
+                val counted = deletionCounted?.takeIf { it.sameAs(now) } ?: now.also { deletionCounted = it }
+                val caught = counted.caught?.size
+                val passkeys = counted.passkeys?.size
+                // As the engine: what the notes the deletion takes still have to tell ([FakeScript.untoldAtDeletion]);
+                // another set makes another question, so a yes to the older one is STALE.
+                val untold = script.untoldOf(script.untoldAtDeletion)
+                keepOf("deletion+passkeys", listOf(d, counted), "$untold") {
+                    DeletionScreen(
+                        d.email, d.plan, d.retrying, d.outcomeUnknown, d.unsentChanges, d.heldCopies, d.origin, d.userId, caught, d.formerOrigins,
+                        queuedPasskeys = passkeys, untold = untold, counted = counted,
+                    )
+                }
+            },
             quickUnlock = quickSetting(s),
             policy = policyOf(s.server),
             twoStep = if (s.twoStepOpen) {

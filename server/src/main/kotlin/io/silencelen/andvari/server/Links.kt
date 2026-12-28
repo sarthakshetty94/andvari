@@ -75,7 +75,7 @@ fun Route.linkRoutes(s: Services) {
             val membersMay = s.config.instanceKind == InstanceKind.PRIVATE && s.config.registerLinks == "members"
             if (!membersMay && !principal.isOperator) forbidden(WireErrors.NOT_OPERATOR)
         }
-        s.db.tx { c ->
+        sessionTx { c ->
             val quota = s.policy.quotaOf(c, principal.userId).openLinks
             val open = Quotas.openLinks(c, principal.userId, nowMs)
             if (open >= quota) quotaExceeded(QuotaName.OPEN_LINKS)
@@ -123,7 +123,7 @@ fun Route.linkRoutes(s: Services) {
         Grammar.requireB64(req.answer, "answer", Caps.LINK_ENVELOPE)
         val principal = p
         val nowMs = now
-        s.db.tx { c ->
+        sessionTx { c ->
             val row = LinkRules.row(c, linkId)
             if (row == null || row.state == LinkState.REVOKED) notFound(WireErrors.LINK_UNKNOWN)
             if (row.kind != LinkKind.CONNECT) conflict(WireErrors.KIND_MISMATCH)
@@ -151,7 +151,7 @@ fun Route.linkRoutes(s: Services) {
         val req = body<LinkRevealRequest>()
         Grammar.requireB64_32(req.nonce, "nonce")
         val principal = p
-        s.db.tx { c ->
+        sessionTx { c ->
             val row = LinkRules.ownRow(c, linkId, principal.userId)
             if (row.state != LinkState.ANSWERED || row.reveal != null) conflict(WireErrors.LINK_STATE)
             if (c.exec("UPDATE links SET reveal=? WHERE linkId=? AND reveal IS NULL", req.nonce, linkId) != 1) conflict(WireErrors.LINK_STATE)

@@ -39,6 +39,7 @@ import io.silencelen.andvari.core.app.PlainResult
 import io.silencelen.andvari.core.app.PendingShareRow
 import io.silencelen.andvari.core.app.ProofResult
 import io.silencelen.andvari.core.app.DeletionResult
+import io.silencelen.andvari.core.app.DeletionScreen
 import io.silencelen.andvari.core.app.QuickUnlockResult
 import io.silencelen.andvari.core.app.RecoveryRequestRow
 import io.silencelen.andvari.core.app.ReplacePasswordResult
@@ -103,6 +104,12 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
         answerOnce(answer) { after -> model.run({ entry.createAccountOnAndvari(screen) }, after) }
 
     fun dismissNotice(screen: EntryScreen.FirstRun) = model.act { entry.dismissNotice(screen) }
+
+    fun dismissAccountDeletedNotice(screen: EntryScreen.FirstRun) = model.act { entry.dismissAccountDeletedNotice(screen) }
+
+    fun dismissEditorNotKept(screen: EntryScreen.FirstRun) = model.act { entry.dismissEditorNotKept(screen) }
+
+    fun dismissSignOutNotConfirmed(screen: EntryScreen.FirstRun) = model.act { entry.dismissSignOutNotConfirmed(screen) }
 
     fun openOwnServer(screen: EntryScreen.FirstRun) = model.act { entry.openOwnServer(screen) }
 
@@ -452,6 +459,12 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
         answerOnce(answer) { after -> model.quickUnlockFromLock(screen, after) }
 
     fun signInAgain(screen: LockedScreen) = model.act { this.signInAgain(screen) }
+
+    /** Closes the notice about another account's deletion on the lock screen ([LockedScreen.accountDeleted]). */
+    fun dismissAccountDeleted(screen: LockedScreen) = model.act { this.dismissAccountDeleted(screen) }
+
+    /** Closes the lock screen's notice that a sign-out here wasn't confirmed ([LockedScreen.signOutNotConfirmed]). */
+    fun dismissSignOutNotConfirmedAtLock(screen: LockedScreen) = model.act { this.dismissSignOutNotConfirmedAtLock(screen) }
 
     // ---- the open vault ----
 
@@ -1614,7 +1627,8 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
     /**
      * The switch on the page of a link opened for another server ([IphoneTrustModel.switchOpenedOnPage]): the first step
      * of the switch's question held open, only while [opened] itself stands on its drawn page, unlocked, nothing is busy
-     * and no switch or other end is under way. Nothing waiting: it switches; changes waiting: the second question opens.
+     * and no switch or other end is under way. Nothing waiting: it switches. Only something that autofill left: it
+     * switches too, once the line about that has been on show for its hold. Changes waiting: the second question opens.
      */
     fun switchOpened(opened: OpenedInvite.OtherInstance) = model.switchOpenedOnPage(opened)
 
@@ -1798,10 +1812,18 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
      * The delete press of Settings' open card ([IphoneTrustModel.deleteAccountAnswering]): the account's deletion, asked
      * once, with [typedEmail] as typed, [password], and [code] while the card's code field stands (else null), only while
      * everything the model reads at the press allows it; [answer] gets the deletion's answer, or null when nothing was
-     * asked or the work ended without one.
+     * asked or the work ended without one. It stands for the deletion screen on show now; the card's own row says what
+     * it was drawn with.
      */
     fun deleteAccount(typedEmail: String, password: String, code: String?, answer: (DeletionResult?) -> Unit) =
-        answerOnce(answer) { after -> model.deleteAccountAnswering(typedEmail, password, code, after) }
+        answerOnce(answer) { after -> model.deleteAccountAnswering(typedEmail, password, code, null, after) }
+
+    /**
+     * As [deleteAccount], for a press of the card's row: it stands only for [shown], the deletion screen that row was drawn
+     * from, and only once a change of what that page says goes has been on show for its hold.
+     */
+    internal fun deleteAccount(shown: DeletionScreen, typedEmail: String, password: String, code: String?, answer: (DeletionResult?) -> Unit) =
+        answerOnce(answer) { after -> model.deleteAccountAnswering(typedEmail, password, code, shown, after) }
 
     /**
      * Check on Settings' card after a deletion of unknown outcome ([IphoneTrustModel.checkDeletionAnswering]): the engine
@@ -2178,14 +2200,15 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
 
     /**
      * The sign-out button of the confirmation held open ([SignOutAsk.confirm]); nothing while none is open. On the second
-     * step it does nothing until that step has been on show for [IphoneTrustModel.SIGN_OUT_SECOND_YES_HOLD_MS]
-     * ([IphoneTrustModel.signOutSecondYesHoldOver]), so the second touch of a double tap does not confirm the loss.
+     * step, and on the first where it signs out over a line about what autofill left, it does nothing until that step or
+     * that line has been on show for [IphoneTrustModel.SIGN_OUT_SECOND_YES_HOLD_MS] ([IphoneTrustModel.signOutYesMayCount]),
+     * so the second touch of a double tap doesn't sign out.
      */
     fun confirmSignOutAsk() {
         val ask = model.signOutAskOpenNow ?: return
         // The switch to another server's invitation has its own yes on that link's page; the plain yes never switches.
         if (ask.switching) return
-        if (model.signOutAskShown.value.step == SignOutStep.SECOND && !model.signOutSecondYesHoldOver()) return
+        if (!model.signOutYesMayCount()) return
         ask.confirm()
     }
 

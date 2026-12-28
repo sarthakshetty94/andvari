@@ -12,12 +12,13 @@ import io.silencelen.andvari.core.app.content.ItemText
  * deletion ([IphoneActions.openDeletion]) with the answer said under it. Open, it is the title; then either the line
  * that the outcome cannot be told yet with Android's check and its offer to forget ([unknownRows]), the line that the
  * plan is being read, or the plan: what goes, each vault that goes and each shared vault left,
- * that it cannot be undone, what deleting removes from this phone and never sends, as the engine counts it now
- * ([DeletionScreen.countLines]), each blocker with what to do first, and then, while the plan can proceed, the
- * confirmation ([confirmRows]), or the answer while a blocker stands; and Close last ([IphoneActions.closeDeletion]),
- * held while the engine is busy or the deletion is under way. A screen reader's focus goes to the plan's first line
- * when the plan comes up, and the counts are said after it. A vault's name is drawn as [ItemText.label] makes it, and an
- * id carries a row's index, never a name.
+ * that it cannot be undone, what deleting removes from this phone and never sends, as the engine counted it, with the
+ * logins that autofill caught and the passkeys it made, and last what andvari still has to tell that the open vault
+ * doesn't tell itself ([DeletionScreen.countLinesAndCaught]), each blocker
+ * with what to do first, and then, while the plan can proceed, the confirmation ([confirmRows]), or the answer while a
+ * blocker stands; and Close last ([IphoneActions.closeDeletion]), held while the engine is busy or the deletion is under
+ * way. A screen reader's focus goes to the plan's first line when the plan comes up, and the counts are said after it. A
+ * vault's name is drawn as [ItemText.label] makes it, and an id carries a row's index, never a name.
  */
 internal object IphoneDeletionRows {
     const val ROOT = "vault.settings.deletion"
@@ -86,7 +87,7 @@ internal object IphoneDeletionRows {
                 plan.deletedVaults.forEachIndexed { n, name -> rows += IphoneRow.Line("$GOES.$n", goesLine(name), IphoneLineLook.PLAIN) }
                 plan.leftVaults.forEachIndexed { n, name -> rows += IphoneRow.Line("$LEFT.$n", leftLine(name), IphoneLineLook.PLAIN) }
                 rows += IphoneRow.Line(CANNOT_UNDO, IphoneSentences.placeholder(IphonePlaceholder.DELETION_CANNOT_UNDO), IphoneLineLook.CAUTION)
-                screen.countLines.forEachIndexed { n, line ->
+                screen.countLinesAndCaught.forEachIndexed { n, line ->
                     rows += IphoneAskRows.lossLine("$LOST.$n", IphoneText.of(line), IphoneLineLook.PLAIN, IphoneAskRows.ASKED, first = false)
                 }
                 plan.blockers.forEachIndexed { n, b ->
@@ -139,8 +140,8 @@ internal object IphoneDeletionRows {
      * or that it is retrying by itself; the answer said in the deletion's section; and the delete press, in the danger
      * look. The press sends the fields it names and the form draws it off while one of them is empty. Its run ends when
      * the work of the press ends, whatever the end: the password field forgets its text every time, the code field after
-     * an answer, the address stays. The model decides at the press whether anything is asked
-     * ([IphoneTrustModel.deleteAccountAnswering]).
+     * an answer, the address stays. The press answers for the [screen] its own row was drawn from, and the model decides
+     * at the press whether anything is asked ([IphoneTrustModel.deleteAccountAnswering]).
      */
     private fun confirmRows(
         form: IphoneForm,
@@ -166,9 +167,9 @@ internal object IphoneDeletionRows {
         said?.let { rows += IphoneRow.Line(SAID, it, IphoneLineLook.ERROR) }
         val sent = if (codeDrawn) listOf(ADDRESS, MASTER, CODE) else listOf(ADDRESS, MASTER)
         val enabled = !appBusy && !contentBusy && !underWay && !screen.retrying
-        rows += form.press(DELETE, IphoneSentences.placeholder(IphonePlaceholder.DELETE_ACCOUNT), null, IphonePressStyle.DANGER, enabled, underWay, sent) { texts, run ->
+        rows += form.press(DELETE, IphoneSentences.placeholder(IphonePlaceholder.DELETE_ACCOUNT), null, IphonePressStyle.DANGER, enabled, underWay, sent, emptyList(), shown = screen) { texts, run ->
             val code = if (codeDrawn) texts[CODE].orEmpty() else null
-            actions.deleteAccount(texts[ADDRESS].orEmpty(), texts[MASTER].orEmpty(), code) { answer ->
+            actions.deleteAccount(run.shown as DeletionScreen, texts[ADDRESS].orEmpty(), texts[MASTER].orEmpty(), code) { answer ->
                 run.end(if (answer != null) listOf(MASTER, CODE) else listOf(MASTER), false)
             }
         }

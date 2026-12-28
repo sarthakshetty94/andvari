@@ -5,7 +5,7 @@
 // The real background.ts, driven through testing/bgharness.ts.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { passTime, settle } from "./testing/bgharness.ts";
+import { passTime, reached, settle } from "./testing/bgharness.ts";
 import { pressOf } from "./testing/lockedsaveseam.ts";
 import { captureWhileLocked, offerOnPage, offersSince, putsSince, SHOP, TAB, toastsSince, twoAccounts } from "./testing/lockedsavekit.ts";
 import {
@@ -28,6 +28,7 @@ import {
   NEWS_PW,
   NEWS_TAB,
   NOT_KEPT,
+  notNowOn,
   pressKept,
   pressedWhileLocked,
   PW,
@@ -52,7 +53,7 @@ async function firstOnTheWay(hold: (made: any) => { came: boolean; release: () =
   const n = made.server.pushes.length;
   const first = hold(made);
   await unlock(made);
-  assert.equal(first.came, true, "rig: the first save is on the way");
+  await reached(() => first.came, "rig: the first save is on the way");
   await lockAgain(made);
   return { made, n, first };
 }
@@ -267,7 +268,7 @@ for (const by of ["the unlock", "the page's press"] as const) {
     const first = holdSaveOnItsWay(made);
     const saving = by === "the unlock" ? unlock(made) : made.w.page(pressOf(caught.pending), TAB, SHOP);
     await settle(by === "the unlock" ? 300 : 40);
-    assert.equal(first.came, true, "rig: the first save is on the way");
+    await reached(() => first.came, "rig: the first save is on the way");
     await lockAgain(made);
     const again = await made.w.page({ type: "capturedCredential", username: "sam", password: PW }, TAB, SHOP);
     assert.ok(again?.pending, "rig: caught again while locked");
@@ -332,13 +333,13 @@ for (const drawnAgain of [false, true]) {
   test(`Not now on the first login's banner${drawnAgain ? ", drawn again by a page load," : ""} after a lock, the site sends that login again, and the server refuses the first save: nothing is saved without a press, and the page is asked`, async () => {
     const made = await lockedWorld();
     keepsItems(made.server, made.acct);
-    await pressedWhileLocked(made);
+    let offer = await pressedWhileLocked(made);
     const n = made.server.pushes.length;
     const first = holdSave(made, false);
     await unlock(made);
-    if (drawnAgain) await offerOnPage(made.w, SHOP);
+    if (drawnAgain) offer = await offerOnPage(made.w, SHOP);
     await lockAgain(made);
-    await made.w.page({ type: "resolvePendingSave", action: "dismiss" }, TAB, SHOP);
+    await made.w.page(notNowOn(offer), TAB, SHOP);
     const again = await made.w.page({ type: "capturedCredential", username: "sam", password: PW }, TAB, SHOP);
     assert.ok(again?.pending, "rig: caught again while locked");
     first.release();
@@ -356,13 +357,13 @@ for (const drawnAgain of [false, true]) {
 test("Not now from a frame that neither caught the login nor is the tab's page, while its first save is on the way after a lock: the press still stands for the same login caught again, and the unlock saves it", async () => {
   const made = await lockedWorld();
   keepsItems(made.server, made.acct);
-  await pressedWhileLocked(made);
+  const offer = await pressedWhileLocked(made);
   const n = made.server.pushes.length;
   const first = holdSave(made, false);
   await unlock(made);
-  assert.equal(first.came, true, "rig: the first save is on the way");
+  await reached(() => first.came, "rig: the first save is on the way");
   await lockAgain(made);
-  await made.w.page({ type: "resolvePendingSave", action: "dismiss" }, TAB, "https://frame.example", 7);
+  await made.w.page(notNowOn(offer), TAB, "https://frame.example", 7);
   const again = await made.w.page({ type: "capturedCredential", username: "sam", password: PW }, TAB, SHOP);
   assert.ok(again?.pending, "rig: caught again while locked");
   first.release();
@@ -379,7 +380,7 @@ test("Save pressed with the vault open, a lock, and the server refuses the whole
   const hold = holdSave(made, false);
   const saving = made.w.page(pressOf(caught.pending), TAB, SHOP);
   await settle(40);
-  assert.equal(hold.came, true, "rig: on the way");
+  await reached(() => hold.came, "rig: on the way");
   await lockAgain(made);
   hold.release();
   assert.equal((await saving)?.code, NOT_KEPT, "the lock took the login, so no second press can save it");
@@ -442,7 +443,7 @@ test("saved from the popup, and locked while that save is on the way: the page's
   const hold = holdSave(made, true);
   const saving = made.w.popup({ type: "resolvePendingSave", action: "save", offerSeq: shown?.pending?.offerSeq });
   await settle(40);
-  assert.equal(hold.came, true, "rig: on the way");
+  await reached(() => hold.came, "rig: on the way");
   await lockAgain(made);
   assert.notEqual(await press(made, caught.pending), NOT_KEPT, "on the way");
   hold.release();
@@ -498,7 +499,7 @@ for (const by of ["the page's press", "the popup's press", "the unlock"] as cons
     const saving =
       by === "the unlock" ? unlock(made) : by === "the page's press" ? made.w.page(pressOf(caught.pending), TAB, SHOP) : made.w.popup({ type: "resolvePendingSave", action: "save", offerSeq: caught.pending.offerSeq });
     await settle(by === "the unlock" ? 300 : 40);
-    assert.equal(hold.came, true, "rig: on the way");
+    await reached(() => hold.came, "rig: on the way");
     const again = await made.w.page({ type: "capturedCredential", username: "sam", password: PW }, TAB, SHOP);
     await lockAgain(made);
     const banners = [caught.pending, again?.pending].filter((offer) => offer !== undefined);
@@ -570,14 +571,14 @@ test("Save pressed with the vault open, a lock, the site sends that login again,
   const first = holdSave(made, true);
   const saving = made.w.page(pressOf(caught.pending), TAB, SHOP);
   await settle(40);
-  assert.equal(first.came, true, "rig: the first save is on the way");
+  await reached(() => first.came, "rig: the first save is on the way");
   await lockAgain(made);
   const again = await made.w.page({ type: "capturedCredential", username: "sam", password: PW }, TAB, SHOP);
   assert.ok(again?.pending, "rig: a banner for the login sent again");
   const count = holdCount(made);
   const pressing = press(made, again.pending);
   await settle(40);
-  assert.equal(count.hit(), true, "rig: that press is being counted");
+  await reached(count.hit, "rig: that press is being counted");
   first.release();
   await saving;
   await settle(40);

@@ -90,7 +90,17 @@ sealed class KitRecoveryStep {
  *
  * Held in memory only: if the app has gone by the time the answer arrives, nothing is owed. It names no server text.
  */
-class LateRecoveryOutcome internal constructor(val origin: String, val email: String, val via: Via, val result: Result) {
+class LateRecoveryOutcome internal constructor(
+    val origin: String,
+    val email: String,
+    val via: Via,
+    val result: Result,
+    /**
+     * The account that the recovery was for, as the flow knew it. No screen shows it. If the server took the commit, it
+     * ended every earlier sign-in of that account.
+     */
+    internal val userId: String? = null,
+) {
     enum class Via { KIT, OPERATOR }
     enum class Result { RESET, REFUSED, UNKNOWN }
 

@@ -390,11 +390,13 @@ internal fun deletionReady(screen: DeletionScreen, typedEmail: String, password:
 
 /**
  * What a deletion request came to, one line per end. DONE says nothing here: the app is at the first screen, which
- * says the account was deleted (core's notice, [TrustModel.accountDeletedNotice]). OUTCOME_UNKNOWN says andvari cannot tell yet, never
- * "deleted" nor "not deleted". The two clock ends carry the design's own sentences.
+ * says the account was deleted (core's notice, [TrustModel.accountDeletedNotice]). UNDER_WAY says nothing either: a second
+ * press while the first one's request is out did nothing, and the page draws that deletion under way until its answer
+ * comes. OUTCOME_UNKNOWN says andvari cannot tell yet, never "deleted" nor "not deleted". The two clock ends carry the
+ * design's own sentences.
  */
 internal fun deletionLine(r: DeletionResult, retryAfterSeconds: Int = 0): UiText? = when (r) {
-    DeletionResult.DONE -> null
+    DeletionResult.DONE, DeletionResult.UNDER_WAY -> null
     DeletionResult.EMAIL_MISMATCH -> UiText.ph(Placeholder.DELETION_EMAIL_MISMATCH)
     DeletionResult.WRONG_PASSWORD -> UiText.ph(Placeholder.DELETION_WRONG_PASSWORD)
     DeletionResult.CODE_NEEDED -> UiText.ph(Placeholder.DELETION_CODE_NEEDED)
@@ -451,8 +453,9 @@ internal fun DeleteAccountSection(model: TrustModel, s: AppSnapshot, account: Ac
             if (screen.retrying) Quiet(UiText.ph(Placeholder.DELETION_RETRYING))
             if (plan.deletedVaults.isNotEmpty()) Say(UiText.ph(Placeholder.DELETION_GOES, plan.deletedVaults.joinToString { vaultNameOrUnreadable(it) }))
             if (plan.leftVaults.isNotEmpty()) Say(UiText.ph(Placeholder.DELETION_LEAVES, plan.leftVaults.joinToString { vaultNameOrUnreadable(it) }))
-            // What deleting removes from this computer and never sends, as the shared code counts it now.
-            for (line in screen.countLines) Say(UiText.of(line), color = MaterialTheme.colorScheme.error)
+            // What deleting removes from this computer and never sends, as the shared code counts it now, and last what
+            // the notes that go with it still have to tell. A computer catches no logins, so none is counted.
+            for (line in screen.countLinesAndCaught) Say(UiText.of(line), color = MaterialTheme.colorScheme.error)
             for (b in plan.blockers) Say(deletionBlockerLine(b), color = MaterialTheme.colorScheme.error)
             if (plan.canProceed) {
                 Quiet(UiText.ph(Placeholder.DELETION_BACK_UP_FIRST))

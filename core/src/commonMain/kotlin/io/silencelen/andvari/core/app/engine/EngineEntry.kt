@@ -300,6 +300,10 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
             io.silencelen.andvari.core.client.recovery.LateRecoveryOutcome.Result.REFUSED -> io.silencelen.andvari.core.app.LateRecoveryResult.REFUSED
             io.silencelen.andvari.core.client.recovery.LateRecoveryOutcome.Result.UNKNOWN -> io.silencelen.andvari.core.app.LateRecoveryResult.UNKNOWN
         }
+        // The server took the commit, and with it ended every earlier sign-in of that account. So the entries that name the
+        // account go from the sign-out's mark, as they do when the answer is opened here ([CommitWatch.take],
+        // [EngineAppApi.signOutMarksAllEnded]).
+        if (o.result == io.silencelen.andvari.core.client.recovery.LateRecoveryOutcome.Result.RESET) o.userId?.let { app.signOutMarksAllEnded(o.origin, it) }
         lateRecovery = io.silencelen.andvari.core.app.LateRecoveryNotice(o.email, labelOf(o.origin), via, result)
         // The first screen says it wherever it is: on show, or under the journey the person is on now.
         if (screen is EntryScreen.FirstRun) screen = firstRun()
@@ -307,18 +311,47 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
         app.publish()
     }
 
-    override suspend fun removeHeldOperatorAccount(account: io.silencelen.andvari.core.app.HeldOperatorAccount): io.silencelen.andvari.core.app.PlainResult =
-        app.removeHeldOperatorAccount(account)
+    override suspend fun removeHeldOperatorAccount(account: io.silencelen.andvari.core.app.HeldOperatorAccount): io.silencelen.andvari.core.app.PlainResult {
+        app.policyRunOver()
+        return app.removeHeldOperatorAccount(account).also { if (it == io.silencelen.andvari.core.app.PlainResult.STALE) heldCardAgain() }
+    }
 
-    /** The account this device just deleted, said once on the first screen beside [notice]. */
+    /**
+     * The held account's card is no longer the one the engine makes ([EngineAppApi.heldAsOperator]): a removal was refused as
+     * STALE because a count changed since the card was shown, or the engine marked the stop itself ([heldCardFollows]). The
+     * first screen shows the card counted again, wherever it is, so the next yes is given to what holds now.
+     */
+    private fun heldCardAgain() {
+        if (app.heldAsOperator() == null) return
+        if (screen is EntryScreen.FirstRun) screen = firstRun()
+        for (i in stack.indices) if (stack[i] is EntryScreen.FirstRun) stack[i] = firstRun()
+        app.publish()
+    }
+
+    /**
+     * The engine marked the stop of the held account's copy itself, with no yes given ([EngineAppApi.heldStopMarked]), so the
+     * card may have to say something else. Where a first screen, on show or under the journey, holds a card other than the
+     * one the engine makes now, every first screen gets the new one ([heldCardAgain]). Otherwise nothing is drawn again.
+     */
+    internal fun heldCardFollows() {
+        val now = app.heldAsOperator() ?: return
+        val firstScreens = (listOfNotNull(screen) + stack).filterIsInstance<EntryScreen.FirstRun>()
+        if (firstScreens.any { it.heldAsOperator !== now }) heldCardAgain()
+    }
+
+    /** The notice of an account deleted on this device, said on the first screen beside [notice] until its own dismiss. */
     private var accountDeleted: io.silencelen.andvari.core.app.AccountDeletedNotice? = null
 
     /** The account whose deletion's outcome is unknown, said on the first screen beside [notice] until dismissed. */
     private var deletionUnknown: io.silencelen.andvari.core.app.DeletionOutcomeUnknownNotice? = null
 
     /**
-     * Back to the first screen, which says [notice] when given, [deleted] (an account this device just deleted) when
-     * given, and [unknown] (a deletion whose outcome is unknown) when given; nothing of an abandoned journey is left.
+     * Back to the first screen, which says [notice] when given, [deleted] (the notice of a deletion) when given, and
+     * [unknown] (a deletion whose outcome is unknown) when given; nothing of an abandoned journey is left.
+     * Given no [notice], it says the one of a sign-out that was not confirmed, while that is owed
+     * ([EngineAppApi.signOutNotConfirmedOwed]). It says the editor's line ([EntryScreen.FirstRun.editorNotKeptAtForget])
+     * where [editorNotKept], or while that line's record is at rest ([EngineAppApi.editorNotKeptOwed]). So each return to
+     * the first screen says both again until their own dismiss; a [notice] given here goes before the sign-out's.
      * The caller publishes.
      */
     fun reset(
@@ -328,22 +361,71 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
         editorNotKept: Boolean = false,
     ) {
         drop()
-        this.notice = notice
+        this.notice = notice ?: FirstRunNotice.SIGN_OUT_NOT_CONFIRMED.takeIf { app.signOutNotConfirmedOwed() }
+        // What the sign-out's notice stands for as this screen is drawn: its own dismiss takes away exactly those entries.
+        signOutDrawn = if (this.notice == FirstRunNotice.SIGN_OUT_NOT_CONFIRMED) app.signOutNotConfirmedNow() else emptySet()
         this.accountDeleted = deleted
         this.deletionUnknown = unknown
         this.sessionNotConfirmed = notConfirmed
-        this.editorNotKeptAtForget = editorNotKept
+        this.editorNotKeptAtForget = editorNotKept || app.editorNotKeptOwed()
         screen = firstRun()
     }
 
     /** [EntryScreen.FirstRun.sessionNotConfirmed], said once until the dismiss. */
     private var sessionNotConfirmed = false
 
-    /** [EntryScreen.FirstRun.editorNotKeptAtForget], said until the dismiss. */
+    /** [EntryScreen.FirstRun.editorNotKeptAtForget], said until its own dismiss. */
     private var editorNotKeptAtForget = false
 
     /** Whether the first screen still holds [editorNotKeptAtForget], for a [reset] that carries it, as [afterKitWiped] does. */
     internal fun editorNotKeptHeld(): Boolean = editorNotKeptAtForget
+
+    /** The first screen's [accountDeleted] while it is not dismissed, for an end that carries it on to the screen it shows. */
+    internal fun accountDeletedHeld(): io.silencelen.andvari.core.app.AccountDeletedNotice? = accountDeleted
+
+    /**
+     * The first screen's [notice] while it is [FirstRunNotice.SIGN_OUT_NOT_CONFIRMED] and not dismissed, for a [reset] that
+     * carries it, as [afterKitWiped] does: it can be the only word that this device's sign-in may still be live.
+     */
+    internal fun signOutNotConfirmedHeld(): FirstRunNotice? = notice.takeIf { it == FirstRunNotice.SIGN_OUT_NOT_CONFIRMED }
+
+    /**
+     * The entries that the sign-out's notice in [notice] stood for when it was drawn ([reset], [signOutNotConfirmedLate]).
+     * [dismissSignOutNotConfirmed] takes away exactly those, so one that became unconfirmed after that stays for a later
+     * screen or start. Empty while [notice] is another.
+     */
+    private var signOutDrawn: Set<String> = emptySet()
+
+    /**
+     * Entries of the sign-out's mark were written again in another form ([EngineAppApi.signOutMarksNameLess]): [moved] gives
+     * the new line of each by its old one. What this screen's notice stands for ([signOutDrawn]) follows them, so its own
+     * dismiss still takes them.
+     */
+    internal fun signOutDrawnMoved(moved: Map<String, String>) {
+        signOutDrawn = signOutDrawn.map { moved[it] ?: it }.toSet()
+    }
+
+    /**
+     * The start finished a sign-out that a stop had cut, and the notice is owed, for it or for another. The first screen, on
+     * show or under the journey, says it unless it says another notice. Publishes if there is a first screen.
+     */
+    internal fun signOutNotConfirmedLate() {
+        if (notice != null) return
+        notice = FirstRunNotice.SIGN_OUT_NOT_CONFIRMED
+        signOutDrawn = app.signOutNotConfirmedNow()
+        val drawn = screen is EntryScreen.FirstRun || stack.any { it is EntryScreen.FirstRun }
+        if (screen is EntryScreen.FirstRun) screen = firstRun()
+        for (i in stack.indices) if (stack[i] is EntryScreen.FirstRun) stack[i] = firstRun()
+        if (drawn) app.publish()
+    }
+
+    /**
+     * [notice] was closed on the lock screen it was carried to: where the first screen still holds that same notice, it
+     * goes here too, so no later end carries it back. The caller publishes.
+     */
+    internal fun letGoAccountDeleted(notice: io.silencelen.andvari.core.app.AccountDeletedNotice) {
+        if (accountDeleted === notice) accountDeleted = null
+    }
 
     /** Wipe what the journey's flows hold, and forget the journey. */
     fun drop() {
@@ -376,8 +458,10 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
     /** A lock wiped the kit that was on show: with no screen under it, the journey is at its first screen. */
     fun afterKitWiped() {
         // The first screen keeps its mark of a kept session not confirmed (until it is dismissed), so that line and the
-        // notice of the wiped kit stand side by side.
-        if (screen == null) reset(null, notConfirmed = sessionNotConfirmed, editorNotKept = editorNotKeptAtForget)
+        // notice of the wiped kit stand side by side. The lines that can each be the only word on what they say stay too,
+        // each until its own dismiss: the notice of a sign-out that was not confirmed, the deletion's notice and the
+        // editor's line.
+        if (screen == null) reset(signOutNotConfirmedHeld(), deleted = accountDeleted, notConfirmed = sessionNotConfirmed, editorNotKept = editorNotKeptAtForget)
     }
 
     /** The vault opened, or a kit took the journey over: the screens before it are gone. */
@@ -441,7 +525,8 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
     override fun askToForgetEarlierAccount(offer: io.silencelen.andvari.core.app.EarlierAccountKnown): Boolean {
         if (earlierOnShow() !== offer || offer.confirming) return false
         // Counted now, as a sign-out counts: the confirmation says what holds when it is shown.
-        earlier = app.earlierOffer(offer.origin, offer.email, offer.on, confirming = true, offer.servedUserId)?.takeIf { it.earlierUserId == offer.earlierUserId }
+        earlier = app.earlierOffer(offer.origin, offer.email, offer.on, confirming = true, offer.servedUserId, begunOf = offer.earlierUserId)
+            ?.takeIf { it.earlierUserId == offer.earlierUserId }
         app.publish()
         return earlier != null
     }
@@ -453,6 +538,7 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
     }
 
     override suspend fun forgetEarlierAccount(confirmation: io.silencelen.andvari.core.app.EarlierAccountKnown): ForgetEarlierResult {
+        app.policyRunOver()
         if (earlierOnShow() !== confirmation) return ForgetEarlierResult.STALE
         if (!confirmation.confirming) return ForgetEarlierResult.NOT_CONFIRMED
         // The address is tied now to the very account the server served: nothing is forgotten for it, and no offer stands
@@ -462,11 +548,14 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
             app.publish()
             return ForgetEarlierResult.ADDRESS_NOW_THE_SERVED_ACCOUNT
         }
-        // What the confirmation said must hold still: the same earlier account, the same copy, the same count. Otherwise the
-        // confirmation is shown again with what holds now, and nothing is forgotten.
-        val now = app.earlierOffer(confirmation.origin, confirmation.email, confirmation.on, confirming = true, confirmation.servedUserId)
+        // What the confirmation said must hold still: the same earlier account, the same copy, the very changes not sent,
+        // vaults kept under "Recently removed", caught logins and waiting passkeys that it counted, and the same kinds of what
+        // that account's notes still have to tell (the yes deletes them). The same goes where an earlier yes was cut part-way
+        // and this one finishes that forgetting.
+        // Otherwise the confirmation is shown again with what holds now, and nothing is forgotten.
+        val now = app.earlierOffer(confirmation.origin, confirmation.email, confirmation.on, confirming = true, confirmation.servedUserId, begunOf = confirmation.earlierUserId)
         if (now != null && (now.earlierUserId != confirmation.earlierUserId || now.keptCopy != confirmation.keptCopy || now.unsentChanges != confirmation.unsentChanges ||
-                now.restoredStop != confirmation.restoredStop)
+                now.restoredStop != confirmation.restoredStop || !confirmation.counted.sameAs(now.counted) || now.untold != confirmation.untold)
         ) {
             earlier = now
             app.publish()
@@ -474,7 +563,8 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
         }
         // The confirmation that said the stopped copy goes is that stop's own end ([CopyRoad.StopEnd.forgettingTheEarlierAccount]).
         val road = CopyRoad.StopEnd.forgettingTheEarlierAccount(confirmation)
-        val result = when (app.forgetEarlier(confirmation.origin, confirmation.emailNorm, confirmation.email, confirmation.earlierUserId, road)) {
+        // Where nothing could be read now, nothing was compared: nothing is noted, nothing goes, and the answer says why.
+        val result = when (app.forgetEarlier(confirmation.origin, confirmation.emailNorm, confirmation.email, confirmation.earlierUserId, road, compared = now != null)) {
             is ForgetEarlier.Forgotten -> ForgetEarlierResult.FORGOTTEN
             // The address came to name another account before the keeper's call: the confirmation no longer holds.
             // Where that account is the very one the server serves, nothing is left to confirm: said so (no offer stands then).
@@ -494,11 +584,18 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
                 } else {
                     ForgetEarlierResult.UNDER_WAY
                 }
+            ForgetEarlier.NotRemoved -> ForgetEarlierResult.NOT_ALL_REMOVED
+            ForgetEarlier.NotRead -> ForgetEarlierResult.NOT_READ
         }
         earlier = when (result) {
             // Refused for now: the offer stays, at its first step.
             ForgetEarlierResult.UNDER_WAY, ForgetEarlierResult.REQUEST_KEPT ->
                 app.earlierOffer(confirmation.origin, confirmation.email, confirmation.on, confirming = false, confirmation.servedUserId)
+            // This device could not remove all of it, or could not read its own records: the offer stays too, made anew at
+            // its first step, also where a forgetting begun earlier was to be finished. The refused confirmation is never
+            // shown again.
+            ForgetEarlierResult.NOT_ALL_REMOVED, ForgetEarlierResult.NOT_READ ->
+                app.earlierOffer(confirmation.origin, confirmation.email, confirmation.on, confirming = false, confirmation.servedUserId, begunOf = confirmation.earlierUserId)
             // As for a confirmation that no longer holds above: shown again with what holds now, or none.
             ForgetEarlierResult.NOT_CONFIRMED ->
                 app.earlierOffer(confirmation.origin, confirmation.email, confirmation.on, confirming = true, confirmation.servedUserId)
@@ -919,14 +1016,44 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
     }
 
     override fun dismissNotice(screen: EntryScreen.FirstRun) {
-        if (!on(screen) || (notice == null && accountDeleted == null && deletionUnknown == null && lateRecovery == null && !sessionNotConfirmed && !editorNotKeptAtForget)) return
-        notice = null
-        accountDeleted = null
+        // The deletion's notice, the editor's line and the notice of a sign-out that was not confirmed can each be the only
+        // word on what they say, so only their own dismiss takes them away ([dismissAccountDeletedNotice],
+        // [dismissEditorNotKept], [dismissSignOutNotConfirmed]). This one takes the others.
+        val signOutStays = notice == FirstRunNotice.SIGN_OUT_NOT_CONFIRMED
+        if (!on(screen) || ((notice == null || signOutStays) && deletionUnknown == null && lateRecovery == null && !sessionNotConfirmed)) return
+        if (!signOutStays) notice = null
         deletionUnknown = null
         lateRecovery = null
         sessionNotConfirmed = false
+        swap(firstRun())
+    }
+
+    override fun dismissSignOutNotConfirmed(screen: EntryScreen.FirstRun) {
+        if (!on(screen) || notice != FirstRunNotice.SIGN_OUT_NOT_CONFIRMED) return
+        val drawn = signOutDrawn
+        signOutDrawn = emptySet()
+        notice = null
+        swap(firstRun())
+        // The notice was closed on the screen on show, so the entries it was drawn for go at rest too.
+        app.signOutNotConfirmedClosed(drawn)
+    }
+
+    override fun dismissAccountDeletedNotice(screen: EntryScreen.FirstRun) {
+        val closed = accountDeleted
+        if (!on(screen) || closed == null) return
+        accountDeleted = null
+        swap(firstRun())
+        // A deletion's notice closed on the screen on show: the record of deletions begun owes it no more.
+        // If that record still owes another notice, the next start says that one.
+        app.accountSettingsPart.noticeClosed(closed)
+    }
+
+    override fun dismissEditorNotKept(screen: EntryScreen.FirstRun) {
+        if (!on(screen) || !editorNotKeptAtForget) return
         editorNotKeptAtForget = false
         swap(firstRun())
+        // The line was closed on the screen on show, so its record at rest goes too, and no later first screen says it.
+        app.editorNotKeptClosed()
     }
 
     override fun openOwnServer(screen: EntryScreen.FirstRun) {
@@ -2200,6 +2327,9 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
             }
             is NewStep.Linked -> {
                 flow.linkStep = next
+                // The pickup made a new device entry for the account there, and this device's record now holds that one. An
+                // entry that an earlier sign-out of the account left in the sign-out's mark stays, but names no device entry now.
+                app.signOutMarksNameLess(flow.origin, next.userId, next.deviceId)
                 linkedIn(flow, forKit)
             }
             is NewStep.Stopped -> {

@@ -66,6 +66,9 @@ final class N6OtherSideTests: UITestCase {
     /// carries a mark after the vault's name, and its press of a move or copy opens choices that offer a copy into the
     /// personal vault and no move anywhere; the copy then stands in the personal vault, where it can be edited.
     func test02_ALoginOfAVaultSharedToReadOffersACopyAndNoMove() {
+        // Another account shares a vault, its login is copied into the personal vault, and the copy is opened there. On
+        // a slow simulator that can take most of the ten minutes XCTest allows by default.
+        executionTimeAllowance = 900
         let stamp = newRunStamp()
         let vault = "Reader Vault " + stamp
         let item = "Reader Login " + stamp

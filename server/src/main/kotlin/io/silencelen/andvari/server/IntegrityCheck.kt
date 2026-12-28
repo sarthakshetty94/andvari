@@ -47,7 +47,8 @@ object IntegrityCheck {
         }
         val uri = "file:" + file.absoluteFile.toURI().rawPath + "?immutable=1"
         return try {
-            DriverManager.getConnection("jdbc:sqlite:$uri", config.toProperties()).use { c ->
+            // SQLite's trusted_schema is off on it ([SchemaGuard.distrusted]).
+            SchemaGuard.distrusted(DriverManager.getConnection("jdbc:sqlite:$uri", config.toProperties())).use { c ->
                 val answers = c.queryAll("PRAGMA integrity_check") { it.getString(1) }
                 if (!passed(answers)) return@use Result.Faults(answers.take(3))
                 val hasMeta = c.queryOne("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='meta'") { it.getLong(1) } ?: 0L

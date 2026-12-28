@@ -120,9 +120,11 @@ test("forgetting removes the kept choice first, then the origin's records, and l
   const forget = bg.slice(bg.indexOf("async function forgetAppServer("), bg.indexOf("function syncAppServer("));
   const steps = [
     "redeemGen++;",
+    "lastSessionAccount = null;",
+    "APP_VAULT?.close();",
+    "await leftovers.add(oldKey);",
     "await trusted.remove([SERVER_URL_KEY, LAST_EMAIL_KEY]);",
     "if (trustedStoreOk) return false;",
-    "APP_VAULT?.close();",
     "applyServerChange(NO_SERVER_ORIGIN)",
     "if (!noServerChosen()) return false;",
     "await purgeOriginNamespace(oldKey)",

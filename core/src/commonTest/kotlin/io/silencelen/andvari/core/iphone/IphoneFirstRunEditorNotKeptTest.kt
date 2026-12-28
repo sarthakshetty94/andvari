@@ -13,15 +13,14 @@ import io.silencelen.andvari.core.app.ServerKind
 import io.silencelen.andvari.core.app.fake.FakeScene
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * The first screen after Forget this server chosen while an editor held work not saved
- * ([EntryScreen.FirstRun.editorNotKeptAtForget]): alone, its own plain notice above the Mark with one Dismiss; beside a
- * standing plain notice, that notice's second paragraph under the same one Dismiss; never joined to an error notice.
+ * The first screen after the person chose Forget this server while an editor held work that wasn't saved
+ * ([EntryScreen.FirstRun.editorNotKeptAtForget]). The notice about it is plain, stands first above the Mark, and has a
+ * Dismiss of its own, alone or beside other notices.
  */
 class IphoneFirstRunEditorNotKeptTest {
     private val own = "firstRun.editorNotKept"
@@ -60,7 +59,7 @@ class IphoneFirstRunEditorNotKeptTest {
             editorNotKeptAtForget = forgotWords,
         )
 
-    /** The words [id]'s notice says on [screen] with nothing joined. */
+    /** What the notice [id] says on [screen]. */
     private fun Bed.wordsOf(screen: EntryScreen.FirstRun, id: String): String {
         show(screen)
         return assertNotNull(notices().singleOrNull { it.id == id }, "the bed: $id stands").text.shown()
@@ -84,18 +83,15 @@ class IphoneFirstRunEditorNotKeptTest {
         bed.b.crashes.none()
     }
 
-    /** Attack: the paragraph a notice of its own beside a plain notice, a second Dismiss, or the plain notice's words lost. */
+    /** Attack: the two joined, so that one Dismiss takes both; the plain notice first, or its words changed. */
     @Test
-    fun besideAPlainNoticeItIsThatNoticesSecondParagraph() {
+    fun besideAPlainNoticeItStandsFirstWithADismissOfItsOwn() {
         val bed = Bed()
-        val first = bed.wordsOf(bed.screen(notice = FirstRunNotice.SIGNED_OUT_BY_SERVER), "firstRun.notice")
+        val other = bed.wordsOf(bed.screen(notice = FirstRunNotice.SIGNED_OUT_BY_SERVER), "firstRun.notice")
         bed.show(bed.screen(notice = FirstRunNotice.SIGNED_OUT_BY_SERVER, forgotWords = forgot))
-        val n = assertNotNull(bed.notices().singleOrNull { it.id == "firstRun.notice" }, "the plain notice stands")
-        // Before this change: the plain notice's words alone, with no second paragraph.
-        assertEquals("$first\n\n$forgot", n.text.shown(), "the notice, a blank line, then the paragraph")
-        assertEquals(IphoneTone.PLAIN, n.tone, "still plain")
-        assertEquals(listOf("firstRun.notice"), bed.notices().map { it.id }, "one notice: no row of its own")
-        assertEquals(listOf("firstRun.notice.dismiss"), bed.dismisses(), "one Dismiss")
+        assertEquals(listOf(own to forgot, "firstRun.notice" to other), bed.notices().map { it.id to it.text.shown() }, "each with its own words")
+        assertEquals(listOf("$own.dismiss", "firstRun.notice.dismiss"), bed.dismisses(), "and each with its own Dismiss")
+        assertTrue(bed.notices().all { it.tone == IphoneTone.PLAIN }, "both plain")
         bed.b.crashes.none()
     }
 
@@ -118,15 +114,13 @@ class IphoneFirstRunEditorNotKeptTest {
         bed.b.crashes.none()
     }
 
-    /** Attack: with a plain and an error notice, the paragraph under the error, or said twice. */
+    /** Attack: with a plain and an error notice, the paragraph joined to one of them, or said twice. */
     @Test
-    fun withAPlainAndAnErrorNoticeItJoinsThePlainOne() {
+    fun withAPlainAndAnErrorNoticeItStandsFirstToo() {
         val bed = Bed()
         bed.show(bed.screen(notice = FirstRunNotice.SIGNED_OUT_BY_SERVER, late = LateRecoveryResult.REFUSED, forgotWords = forgot))
-        val said = bed.notices().filter { forgot in it.text.shown() }
-        // Before this change: no notice says the paragraph (an empty list).
-        assertEquals(listOf("firstRun.notice"), said.map { it.id }, "said once, in the plain notice")
-        assertFalse(bed.notices().any { it.id == own }, "no row of its own")
+        assertEquals(listOf(own, "firstRun.notice", "firstRun.lateRecovery"), bed.notices().map { it.id }, "the first of three")
+        assertEquals(listOf(own), bed.notices().filter { forgot in it.text.shown() }.map { it.id }, "said once")
         bed.b.crashes.none()
     }
 }

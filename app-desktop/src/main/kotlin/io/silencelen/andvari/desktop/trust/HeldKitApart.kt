@@ -139,6 +139,13 @@ internal class HeldKitApartState(private val main: DeviceState, private val held
 
     override fun set(key: String, value: String?) = of(key).set(key, value)
 
+    /** [main] removes its own in one step, then [held] its own: two steps where [keys] names both kinds. */
+    override fun removeAll(keys: Collection<String>) {
+        val (kits, others) = keys.partition(::isHeld)
+        if (others.isNotEmpty()) main.removeAll(others)
+        if (kits.isNotEmpty()) held.removeAll(kits)
+    }
+
     override fun keys(): Set<String>? {
         val m = main.keys() ?: return null
         val h = held.keys() ?: return null

@@ -76,6 +76,14 @@ class EngineSameIdOtherServerTest {
             caches.remove(fileName)
             return true
         }
+        /** As a platform's check of its files: a copy may be at rest where a file of that name was made and not deleted since. */
+        override fun copyMayBeAtRest(fileName: String): Boolean? = fileName in caches
+        /** As a platform reads the mark of a stop: a name with no file reads false, and no file is opened or made for it. */
+        override fun stopMarked(fileName: String, userId: String): Boolean? =
+            if (fileName in caches) super.stopMarked(fileName, userId) else false
+        /** As a platform reads the changes that wait in a file: a name with no file reads false, and no file is opened or made for it. */
+        override fun holdsUnsent(fileName: String, userId: String): Boolean? =
+            if (fileName in caches) super.holdsUnsent(fileName, userId) else false
     }
 
     /** [instance] with an item plane: the personal vault's row and the items pushed; [down]: no answer to either. */
@@ -135,7 +143,7 @@ class EngineSameIdOtherServerTest {
     private inline fun <reified T : EntryScreen> EngineAppApi.at(): T = assertIs<T>(snapshot.entry, "on ${snapshot.entry}")
 
     private suspend fun register(a: EngineAppApi, address: String, email: String): String {
-        (a.snapshot.entry as? EntryScreen.FirstRun)?.let { if (it.accountDeleted != null) a.entry.dismissNotice(it) }
+        (a.snapshot.entry as? EntryScreen.FirstRun)?.let { if (it.accountDeleted != null) a.entry.dismissAccountDeletedNotice(it) }
         a.entry.openOwnServer(a.at())
         assertEquals(ServerResult.DONE, a.entry.submitServerAddress(a.at(), address))
         (a.snapshot.entry as? EntryScreen.TrustGate)?.let { assertEquals(ServerResult.DONE, a.entry.confirmTrustGate(it)) }
@@ -154,7 +162,7 @@ class EngineSameIdOtherServerTest {
 
     /** Signs in; [gate] is told whether a Trust Gate (a first sight) was shown on the way. */
     private suspend fun signInAt(a: EngineAppApi, origin: String, email: String, gate: (Boolean) -> Unit = {}): SignInAnswer {
-        (a.snapshot.entry as? EntryScreen.FirstRun)?.let { if (it.accountDeleted != null) a.entry.dismissNotice(it) }
+        (a.snapshot.entry as? EntryScreen.FirstRun)?.let { if (it.accountDeleted != null) a.entry.dismissAccountDeletedNotice(it) }
         if (a.snapshot.entry !is EntryScreen.SignIn) {
             a.entry.openSignIn(a.at())
             a.entry.openPasswordSignIn(a.at())

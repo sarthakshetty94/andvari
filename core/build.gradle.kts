@@ -56,7 +56,8 @@ kotlin {
                 // ML-KEM-768 (the jar is pinned by its SHA-256: gradle/bcprov-pin.gradle.kts).
                 implementation(libs.bcprov)
                 api(libs.ktor.client.java)
-                // Durable client cache (spec 02 §8) — same driver the server proves.
+                // Durable client cache (spec 02 §8). The desktop app and andvari-cli use this driver; the server has a
+                // version of its own (server-sqlite-jdbc in gradle/libs.versions.toml).
                 implementation(libs.sqlite.jdbc)
             }
         }

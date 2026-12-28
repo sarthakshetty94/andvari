@@ -128,7 +128,7 @@ class EngineSignOutNotConfirmedNoticeTest {
     @Test fun noAnswerToTheLogoutSaysSoUntilDismissed() = runBlocking<Unit> {
         val out = signedOut { if (it == WireRoute.LOGOUT) WireResult.NoAnswer(NoAnswerKind.TIMEOUT) else null }
         saysNotConfirmed(out.b, "no answer")
-        out.b.entry.dismissNotice(firstRun(out.b))
+        out.b.entry.dismissSignOutNotConfirmed(firstRun(out.b))
         assertNull(firstRun(out.b).notice, "the dismiss takes it away")
     }
 

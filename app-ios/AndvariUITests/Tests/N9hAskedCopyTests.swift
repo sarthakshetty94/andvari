@@ -65,25 +65,13 @@ final class N9hAskedCopyTests: UITestCase {
     func test02_AStoredPasswordsCopyWritesThePasteboardBeforeItSaysCopied() {
         guard let itemId = openSiteItem() else { return }
         let copy = element(Self.passwordCopyPrefix + itemId)
-        let said = element(Self.passwordCopied)
         guard reach(copy, "the password's copy press") else { return }
         let words = copy.label
-        let before = pasteboardWrites
         step("copied") {
-            pressNew(copy, "the password's copy press")
-            XCTAssertFalse(said.exists, "the line that it copied stands before the ask was answered")
-            guard answerNewAsk(with: Fixture.password, at: "the password's copy", required: true, until: { said.exists }) else { return }
-            var writesWhenSaid = before
-            let shown = waitUntil(15) {
-                guard said.exists else { return false }
-                writesWhenSaid = self.pasteboardWrites
-                return true
-            }
-            XCTAssertTrue(shown, "the line that it copied did not come within 15 s of the answered ask; on show: \(newScreenOnShow())")
-            if shown {
-                XCTAssertNotEqual(writesWhenSaid, before, "the page said it copied while the pasteboard was not written")
-                XCTAssertNotEqual(copy.label, words, "the copy press did not change its words at the copy")
-            }
+            guard let met = copyNewSecret("the password's copy", by: Self.passwordCopyPrefix + itemId, answering: Fixture.password,
+                                          said: "the line that it copied", id: Self.passwordCopied) else { return }
+            XCTAssertTrue(met.wrote, "the page said it copied while the pasteboard was not written")
+            XCTAssertNotEqual(met.words, words, "the copy press did not change its words at the copy")
         }
     }
 
@@ -92,24 +80,13 @@ final class N9hAskedCopyTests: UITestCase {
     func test03_TheCodesCopyGoesTheSameRoad() {
         guard let itemId = openSiteItem() else { return }
         let copy = element(Self.codeCopyPrefix + itemId)
-        let said = element(Self.codeCopied)
         let show = element(Self.codeShowPrefix + itemId)
         guard reach(copy, "the hidden code's copy press") else { return }
         XCTAssertTrue(show.exists, "the one-time code is not hidden behind its Show press when the page opens")
-        let before = pasteboardWrites
         step("code-copied") {
-            pressNew(copy, "the hidden code's copy press")
-            guard answerNewAsk(with: Fixture.password, at: "the code's copy", required: true, until: { said.exists }) else { return }
-            var writesWhenSaid = before
-            let shown = waitUntil(15) {
-                guard said.exists else { return false }
-                writesWhenSaid = self.pasteboardWrites
-                return true
-            }
-            XCTAssertTrue(shown, "the line that the code was copied did not come within 15 s of the answered ask; on show: \(newScreenOnShow())")
-            if shown {
-                XCTAssertNotEqual(writesWhenSaid, before, "the page said the code was copied while the pasteboard was not written")
-            }
+            guard let met = copyNewSecret("the hidden code's copy", by: Self.codeCopyPrefix + itemId, answering: Fixture.password,
+                                          said: "the line that the code was copied", id: Self.codeCopied) else { return }
+            XCTAssertTrue(met.wrote, "the page said the code was copied while the pasteboard was not written")
             XCTAssertTrue(show.exists, "the copy showed the code: its Show press is gone")
         }
     }

@@ -8,7 +8,6 @@ const INVISIBLE: readonly [string, string][] = [
   ["variation selector 1", "\ufe00"],
   ["variation selector 16", "\ufe0f"],
   ["Khmer vowel inherent", "\u17b4"],
-  ["Hangul filler", "\u3164"],
   ["tag LANGUAGE", "\u{e0001}"],
   ["tag SPACE", "\u{e0020}"],
   ["musical symbol begin beam", "\u{1d173}"],

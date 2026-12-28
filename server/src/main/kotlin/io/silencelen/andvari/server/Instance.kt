@@ -162,7 +162,7 @@ fun Route.instanceRoutes(s: Services) {
         val frame = frameBytes(req.card, WireErrors.BAD_CARD)
         val card = s.trust.parseCard(frame) ?: badRequest(WireErrors.BAD_CARD)
         val caller = p
-        val stored = s.db.tx { c ->
+        val stored = sessionTx { c ->
             val head = s.instance.head(c)
             if (head == null) {
                 if (card.seq != 0L) badRequest(WireErrors.BAD_CARD)
@@ -248,7 +248,7 @@ fun Route.instanceRoutes(s: Services) {
         val req = decodeOf<InstanceRotationPut>(proofBody().body)
         val frame = frameBytes(req.statement, WireErrors.BAD_ROTATION)
         val caller = p
-        s.db.tx { c ->
+        sessionTx tx@{ c ->
             if (c.queryOne("SELECT 1 FROM recovery_rotations WHERE frame=?", req.statement) { 1 } != null) return@tx
             val cardFp = s.instance.recoveryFp(c) ?: badRequest(WireErrors.BAD_ROTATION)
             val currentFp = c.queryOne("SELECT toFp FROM recovery_rotations ORDER BY id DESC LIMIT 1") { it.getString(1) } ?: cardFp

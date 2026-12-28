@@ -19,6 +19,10 @@ data class DeletionPreview(
 ) {
     /** A blocker of a kind this build does not know is shown generically and never passed. */
     val canProceed: Boolean get() = blockers.isEmpty()
+
+    /** Whether [other] takes the same vaults and leaves the same ones, in whatever order. The rest of the two may differ. */
+    fun sameVaultsAs(other: DeletionPreview): Boolean =
+        deletedVaults.toSet() == other.deletedVaults.toSet() && leftVaults.toSet() == other.leftVaults.toSet()
 }
 
 sealed class DeletionOutcome {
@@ -27,6 +31,13 @@ sealed class DeletionOutcome {
     data class Blocked(val blockers: List<AccountDeleteBlocker>) : DeletionOutcome()
     /** Some heads moved: refetch the preview and retry. */
     data class LogStale(val vaultIds: List<String>) : DeletionOutcome()
+
+    /**
+     * The vaults that the server's plan takes or leaves aren't those that the page named, by the preview read before the
+     * request (nothing more was signed or sent) or by the server's own answer to it. Nothing was deleted. [now]: what holds
+     * now, for a new question; never a reason to send again without one.
+     */
+    data class VaultsChanged(val now: DeletionPreview) : DeletionOutcome()
     /** "One of your shared vaults reports a time far in the future. Try again later." Nothing signed. */
     data object FutureHead : DeletionOutcome()
     /** `400 at_ahead`: "Your device's clock is ahead." */
@@ -43,7 +54,11 @@ sealed class DeletionOutcome {
     /** No answer, a 5xx or a non-JSON reply: the deletion may have committed. Offer to check (the preview). */
     data object Unknown : DeletionOutcome()
 
-    /** The preview could not be fetched before anything was signed or sent: nothing happened. */
+    /**
+     * No usable answer to something that the deletion asks besides its own request: to the re-authentication
+     * ([io.silencelen.andvari.core.client.account.ReauthKey.Unreachable]), or to the preview, read before the request or after
+     * the server refused it. This try deleted nothing.
+     */
     data object Unreachable : DeletionOutcome()
 
     /** The re-authentication gate refused at the entry (no session here, or the origin is forked or damaged): nothing sent. */
@@ -53,6 +68,10 @@ sealed class DeletionOutcome {
 interface AccountDeletion {
     suspend fun preview(): DeletionPreview?
 
-    /** Delete with the typed address, the master password (fenced reauth) and the code when needed. */
-    suspend fun delete(typedEmail: String, password: CharArray, totp: String?): DeletionOutcome
+    /**
+     * Delete with the typed address, the master password (fenced reauth) and the code when needed. [named]: the preview the
+     * page showed. The person's yes stands for its vaults. The preview is read again right before the leaves are signed: where
+     * the vaults it takes or leaves aren't those any more, nothing is sent.
+     */
+    suspend fun delete(typedEmail: String, password: CharArray, totp: String?, named: DeletionPreview): DeletionOutcome
 }

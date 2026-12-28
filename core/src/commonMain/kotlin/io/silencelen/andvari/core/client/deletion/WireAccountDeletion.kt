@@ -11,6 +11,7 @@ import io.silencelen.andvari.core.model.wire.AccountDeletePreview
 import io.silencelen.andvari.core.model.wire.AccountDeleteRequest
 import io.silencelen.andvari.core.model.wire.DeleteMembership
 import io.silencelen.andvari.core.model.wire.DeletedAtResponse
+import io.silencelen.andvari.core.model.wire.WireErrors
 import io.silencelen.andvari.core.model.wire.WireJson
 import io.silencelen.andvari.core.model.wire.WireRoute
 import io.silencelen.andvari.core.trust.LogEntry
@@ -27,6 +28,10 @@ import io.silencelen.andvari.core.trust.VaultState
  * of the device clock (FS-R7): otherwise nothing is signed for any vault and nothing is sent ([DeletionOutcome.FutureHead]).
  * Every check that needs no secret runs before the re-authentication: blockers, the typed address, the
  * missing code, the head times. An unclear answer is [DeletionOutcome.Unknown]; only a `200` wipes.
+ *
+ * A yes stands for the vaults that its page named. This device compares each preview it reads with what the page showed,
+ * before it signs a leave ([DeletionOutcome.VaultsChanged]). Only the server can see a vault that comes or goes after that
+ * read: the request names the page's vaults, and a server that knows the two lists compares them as it deletes.
  *
  * The verified state of each vault's log comes from the session's own log engine ([StoredVaultLogs.verifiedState]),
  * so no caller can hand the signer a made-up state. [onDeleted] wipes this device's state for the account (the
@@ -78,9 +83,14 @@ class WireAccountDeletion internal constructor(
     private suspend fun fetchPreview(): AccountDeletePreview? =
         (client.call(WireRoute.ACCOUNT_DELETE_PREVIEW, decode = { WireJson.json.decodeFromString(AccountDeletePreview.serializer(), it) }) as? WireResult.Ok)?.value
 
-    override suspend fun preview(): DeletionPreview? = fetchPreview()?.let {
-        DeletionPreview(it.blockers, it.deletedVaults, it.leftVaults, it.memberships.size, it.totpRequired)
-    }
+    override suspend fun preview(): DeletionPreview? = fetchPreview()?.let(::shown)
+
+    /**
+     * What a page shows of [p]. A leave is signed for each membership, so its vault counts among those the account leaves, also
+     * where the server's own list lacks it: the page names it, and no leave is signed for a vault that the page did not name.
+     */
+    private fun shown(p: AccountDeletePreview): DeletionPreview =
+        DeletionPreview(p.blockers, p.deletedVaults, (p.leftVaults + p.memberships.map { it.vaultId }).distinct(), p.memberships.size, p.totpRequired)
 
     /** The leaves for [memberships], or null when one head is too far ahead (FS-R7): then nothing is signed. */
     internal fun leaves(memberships: List<DeleteMembership>, now: Long): List<String>? {
@@ -98,7 +108,7 @@ class WireAccountDeletion internal constructor(
         }
     }
 
-    override suspend fun delete(typedEmail: String, password: CharArray, totp: String?): DeletionOutcome {
+    override suspend fun delete(typedEmail: String, password: CharArray, totp: String?, named: DeletionPreview): DeletionOutcome {
         // The typed confirmation binds every client; checked here so a typo sends nothing (the server checks it too).
         // Every early exit wipes the password it was handed.
         if (typedEmail.trim().lowercase() != emailNorm) {
@@ -110,7 +120,7 @@ class WireAccountDeletion internal constructor(
         // sign-in key once the request is sent.
         return reauth.proven(password) { k ->
             when (k) {
-                is ReauthKey.Key -> deleteProved(k, typedEmail, totp)
+                is ReauthKey.Key -> deleteProved(k, typedEmail, totp, named)
                 ReauthKey.Refused -> DeletionOutcome.ReauthRefused
                 ReauthKey.Unreachable -> DeletionOutcome.Unreachable
                 ReauthKey.WrongPassword -> DeletionOutcome.WrongPassword
@@ -119,9 +129,13 @@ class WireAccountDeletion internal constructor(
     }
 
     /** The deletion on [key]'s signed proof (spec 03 §2.1): the body names no `currentAuthKey`. */
-    private suspend fun deleteProved(key: ReauthKey.Key, typedEmail: String, totp: String?): DeletionOutcome {
+    private suspend fun deleteProved(key: ReauthKey.Key, typedEmail: String, totp: String?, named: DeletionPreview): DeletionOutcome {
         val p = fetchPreview() ?: return DeletionOutcome.Unreachable
         if (p.blockers.isNotEmpty()) return DeletionOutcome.Blocked(p.blockers)
+        // The yes stands for the vaults the page named. One that was made, joined, handed over or left since then makes
+        // another plan: nothing more is signed or sent, and the page names what holds now.
+        val now = shown(p)
+        if (!now.sameVaultsAs(named)) return DeletionOutcome.VaultsChanged(now)
         if (p.totpRequired && totp.isNullOrEmpty()) return DeletionOutcome.TotpNeeded
         if (p.memberships.size > MAX_LEAVES) return DeletionOutcome.Refused("bad_leaves")
         if (p.memberships.map { it.vaultId }.toSet().size != p.memberships.size) return DeletionOutcome.Refused("bad_preview")
@@ -135,7 +149,10 @@ class WireAccountDeletion internal constructor(
         // ([io.silencelen.andvari.core.crypto.KeysGoneException]). Nothing signed is sent once the keys are wiped:
         // the guard is asked again just before the send. The engine answers that exception as overtaken.
         signer.guard.check()
-        val body = WireJson.json.encodeToString(AccountDeleteRequest.serializer(), AccountDeleteRequest(typedEmail, null, totp?.takeIf { p.totpRequired }, leaves))
+        // The request names the vaults that the page showed. A server that knows the two lists compares them as it deletes; an
+        // older one passes over them.
+        val request = AccountDeleteRequest(typedEmail, null, totp?.takeIf { p.totpRequired }, leaves, named.deletedVaults.distinct().sorted(), named.leftVaults.distinct().sorted())
+        val body = WireJson.json.encodeToString(AccountDeleteRequest.serializer(), request)
         val r = key.proved(client, crypto, WireRoute.ACCOUNT_DELETE, body, decode = { WireJson.json.decodeFromString(DeletedAtResponse.serializer(), it) })
         return when (r) {
             is WireResult.Ok -> {
@@ -147,6 +164,10 @@ class WireAccountDeletion internal constructor(
                 r.status >= 500 -> DeletionOutcome.Unknown
                 r.code == "account_delete_blocked" -> DeletionOutcome.Blocked(r.error.blockers ?: emptyList())
                 r.code == "account_delete_log_stale" -> DeletionOutcome.LogStale(r.error.vaultIds ?: emptyList())
+                // The vaults changed after the preview above. The plan is read once more, for what the person is told now:
+                // only a new yes sends the deletion again, whatever that plan says. The answer's ids may not be all of
+                // them, so nothing is taken from them.
+                r.code == WireErrors.ACCOUNT_DELETE_VAULTS_CHANGED -> preview()?.let { DeletionOutcome.VaultsChanged(it) } ?: DeletionOutcome.Unreachable
                 r.code == "at_ahead" -> DeletionOutcome.ClockAhead
                 r.code == "totp_code_required" -> DeletionOutcome.TotpNeeded
                 r.code == "bad_totp_code" -> DeletionOutcome.BadTotp

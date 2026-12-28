@@ -13,7 +13,7 @@ quota-checked, §9) and these per-route ceilings: `POST /sync/push` and `POST /i
 accepted at up to 8 MiB); `PUT /usage` **512 KiB plus framing headroom**, so an oversized ledger
 reaches §3's `bad_usage_blob` check; `PUT /account/state` and `PUT /account/recovery` **4 MiB plus
 64 KiB of framing headroom**, so a full account-state blob (§3) reaches its own check;
-`POST /account/delete` **1 MiB** (up to 500 leave frames, §13).
+`POST /account/delete` **2 MiB** (up to 500 leave frames, and the two lists of vaults a body may name, §13).
 
 ## 0. Route index
 
@@ -27,6 +27,15 @@ binds both directions, and a receiver may refuse a message with a listed field m
 serialisation defaults decide what a message means: the server once left out the `kdfParams` fields
 equal to its own defaults, a client in another language had to guess them, and a later change of
 those defaults would have made every sign-in there look like a wrong password.
+A listed field that was added later may be missing from the answer of a server from before it. A
+receiver accepts such an answer. The field's section says how to read its absence; where it says
+nothing of that, the field counts as unknown. One such field is `conflict` on a history version
+(section 4): `false` reads as not marked, and `true` or a missing field as marked.
+A field of a request can have a reading rule of its own. A client sends `keepsRefusedPuts?` on a push
+request (section 5) only as `true`, where it keeps a refused `put` and tells the person, and leaves it
+out otherwise. The server reads `true` as said, and `false`, `null` or a missing field as not said; a
+value it cannot decode as a boolean makes the whole push `400 bad_request`, as any body that does not
+decode does.
 
 **Field types.** The statement grammar of spec 01 §5.1 defines `uuid`, `b64_16`, `b64_32`, `hex64`,
 `ms`, `int`, `origin`, `name`, `role`, `hex64n` and `email_b64n`; this document uses the same names
@@ -106,10 +115,10 @@ index:
 | Applies to | Refusals |
 |---|---|
 | every route | `400 bad_request` (the body is not JSON of the route's shape); `400 bad_<field>` (a field fails its type or limit; `<field>` is the field's name in snake_case, for example `bad_vault_id`, and the first failing field in body order decides); `413 body_too_large`; `429 rate_limited` with `Retry-After` (seconds) when the route's bucket (§0.2) is spent; `500 internal` |
-| session, session†, operator, operator† | `401 missing_token` (no bearer); `401 invalid_credentials` (an unknown, expired or revoked token, or an account that is not `active`); `403 totp_enrollment_required` (a restricted session, §2, on any route but TOTP setup, confirm and logout, and on row 94 for any purpose but row 14's) |
+| session, session†, operator, operator† | `401 missing_token` (no bearer); `401 invalid_credentials` (an unknown, expired or revoked token, or an account that is not `active`); `403 totp_enrollment_required` (a restricted session, §2, on any route but TOTP setup, confirm and logout, and on row 94 for any purpose but row 14's); a route that waits for its body gives the same answers at its write, if the caller changed while the body was on its way (§2) |
 | session†, operator† | `403 reauth_required` when the request carries no proof header at all (the proofs' back-off counts nothing, no nonce is spent and nothing is audited; the client then asks for the master password); `403 reauth_failed` (a malformed, wrong, expired, used or foreign proof, one answer for all; audited), on **every** re-authenticated route (`PUT /account/password`, `PUT /account/recovery`, `PUT /recovery/self-setup`, the device revoke, the device-link approval, `PUT /account/require-link`, `POST /account/delete`, `POST /account/totp/disable` and the operator's † routes; the same answer on `POST /account/totp/setup`, row 14): a `401` on a live session would read as an expired session to the client's refresh logic. That is also why `401 credential_changed` (rows 21 and 31) stays a `401`: it means the session itself is no longer valid, because the credential was changed or recovered elsewhere, so the client must sign in again, which is exactly what a `401` tells the refresh logic. Routes with no session keep the uniform `401`: login, device-link pickup, and `POST /recovery/self/verify` and `/commit`, which run on a recovery ticket. On a † route a refusal for the request's own shape or size (a body that does not parse, an empty or oversized blob such as `400 bad_account_state`) may come before the password is checked. So may a refusal that tells the session only what that session can read for itself: `POST /account/totp/disable` says `400 totp_not_enrolled` (two-step sign-in is not set up, which `GET /account/totp` says too, §2), and `POST /account/delete` says `400 confirm_email_mismatch` (the typed address is not this account's, §13). Every other refusal that depends on what the server stores comes after the password is checked. Every † route has a bucket of 5 per minute per device, with the ceiling per account of the rate buckets' rule below (each verify is one signature check against the stored sign-in key), unless its row names another. **Every proof also draws on its device's own proof back-off (§8: per device), never the sign-in's**, on every route that takes one (the † routes and the proof on row 14), the operator's and an ordinary account's alike: a wrong proof is counted on it, and while it is in force the proof is refused before it is checked with `429 rate_limited`, whose `Retry-After` is its own device's real remaining wait (§8, "The waits a refusal names"). It has the sign-in back-off's curve, so the routes together give a session no more guesses than the sign-in gives, and no number of wrong sign-ins refuses a signed-in account's proof. A `currentAuthKey` field is no longer read; a body that still carries one, with a proof header, is refused `403 reauth_failed` in the same shape as a wrong proof, before anything in the body is checked |
 | every route on a sign-in proof (§2.1: rows 10, 14, 32, 33, 66, 96 and every † row), and row 95 (§2.2), which carries the old password and no proof | `421 origin_moved` when the request names, in `X-Andvari-Origin`, any string but the server's canonical origin (§2.1, "The named origin"): the same bytes on every such route, for every caller and account state (on a † route, after the session's own token check), with `Cache-Control: no-store`, no `Retry-After`, no `Location`, and nothing in the body or a header that names the canonical origin. It comes after the caller's own checks (R, V, the session above, and on the operator rows `403 not_operator` and `403 operator_web_refused` below) and before the route's bucket and anything the route itself does, `403 reauth_required` included; it draws on no bucket or back-off, takes no nonce or ticket, and is not audited |
-| operator, operator† | `403 not_operator` (the caller is not the operator account); `403 operator_web_refused` (the session was minted by a request whose `X-Andvari-Client` platform was `web`, §7) |
+| operator, operator† | `403 not_operator` (the caller is not the operator account; the same answer at the route's write, if the account is no longer the operator by then, §2); `403 operator_web_refused` (the session was minted by a request whose `X-Andvari-Client` platform was `web`, §7) |
 | every route (no valid declared version, or one below the built-in floor `<server major>.0.0`), and V (below `minVersion[platform]`) | `426 upgrade_required` |
 | marked **R** in the index | on an instance whose `ANDVARI_INSTANCE_KIND` is `public`, the route answers `404 not_found` before anything else, and does nothing (§18.6: variant R) |
 
@@ -207,7 +216,7 @@ index is a defect.
 | 28 | `PUT /account/require-link` | session† | `{enabled}` + proof | `200 ok` | — | † | §16.8 |
 | 29 | `GET /account/recovery-requests` | session, **R** | — | `200 [RecoveryRequestSummary]` | — | read 60/min | §18.3 |
 | 30 | `GET /account/delete/preview` | session, V | — | `200 AccountDeletePreview` | — | read 60/min | §13 |
-| 31 | `POST /account/delete` | session†, V | `{confirmEmail, totp?, leaves}` + proof | `200 {deletedAt}` | `400 confirm_email_mismatch`; `403 reauth_failed`; `401 credential_changed`; `400 totp_code_required`; `400 bad_totp_code` (the proof before the code, §13); `409 account_delete_blocked {blockers}`; `409 account_delete_log_stale {vaultIds}`; `400 at_ahead`; `400 bad_leaves` | `account_delete` 5/h; `totp_verify` 5/min when a code is sent; the codes' back-off (§8) | §13 |
+| 31 | `POST /account/delete` | session†, V | `{confirmEmail, totp?, leaves, deletedVaults?, leftVaults?}` + proof | `200 {deletedAt}` | `400 confirm_email_mismatch`; `403 reauth_failed`; `401 credential_changed`; `400 totp_code_required`; `400 bad_totp_code` (the proof before the code, §13); `409 account_delete_blocked {blockers}`; `409 account_delete_vaults_changed {vaultIds}`; `409 account_delete_log_stale {vaultIds}`; `400 at_ahead`; `400 bad_leaves`; `400 bad_request` (the shape of the two lists of vaults a body names, §13) | `account_delete` 5/h; `totp_verify` 5/min when a code is sent; the codes' back-off (§8) | §13 |
 | **Recovery with the kit** |
 | 32 | `POST /recovery/self/verify` | none | `{email}` + proof (kit key, `recovery-verify`); legacy kit of a legacy account: `{email, recoveryAuthKey}` | `200 {recoveryTicket, userId, recoveryWrappedUvk, encryptedIdentitySeed, identityPub, role?}` | `401 invalid_credentials` (uniform) | `recovery_verify` 5/min per IP | §12 |
 | 33 | `POST /recovery/self/commit` | none, V | `{recoveryTicket, newAuthPub, newKdfSalt, newKdfParams, newWrappedUvk, newMemberRecovery{recoveryWrappedUvk, recoverySignPub}, device}` + proof (kit key, `recovery-commit`; none for a legacy kit's ticket) | `200` SessionResponse + `recoveryPieceId` | `400 old_sign_in_key` (first, before the ticket is spent: a body that names `authKey`, `newAuthKey` or `recoveryAuthKey` anywhere, null included; nothing stored, as row 8); `401 invalid_ticket`; `400 recovery_account_not_active`; `400 kdf_too_weak`; `400 kdf_mem_not_kib_multiple`; `400 bad_kdf_salt`; `400 recovery_required`; `400 bad_auth_pub`; `400 bad_recovery_pub` | `recovery_commit` 5/min per IP | §12, §2.3 |
@@ -215,7 +224,7 @@ index is a defect.
 | 35 | `POST /recovery/self/confirm` | session | `{pieceId?}` | `200 ok` | `409 recovery_piece_stale` | `recovery_confirm` 5/min per device | §12 |
 | **Sync, items, attachments, events** |
 | 36 | `GET /sync?since=<rev>` | session, V | — | `200 SyncResponse`, with the caller's own `quota` (§14.4) | `410 resync_required` | read 60/min | §4 |
-| 37 | `POST /sync/push` | session, V | `{mutations}` | `200 {rev, results}` (per-mutation status) | `400 batch_too_large`; `400 bad_op`; `400 put_without_item` | `sync_push` (`ANDVARI_PUSH_RATE_PER_MIN`, default 120/min) | §5 |
+| 37 | `POST /sync/push` | session, V | `{mutations, keepsRefusedPuts?}` | `200 {rev, results}` (per-mutation status) | `400 batch_too_large`; `400 bad_op`; `400 put_without_item` | `sync_push` (`ANDVARI_PUSH_RATE_PER_MIN`, default 120/min) | §5 |
 | 38 | `GET /items/{itemId}/versions` | session | — | `200 {itemId, versions}` | `403 no_grant` | read 60/min | §4 |
 | 39 | `GET /items/deleted?after=` | session | — | `200 {items}`, one page of at most 65,536 | `400 bad_request` (an `after` that is not `<deletedAt>:<itemId>`) | read 60/min | §5.1 |
 | 40 | `POST /items/{itemId}/restore` | session, V | `{formatVersion, attachmentIds, blob}` | `200 {rev}` | `403 no_grant`; `400 item_not_deleted`; `400 fv_downgrade`; `400 unknown_attachment`; `400 attachment_mismatch`; `400 too_many_attachments`; `400 duplicate_attachment`; `400 bad_attachment_id`; `413 item_attachment_quota`; `413 item_too_large`; `413 quota_exceeded {quota}` | `item_recovery` 400/h | §5.1 |
@@ -912,8 +921,23 @@ server re-prompts authoritatively), durable cache OFF.
   There is no sign-out of every device: `POST /auth/logout` ends the calling device's sessions only;
   a password change (§3) and an operator's disable (§7.1) end every other session, and an enable does
   not revive them. An access token is checked against its session, device and account at every call,
-  so an ended session's token is refused at the very next call. A refresh's new refresh token lives
-  the policy's days from that refresh; a chain's age has no limit (shown by tests on 2026-11-19).
+  so an ended session's token is refused at the very next call. A session or operator route that
+  waits for its body before it writes to the database checks its caller again at the write, inside
+  the same transaction: §0.1's checks of the session and the account, all but the access token's
+  expiry, with the same answers. If the session ended while the body was on its way (for example:
+  the device was removed or signed out; a recovery, a password change or a new two-step factor ended
+  the session; the account was disabled or deleted), the answer is `401 invalid_credentials`. If the
+  session is a restricted one by then, it is `403 totp_enrollment_required`, on every route that
+  such a session can't use. If the account is no longer the operator, it is `403 not_operator` on an
+  operator route. Nothing that the body carries is stored then. What runs before the write keeps its
+  own answer. A body that fails its own checks gets that refusal. A route that takes a proof checks
+  the proof first, so if the account was disabled meanwhile, or its password changed or reset, the
+  answer is `403 reauth_failed`. TOTP setup and disable consume the body's code step before the
+  write. Rows 21 and 31 make a check of their own at the write: the credential first, so one that
+  changed after the proof was checked is `401 credential_changed`, and then the account and the
+  session, with `401 invalid_credentials`.
+  A refresh's new refresh token lives the policy's days from that refresh; a chain's age has no
+  limit (shown by tests on 2026-11-19).
   **Its reach is the device row, on purpose** (decided 2026-11-16): it ends every session of the
   calling device, not only the one its token belongs to, and leaves the device known (unlike a revoke,
   it keeps the secret hash). The reasons:
@@ -1506,13 +1530,21 @@ vault's item rows.
   delivers `removedGrants`; denied mutations for in-grace vaults SHOULD be parked and replayed on
   restore. Clients MUST ignore unknown response fields.
 - **Item history (feature: item history & restore):** `GET /items/{id}/versions` →
-  `{ itemId, versions: [{ rev, blob, formatVersion, archivedAt }] }`, newest rev first — the
+  `{ itemId, versions: [{ rev, blob, formatVersion, archivedAt, conflict }] }`, newest rev first — the
   archived ciphertext versions the server already keeps (spec 02 §7, last 10). Grant-checked
   against the item's own vault (unknown item and non-member both `403`-hidden, §8 — no
   existence oracle); serves a tombstoned item's versions too (the item row persists). The
   client decrypts each `blob` under the VK it holds (AD binds itemId+formatVersion, not rev)
   and restores a chosen version as an ordinary put over the live item. Additive: no schema
-  bump, no formatVersion bump, no new server knowledge.
+  bump, no formatVersion bump. The only new thing that the server keeps is a mark that it sets
+  itself, below.
+  Each version also says `conflict`: `true` where it carried the conflict mark (section 5) when
+  the server kept it, on every write that keeps a version (an applied put, a conflicting put, a
+  delete), and `false` otherwise: the version below a marked version is still owed a copy. A
+  version the server kept no mark for (kept before it kept marks, or while a server that does not
+  keep them ran, as after a roll-back and a return) says `true`, so on such a server one conflict
+  can make a device copy up to ten versions of an item: copies, never a loss. For a missing field,
+  see section 0.1.
 - **Durable cursor rule (spec 02 §8):** vaults/grants/items/removedGrants are all deltas
   over the same global rev, so a client that persists its cursor MUST also persist the
   grant rows, vault rows, and item envelopes it has applied (grant/vault rows never
@@ -1540,7 +1572,9 @@ vault's item rows.
     "itemId": "uuid", "vaultId": "uuid",
     "baseItemRev": 17,               // 0 = creating
     "item": { formatVersion, attachmentIds, blob }   // op=put only
-} ] }
+} ],
+  "keepsRefusedPuts": true          // optional (0.1): sent only as true, by a client that keeps a refused put and tells the person
+}
 ```
 
 → `200 { "rev": <newGlobalMax>, "results": [ { "mutationId", "status", "newItemRev",
@@ -1573,8 +1607,12 @@ vault's item rows.
   `put`, the displaced version from the item's history (§4), absent once that version has left
   the history. For a put that displaced a tombstone, the row also keeps that tombstone (ids,
   revs, times, format version; a tombstone has no blob). No journal row is written for a mutation on an item that never existed (a
-  `delete` of an unknown item is `applied` and answered afresh on a replay). Nothing in the
+  `delete` of an unknown item is `applied` and answered afresh on a replay; from `baseItemRev` 0 it also keeps the mark of 5.1,
+  unless a mark of a delete forever is kept). Nothing in the
   journal outlives an item's purge or a vault's purge as ciphertext.
+  The displaced version a replayed `put` serves says the conflict mark it was kept with
+  (section 4); a version kept with no mark says `true`, which can differ from the first answer
+  where a server that keeps no marks gave it.
 - **Stored items in one answer:** an answer carries each stored item (an
   `itemId` at one `rev`) at most once, and the stored items it carries total at most the push
   request's own body cap (8 MiB). A result that would carry an item past either limit carries
@@ -1625,9 +1663,15 @@ vault's item rows.
   server keeps that deletion's mark, whatever its `baseItemRev` and in whichever vault. A stale put of an item
   deleted forever is dropped: the item stays deleted for every member, nothing is stored, no `serverItem`
   rides it, and it is checked after the journal (a replayed `mutationId` keeps its first answer).
-  **Client duty:** a `rejected` row is a POISON row — drop it durably, tell the user
+  Also `item_deleted_first` (since 2026-12-24): a `put` that finds no stored item, from a client whose request
+  says `keepsRefusedPuts: true`, while the server keeps the mark that a `delete` of that id from `baseItemRev` 0
+  left in that vault (5.1). The delete stands: nothing is stored, no `serverItem` rides it, and it is checked
+  after the journal. From a client that does not say it, the put is answered as any create is, and a create
+  that is stored ends the mark.
+  **Client duty:** a `rejected` row is a POISON row — take it out of the queue durably, tell the user
   (the "write-rejected" notice; the editor error for a direct save), and continue the
-  drain and the pull. It MUST NOT stay queued. Before this status the first three of these
+  drain and the pull. It MUST NOT stay queued. A client that sends `keepsRefusedPuts: true` keeps a
+  refused `put` on the device and tells the person. Before this status the first three of these
   refusals were thrown batch-wide (400/413); `item_purged` came with this status. No
   fielded client dequeued on a thrown push, so
   one dangling ref — produced by a peer deleting the item under an offline edit, by the
@@ -1844,6 +1888,14 @@ it is answered as replaced, never written over as if it had been seen.
   answer `403 no_grant` as for an unknown item. The mark is kept as long as its vault: the changes
   fence (4, `oldestRetainedRev`) does not remove it, because the fence answers only a pull, and
   neither a push nor a renewed grant meets it. It goes with the vault's purge (11.1).
+- **A delete of an item the server has no row for** (since 2026-12-24). A `delete` from `baseItemRev` 0
+  of an item with no row at the server, and no mark of a delete forever, stores no item and keeps a
+  mark of its own: the vault, the item id, the member and the time. It is never pulled, listed or
+  served. It is kept 30 days, and a vault keeps at most 1,000 such marks: past that, the oldest mark
+  of the member who holds the most goes first, in the order the marks were made, never by a clock. It
+  also goes with its vault's purge, with its member's account, and when a `put` stores that item in
+  that vault. While it is kept, a `put` of that id into that vault that finds no stored item, from a
+  client that sends `keepsRefusedPuts: true`, is `rejected` `item_deleted_first` (5).
 - **A restore or a "delete for good" that did not hold** (rule of 2026-11-17). A device that restored
   an item, or deleted one for good, and at a later whole read of the trash finds it there again, says
   what is so, and names the server only when it can tell the server is at fault: when the trash lists
@@ -3236,14 +3288,17 @@ then delete) and version-checked. Table `retired_ids` (below; spec 02 §5).
   device ever adopted it, each with its stored log `head` `{seq, hash, at}`. `memberships` leaves out a vault whose
   log lists the account under a key that is not its own stored identity key: no leave can be signed there, so the
   deletion appends nothing to that log and drops only the grant. `leftVaults` still names that vault.
-- **`POST /account/delete { confirmEmail, totp?, leaves: [frame…] }` + a `reauth|POST|/api/v1/account/delete`
-  proof (§2.1)** → `200 { deletedAt }`.
+- **`POST /account/delete { confirmEmail, totp?, leaves: [frame…], deletedVaults?: [vaultId], leftVaults?: [vaultId] }` + a
+  `reauth|POST|/api/v1/account/delete` proof (§2.1)** → `200 { deletedAt }`.
+  `deletedVaults` and `leftVaults` name the vaults as the page showed them when the person said yes, each id once: the
+  preview's own two lists, with any vault of `memberships` that its `leftVaults` lacks among the vaults left (**Client
+  duties**, below). A body carries both or neither: a client from before them sends neither.
   `leaves` holds exactly one `leave` entry (purpose 0x03, spec 02 §10) for every vault in the preview's `memberships`,
   each built at the served head with `at = max(device clock, head.at)`. The deleting device need not have verified
   that vault's log: the leave is the account's own statement, and the head check places it. **From an unverified head
   a device refuses a `head.at` more than one day ahead of its own clock**: it signs nothing, and the deletion stops
   with "One of your shared vaults reports a time far in the future. Try again later." At most 500 leaves
-  (`400 bad_leaves`); the route's body cap is 1 MiB. The gate runs outside the
+  (`400 bad_leaves`); the route's body cap is 2 MiB. The gate runs outside the
   writer lock, in this order, the first failure deciding (the order the server keeps, step by step):
   0. The route's bucket (`account_delete`, `429 rate_limited`).
   1. The proof, first, right after the session and before the body's shape (§0.1): it is checked against the account's
@@ -3252,7 +3307,11 @@ then delete) and version-checked. Table `retired_ids` (below; spec 02 §5).
      `403 reauth_required` (§0.1). A miss is `403 reauth_failed`, audited `account_delete_reauth_fail` — a 403, never
      a 401, which would send a client into a token refresh.
   2. Then the body's shape (§0.1), and then its leaves' own shape: more than 500, or one longer than a log entry may be
-     (§10.3), is `400 bad_leaves`.
+     (§10.3), is `400 bad_leaves`. Then, for a body that names either of the two lists of vaults, `deletedVaults` and
+     `leftVaults`, the shape of the lists: one without the other (absent or `null`), an id twice in one list, or an id
+     that is not a `uuid` (§0.1; lowercase, spec 01 §5.1) is `400 bad_request`: one code for both lists, and not a
+     `bad_<field>` of §0.1. A body that names neither list (neither key, or both `null`) skips this check and the
+     comparison in the transaction below.
   3. Then `confirmEmail` — the address the human typed — must equal the account's, trimmed and lowercased:
      `400 confirm_email_mismatch`. The typed confirmation therefore binds every client.
   4. Then the credential: a proof that matched a credential other than the one the gate read for the account (the
@@ -3277,10 +3336,12 @@ then delete) and version-checked. Table `retired_ids` (below; spec 02 §5).
   `401 invalid_credentials` (a revocation, a sign-out everywhere, a disable or a deletion committed in between; the
   answer of §0.1, not audited), and nothing is deleted. The credential is checked first: a password change or a
   recovery ends the calling session too, and is answered as the change it is. Then the TOTP step is consumed (a step
-  another request
-  consumed in between is `400 bad_totp_code`), the refusal rules below are evaluated, the leaves are matched to the
-  memberships (a leave that does not parse, names no vault of `memberships`, or names a vault twice is `400 bad_leaves`) and appended
-  (below), and only then is anything deleted. Either every change below commits or none does.
+  another request consumed in between is `400 bad_totp_code`), and the refusal rules below are evaluated. Then, for a
+  body that names its vaults, its `deletedVaults` must be exactly the vaults this deletion purges, and its `leftVaults`
+  exactly the vaults whose membership it drops; else it is `409 account_delete_vaults_changed {vaultIds}`, and nothing
+  is deleted (below). Then the leaves are matched to the memberships (a leave that does not parse, names no vault of
+  `memberships`, or names a vault twice is `400 bad_leaves`) and appended (below), and only then is anything deleted.
+  Either every change below commits or none does.
 
   **Refusal rules** (owner decisions) → `409 account_delete_blocked`: the §8 error fields plus `blockers`, each
   `{ kind, vaultId?, others }`, in a stable order; audited `account_delete_denied` (meta: the kinds) in the transaction,
@@ -3291,6 +3352,20 @@ then delete) and version-checked. Table `retired_ids` (below; spec 02 §5).
   - `operator` (`others = 0`) — the account is the instance's operator. The operator account cannot be deleted while it
     is the operator; a signed card handover (§17.2) makes another account the operator first.
   A client MUST show a `kind` it does not know as a blocker it cannot explain, and MUST NOT offer to proceed past it.
+
+  **The vaults the body names.** Inside the transaction, after the refusal rules and before the leaves, a body that
+  names its vaults is compared with what the deletion would do. Its `deletedVaults` must hold exactly the vaults this
+  deletion purges, and its `leftVaults` exactly the vaults whose membership it drops, compared as sets: what the
+  preview's two lists would hold at that moment. Otherwise the whole deletion is refused with
+  `409 account_delete_vaults_changed {vaultIds}`, and nothing is deleted. `vaultIds` names, in sorted order, each vault
+  that a list of the body names and the deletion does not purge or drop as that list says, and each that it purges or
+  drops and the matching list does not name: all of them, or the first 1,000 where there are more. Each is an id the
+  body sent, or a vault that one of the preview's two lists would name. The refusal says that the deletion would now
+  purge or drop other vaults than the body named, for example because a vault was made, joined, left or handed over
+  since the preview, on this device or another. A client then plans the deletion again from a fresh preview, shows the
+  person the new plan and asks again, unless something now stands in the way. Unlike after
+  `409 account_delete_log_stale`, it MUST NOT send the deletion again on its own. It goes by the code alone and takes
+  nothing from `vaultIds`, which may be cut.
 
   **The leaves.** Inside the transaction, after the refusal rules, the server appends the leaves under §10.3's checks,
   **exempt from every rate bucket**, before it removes the grants. A missing, stale or invalid leave — any refusal
@@ -3374,31 +3449,47 @@ then delete) and version-checked. Table `retired_ids` (below; spec 02 §5).
   memory-hard verify, and each reauth route is another password guess for a session holder); a request carrying a
   code also draws on `totp_verify` (§2), per device as well. Kept per account, as it was before 2026-11-17,
   five requests an hour from a held session kept the owner from deleting the account. **A refusal over
-  a moved log costs the person nothing, and the ceiling keeps every try** (rules of 2026-11-17): on
-  `409 account_delete_log_stale` the server gives back what the deletion drew from the device's
+  a moved log, or over vaults that are not the ones the body named, costs the person nothing, and the
+  ceiling keeps every try** (rules of 2026-11-17, which the server keeps since 2026-11-18; for the
+  named vaults since 2026-12-27): on `409 account_delete_log_stale` and on
+  `409 account_delete_vaults_changed` the server gives back what the deletion drew from the device's
   budgets (its own and the code's), since nothing about the person was decided; a give-back works
   once for a draw. The account's ceiling for deletions (20 an hour) is drawn before the password is
   judged and is never given back, whatever the refusal, so past it a try is `429` before the
-  password is checked: a caller can produce that refusal at will (by leaving a
-  leaf out), and without a draw that stays, a caller with the right password could send it without
-  end, each try running the password's hash, and keep the server's hashing permits busy for
-  everyone's sign-in. The same holds for every give-back the server has: something that is not given
-  back always stands in front of the expensive work. The server keeps this since 2026-11-18.
+  password is checked: a caller can produce either refusal at will (by leaving a leaf out, or by
+  naming vaults the account does not hold), and without a draw that stays, a caller with the right
+  password could send such tries without end, each running the password's hash, and keep the
+  server's hashing permits busy for everyone's sign-in. The same holds for every give-back the
+  server has: something that is not given back always stands in front of the expensive work.
 
   **Client duties.** Before the request: show what is deleted and left (the preview), any blockers with a way to resolve
   them, and require the typed address, the master password (derived through the client's fenced reauth, so a wrong one
   is caught locally), the leaves (one per `memberships` entry, built at its served head), and the code when
   `totpRequired` — or once the server answers `totp_code_required` (TOTP enrolled
-  after the preview was fetched): the client then asks for the code rather than leaving no way to send one. On `200`:
+  after the preview was fetched): the client then asks for the code rather than leaving no way to send one. **The yes
+  stands for the vaults the page named, and for no others.** The client reads the preview again before it signs the leaves,
+  at the first request and at every retry after `409 account_delete_log_stale`. Where `deletedVaults` or `leftVaults` holds
+  another vault than the page showed, or lacks one, it signs and sends nothing more of the deletion: it shows the new
+  preview and asks again, unless something now stands in the way. A vault
+  of `memberships` that `leftVaults` lacks counts as one of `leftVaults`: no leave is signed for a vault the page did not
+  show. After two answers the client also reads the preview again: where a code is needed, and where something stands in the
+  way. If the account can be deleted then, with other vaults than the page showed, the client says that the question
+  changed. The request goes with fresh leaves and the two lists the page showed, never those of a later read. On
+  `409 account_delete_vaults_changed` the client reads the preview once more and shows it, asks again unless something now
+  stands in the way, and never sends the deletion again without a new yes. On `200`:
   wipe this device's state for the account — session and tokens, the offline cache, every device-local record keyed by
   the userId — **including the spec 01 §5 self-identity records** (the userId-keyed pin, and the email binding when it
   names that userId), then land signed out. A transport failure, no answer within the client's deadline (the web client
   gives the request 60 s), any `5xx`, or a reply that is not the server's JSON (a proxy's error page; a `200` without
   `deletedAt`) leaves the outcome unknown — the transaction may have committed — and MUST NOT be reported as either
-  success or failure; the client offers to check (the preview answers `200` while the account exists). A session end
+  success or failure; the client offers to check (the preview answers `200` while the account exists). Where the client
+  locked, or the session ended, while the request was out, a refusal that does not prove that nothing was deleted
+  (a `401`, for example) leaves the outcome unknown too: an earlier copy of the same request may have deleted the
+  account. A session end
   that arrives while the request is in flight (the `revoked` frame the deletion itself sends, a refused refresh) is held
   until the request settles — so it cannot land the client signed out before it knows the outcome — and is then always
-  acted on, never dropped: after a refusal it is an ordinary sign-out; after an unknown outcome it was most likely the
+  acted on, never dropped: after a refusal that proves that nothing was deleted it is an ordinary sign-out; after an
+  unknown outcome it was most likely the
   deletion's own, and the client signs out offering to forget the account on that device (the same wipe as after a
   `200`) or to sign in and check. Any OTHER session end after an unknown outcome — a `401` on the check or on a retry, a
   revocation that lands later — MUST NOT be read as the deletion: the operator's revocation or disable, a recovery and a
@@ -3466,9 +3557,19 @@ then delete) and version-checked. Table `retired_ids` (below; spec 02 §5).
   reads every key and every value of both stores. After an unknown outcome it offers the forgetting behind a
   confirmation that counts exactly the signed changes it removes (every held change the device keeps for the account,
   also one its index does not name; an index entry with no record holds nothing to send and is not counted), the
-  signed changes to shared vaults that waited among them, and a changed count makes a new confirmation; it closes the
-  copy before it removes them; the vaults' trust records stay, and the request to end the session is made once. Both
-  apps draw that forgetting since 2026-11-19, on the deletion's screen, the lock screen and the first screen, in two
+  signed changes to shared vaults that waited among them. Where other changes wait by the time of the yes than those it
+  counted, also at the same number, the confirmation is asked anew. It removes
+  everything that it counted as lost first, before the session and its keys go: those signed changes, all in one write,
+  then the copy with what waits in it and beside it, then the caught logins. The vaults' trust records stay, and the
+  request to end the session is made once. "Forget this server" and the forgetting of an earlier account also remove
+  first what their questions counted as lost (since 2026-12-25). Among what "Forget this server" counts are the signed
+  changes of an account that signed out on this device, where nothing else here still names that account. Once all of
+  this has gone, no later sign-in sends any of it, wherever the app stops. Where the device cannot make one of these
+  removals, the forgetting stops there: the server and the account stay known on this device, a vault open at that server
+  is locked, and the app says that not everything could be deleted. What it still has to tell the person about the account
+  goes only with the end itself. Caught logins that cannot be read just then stop no forgetting: while that is so, they
+  stay, sealed, for their own account's next sign-in on this device.
+  Both apps draw that forgetting since 2026-11-19, on the deletion's screen, the lock screen and the first screen, in two
   steps of equal weight, neither the default nor bound to a key: the second step is only for the very offer that was
   asked, is closed at a lock, at a change of screen and whenever the shared code hands a new offer (with its count), and
   the forgetting comes only from the person's own tap or click on it, never tried again. The web client
@@ -3497,13 +3598,16 @@ then delete) and version-checked. Table `retired_ids` (below; spec 02 §5).
   session's mark no longer carries the server's address; a deleted account's copy is no longer deleted twice; both
   apps draw the forgetting after an unknown outcome.
 
-**Errors:** `confirm_email_mismatch`, `totp_code_required`, `bad_totp_code`, `bad_leaves`, `at_ahead` (400);
-`reauth_failed`, `totp_enrollment_required` (403); `credential_changed` (401); `account_delete_blocked` (409, with
-`blockers`); `account_delete_log_stale` (409, with `vaultIds`); `rate_limited` (429); `upgrade_required` (426). **Audit
-types:** `account_delete`, `account_delete_denied`, `account_delete_reauth_fail`, `account_delete_stale` (a deletion
-refused `409 account_delete_log_stale`: one record per account per hour, never one per refused request, meta
-`vaults=<how many vaults the refusal named>`; §8). The account's security records kept and pseudonymised at its
-deletion include `login_wait`, `reauth_wait`, `totp_verify_wait` and `account_delete_stale` (2026-11-18).
+**Errors:** `confirm_email_mismatch`, `totp_code_required`, `bad_totp_code`, `bad_leaves`, `at_ahead`, `bad_request`
+(400); `reauth_failed`, `totp_enrollment_required` (403); `credential_changed` (401); `account_delete_blocked` (409,
+with `blockers`); `account_delete_log_stale` (409, with `vaultIds`); `account_delete_vaults_changed` (409, with
+`vaultIds`); `rate_limited` (429); `upgrade_required` (426). **Audit types:** `account_delete`,
+`account_delete_denied`, `account_delete_reauth_fail`, `account_delete_stale` (a deletion refused
+`409 account_delete_log_stale` or `409 account_delete_vaults_changed`: one record per account per hour for the two
+together, never one per refused request, meta `vaults=<how many vaults the refusal named>` for the first and
+`vaults_changed=<how many ids the refusal named, at most 1,000>` for the second; §8). The account's security records
+kept and pseudonymised at its deletion include `login_wait`, `reauth_wait`, `totp_verify_wait` and
+`account_delete_stale` (2026-11-18).
 
 ## 14. Sign-up, registration, cap and quotas
 
@@ -3721,8 +3825,11 @@ request that lands exactly on the limit is accepted.
   - an update: its whole new length, since the stored content becomes a kept version, less any version that leaves
     the history past the ten kept. A put that makes the item longer is refused past the limit. A put that shrinks or
     keeps an item's size is never refused: where it would pass the limit, the server first removes that item's own
-    oldest kept versions, as many as it takes, never the item's newest kept version (the content the put replaces) and
-    nothing of another item; where even that does not make room, the put is taken all the same;
+    oldest kept versions, as many as it takes, never the item's newest kept version (the content the put replaces),
+    never a version whose next newer one carried the conflict mark (section 4: it is still owed a copy; for the newest
+    kept version, that next newer one is the stored row the put replaces), never a version that carried the mark
+    itself (so the version below it stays at every later put, not only at the next), and nothing of another item;
+    where even that does not make room, the put is taken all the same;
   - a delete: nothing; the item's content becomes a kept version (less any version that leaves the history);
   - an upload: its body length less 24;
   - an `accept` (§10.3): all of the vault's live items, kept versions and attachments;

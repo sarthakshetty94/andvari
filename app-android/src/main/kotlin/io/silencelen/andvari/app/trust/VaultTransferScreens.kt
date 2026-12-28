@@ -17,7 +17,6 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import io.silencelen.andvari.core.app.CopyKey
 import androidx.compose.foundation.layout.Arrangement
@@ -216,8 +215,13 @@ private fun Buckets(buckets: List<ImportBucketView>) {
 internal fun ImportDialog(c: VaultContent, state: ContentState, v: CsvImportView) {
     val scope = rememberCoroutineScope()
     val canRun = importCanRun(v)
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = { if (!v.busy) c.closeImport() },
+    // Once a line tells how the import stopped or ended, every way out of the dialog waits until it has stood for a second. A
+    // tap beside the dialog doesn't close it then: the dialog reports such a tap without saying when the finger landed.
+    val told = if (v.busy) null else v.error ?: v.done
+    val leave = rememberSteadyPress(told)
+    AlertDialog(
+        onDismissRequest = { if (!v.busy) leave.press { c.closeImport() } },
+        closesFromBeside = told == null,
         title = { Say(UiText.ph(Placeholder.IMPORT_CSV)) },
         text = {
             val plan = rememberScrollState()
@@ -227,10 +231,15 @@ internal fun ImportDialog(c: VaultContent, state: ContentState, v: CsvImportView
             if (canRun) {
                 TextButton(onClick = { scope.launchOvertakable { c.confirmImport() } }, enabled = !v.busy && canSave(state) && v.toImport > 0) { Say(UiText.ph(importRunLabel(v))) }
             } else {
-                TextButton(onClick = { c.closeImport() }) { Say(UiText.ph(Placeholder.CLOSE)) }
+                key(leave) { TextButton(onClick = { leave.press { c.closeImport() } }, modifier = leave.place) { Say(UiText.ph(Placeholder.CLOSE)) } }
             }
         },
-        dismissButton = if (canRun) ({ TextButton(onClick = { c.closeImport() }, enabled = !v.busy) { Say(CopyKey.CANCEL) } }) else null,
+        dismissButton = if (canRun) {
+            // A button of its own for each such line: a finger that was on the one before leaves this one alone.
+            { key(leave) { TextButton(onClick = { leave.press { c.closeImport() } }, enabled = !v.busy, modifier = leave.place) { Say(CopyKey.CANCEL) } } }
+        } else {
+            null
+        },
     )
 }
 
@@ -402,8 +411,14 @@ internal fun ExportPanel(c: VaultContent, v: ExportView, copyStopped: Boolean = 
     val idle = !v.busy && !writing
     val stop = refusedBeforePick?.let { UiText.Plain(it) }
         ?: ended?.takeIf { v.error != null || it == ExportEnd.FAILED_NOT_CLEARED }?.let { exportEndLine(it, v.kind) }?.let { UiText.ph(it) }
+    // From each end on, every way out of the dialog waits until its line has stood for a second. The same holds where the
+    // dialog comes up with such a line in it, as in an activity made anew. A tap beside the dialog doesn't close it from
+    // then on.
+    val told = ends.takeIf { it > 0 || stop != null || v.error != null || v.done != null }
+    val leave = rememberSteadyPress(told)
     AlertDialog(
-        onDismissRequest = { if (idle) c.closeExport() },
+        onDismissRequest = { if (idle) leave.press { c.closeExport() } },
+        closesFromBeside = told == null,
         title = { Say(UiText.ph(if (v.kind == ExportKind.CSV) Placeholder.EXPORT_CSV else Placeholder.EXPORT_BACKUP)) },
         text = {
             val column = rememberScrollState()
@@ -421,7 +436,8 @@ internal fun ExportPanel(c: VaultContent, v: ExportView, copyStopped: Boolean = 
                 if (refusedBeforePick != null) ends++
             }) { Say(UiText.ph(Placeholder.EXPORT_CHOOSE_PLACE)) }
         },
-        dismissButton = { TextButton(enabled = idle, onClick = { c.closeExport() }) { Say(CopyKey.CANCEL) } },
+        // A button of its own for each end: a finger that was on the one before leaves this one alone.
+        dismissButton = { key(leave) { TextButton(enabled = idle, onClick = { leave.press { c.closeExport() } }, modifier = leave.place) { Say(CopyKey.CANCEL) } } },
     )
 }
 
@@ -791,8 +807,8 @@ internal enum class ExportWrite {
 
 /**
  * [writeAndCheck] from a file, for a streamed backup: [source] (ciphertext only) is written once through [open] in runs
- * of 1 MiB, read back through [readBack] and compared run by run (never more than its length plus one byte); [delete]
- * cleans up after a write or a comparison that failed. Blocking: call it off the main thread.
+ * of 1 MiB, put on the disk ([putOnDisk]), read back through [readBack] and compared run by run (never more than its length
+ * plus one byte); [delete] cleans up after a write or a comparison that failed. Blocking: call it off the main thread.
  */
 internal fun writeAndCheckFrom(open: () -> OutputStream?, readBack: () -> InputStream?, delete: () -> Unit, source: io.silencelen.andvari.core.client.BackupSource): ExportWrite {
     val out = runCatching { open() }.getOrNull() ?: return ExportWrite.NOT_OPENED
@@ -804,6 +820,7 @@ internal fun writeAndCheckFrom(open: () -> OutputStream?, readBack: () -> InputS
                 o.write(source.read(at, n))
                 at += n
             }
+            putOnDisk(o)
         }
     }
     if (wrote.isFailure) {
@@ -841,15 +858,21 @@ private fun sameAs(input: InputStream, source: io.silencelen.andvari.core.client
 private const val COPY_RUN = 1024 * 1024
 
 /**
- * Write [bytes] once through [open], read them back through [readBack] (never more than their own length plus one)
- * and compare; [delete] cleans up after a write or a comparison that failed (the export writes only into an empty
- * document, and its clean-up empties that document and removes it only once it holds nothing). Blocking: call it off
- * the main thread.
+ * Write [bytes] once through [open], put them on the disk ([putOnDisk]), read them back through [readBack] (never more than
+ * their own length plus one) and compare; [delete] cleans up after a write or a comparison that failed (the export writes
+ * only into an empty document, and its clean-up empties that document and removes it only once it holds nothing). Blocking:
+ * call it off the main thread.
  * The read-back copy is zeroed; [bytes] are the caller's to zero.
  */
 internal fun writeAndCheck(open: () -> OutputStream?, readBack: () -> InputStream?, delete: () -> Unit, bytes: ByteArray): ExportWrite {
     val out = runCatching { open() }.getOrNull() ?: return ExportWrite.NOT_OPENED
-    if (runCatching { out.use { it.write(bytes) } }.isFailure) {
+    val wrote = runCatching {
+        out.use {
+            it.write(bytes)
+            putOnDisk(it)
+        }
+    }
+    if (wrote.isFailure) {
         delete()
         return ExportWrite.NOT_WRITTEN
     }

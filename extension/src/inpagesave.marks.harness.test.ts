@@ -133,7 +133,7 @@ const CARD: Case = {
     assert.equal(r?.ok, true, "rig: the card was captured");
     assert.ok(r.pending, "rig: the worker holds it as a pending card save");
     await settle(40);
-    return undefined;
+    return typeof r.pending?.seq === "number" ? r.pending.seq : undefined;
   },
   popupResolve: async (made, action) => {
     const v = await read(made.w, "pendingCardSaveView");
@@ -142,8 +142,8 @@ const CARD: Case = {
     const r = await made.w.popup({ type: "resolvePendingCardSave", action, windowId: WINDOW, ...(seq !== undefined ? { seq } : {}) });
     assert.equal(r?.ok, true, `rig: the popup's card ${action} of the view it showed: ${JSON.stringify(r)}`);
   },
-  pageDismiss: async (made) => {
-    const r = await made.w.page({ type: "resolvePendingCardSave", action: "dismiss" }, CARD_TAB, SITE);
+  pageDismiss: async (made, seq) => {
+    const r = await made.w.page({ type: "resolvePendingCardSave", action: "dismiss", ...(seq !== undefined ? { seq } : {}) }, CARD_TAB, SITE);
     assert.equal(r?.ok, true, `rig: the page's card Not now: ${JSON.stringify(r)}`);
   },
 };

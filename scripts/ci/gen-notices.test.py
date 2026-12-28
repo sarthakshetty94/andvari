@@ -194,6 +194,16 @@ class ModuleRows(CacheCase):
         self.assertEqual([r[0] for r in n.sections["Section"]], ["com.goterl:lazysodium-java:9.0"])
 
 
+class LookAlikeCharacters(unittest.TestCase):
+    def test_their_licence_is_listed_as_missing_where_no_source_has_its_text(self):
+        self.addCleanup(setattr, gn, "fallback_sources", gn.fallback_sources)
+        gn.fallback_sources = lambda: iter(())
+        n = gn.Notices()
+        gn.add_look_alike_characters(n)
+        _, _, missing = gn.licence_texts(n)
+        self.assertIn("Unicode-3.0", missing)
+
+
 class TextsOnce(unittest.TestCase):
     def test_a_text_two_packages_share_is_written_once(self):
         files = {"a@1.0": [("LICENSE", "Copyright A\n\n" + MIT_BODY)], "b@1.0": [("LICENSE", "Copyright A\n" + MIT_BODY)]}

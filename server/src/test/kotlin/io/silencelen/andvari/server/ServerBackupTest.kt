@@ -143,6 +143,24 @@ class ServerBackupTest {
     }
 
     /**
+     * A live database that holds a trigger, which the server's next start would refuse ([SchemaGuard.foreignAtOpening]):
+     * the run is refused at the database, in this command's own words, naming the trigger, and makes no backup folder.
+     */
+    @Test
+    fun aLiveDatabaseWithATrigger_isRefusedAtTheDatabase_andNoBackupFolderIsMade() {
+        val s = heldServer()
+        assertFalse(exists(s.backup), "precondition: there is no backup folder yet")
+        connect(s.db).use {
+            it.exec("CREATE TRIGGER own_trigger AFTER INSERT ON item_unheld_deletes BEGIN SELECT 1; END")
+        }
+        val line = assertStoppedAt(Step.DATABASE, backup(s))
+        assertTrue("holds something that this version of andvari doesn't know" in line, "the line says what the database holds: $line")
+        assertTrue("trigger own_trigger" in line, "the line names the trigger: $line")
+        assertTrue("No snapshot was taken." in line, "the line says that no snapshot was taken: $line")
+        assertFalse(exists(s.backup), "no backup folder was made")
+    }
+
+    /**
      * A put-back snapshot (rollback mode) with the replaced database's write-ahead file still beside it, which the
      * server's start refuses. The run refuses before anything opens the file, with the one plain line of a header that does
      * not say write-ahead mode; the put-back file and the write-ahead file keep their bytes, and the snapshots are

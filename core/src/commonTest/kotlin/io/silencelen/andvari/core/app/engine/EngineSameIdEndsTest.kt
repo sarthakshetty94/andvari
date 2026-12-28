@@ -169,7 +169,7 @@ class EngineSameIdEndsTest {
     private inline fun <reified T : EntryScreen> EngineAppApi.at(): T = assertIs<T>(snapshot.entry, "on ${snapshot.entry}")
 
     private suspend fun register(a: EngineAppApi, address: String, email: String): String {
-        (a.snapshot.entry as? EntryScreen.FirstRun)?.let { if (it.accountDeleted != null) a.entry.dismissNotice(it) }
+        (a.snapshot.entry as? EntryScreen.FirstRun)?.let { if (it.accountDeleted != null) a.entry.dismissAccountDeletedNotice(it) }
         a.entry.openOwnServer(a.at())
         assertEquals(ServerResult.DONE, a.entry.submitServerAddress(a.at(), address))
         (a.snapshot.entry as? EntryScreen.TrustGate)?.let { assertEquals(ServerResult.DONE, a.entry.confirmTrustGate(it)) }
@@ -187,7 +187,7 @@ class EngineSameIdEndsTest {
     }
 
     private suspend fun signInAt(a: EngineAppApi, origin: String, email: String): SignInAnswer {
-        (a.snapshot.entry as? EntryScreen.FirstRun)?.let { if (it.accountDeleted != null) a.entry.dismissNotice(it) }
+        (a.snapshot.entry as? EntryScreen.FirstRun)?.let { if (it.accountDeleted != null) a.entry.dismissAccountDeletedNotice(it) }
         if (a.snapshot.entry !is EntryScreen.SignIn) {
             a.entry.openSignIn(a.at())
             a.entry.openPasswordSignIn(a.at())

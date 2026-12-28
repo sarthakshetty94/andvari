@@ -160,7 +160,7 @@ fun Route.deviceRoutes(s: Services) {
         if (req.expiresAt <= nowMs) badRequest(WireErrors.BAD_EXPIRY)
         val stored = minOf(req.expiresAt, nowMs + DeviceLinks.STATE_TTL_MS)
         val principal = p
-        s.db.tx { c ->
+        sessionTx { c ->
             if (c.queryOne("SELECT 1 FROM device_links WHERE linkId=?", linkId) { 1 } != null) conflict(WireErrors.LINK_ID_TAKEN)
             c.exec("DELETE FROM device_link_kems WHERE linkId IN (SELECT linkId FROM device_links WHERE userId=?)", principal.userId)
             c.exec("DELETE FROM device_links WHERE userId=?", principal.userId)
@@ -219,7 +219,7 @@ fun Route.deviceRoutes(s: Services) {
         Grammar.requireB64_32(req.nonceE, "nonceE")
         Grammar.requireHex64(req.proofHash, "proofHash")
         val principal = p
-        s.db.tx { c ->
+        sessionTx { c ->
             val r = DeviceLinks.own(c, linkId, principal.userId, principal.deviceId, now)
             if (r.state != DeviceLinkState.CLAIMED || r.nonceE != null) conflict(WireErrors.LINK_STATE)
             c.exec("UPDATE device_links SET nonceE=?, proofHash=? WHERE linkId=? AND nonceE IS NULL", req.nonceE, req.proofHash, linkId)
@@ -278,7 +278,7 @@ fun Route.deviceRoutes(s: Services) {
         Grammar.requireB64(req.inner, "inner", DeviceLinks.INNER_MAX)
         Grammar.requireB64_32(req.approveMac, "approveMac")
         val principal = p
-        s.db.tx { c ->
+        sessionTx { c ->
             // Only the device that created the link approves (§16.6: E's session); another device of the
             // same account sees no such link, exactly as another account would.
             val r = DeviceLinks.own(c, linkId, principal.userId, principal.deviceId, now)
@@ -411,7 +411,7 @@ fun Route.deviceRoutes(s: Services) {
         val target = param("deviceId").takeIf { WireGrammar.isUuid(it) } ?: notFound(WireErrors.NO_SUCH_DEVICE)
         val principal = p
         if (target == principal.deviceId) badRequest(WireErrors.CANNOT_TARGET_SELF)
-        s.db.tx { c ->
+        sessionTx { c ->
             c.queryOne("SELECT 1 FROM devices WHERE deviceId=? AND userId=?", target, principal.userId) { true } ?: notFound(WireErrors.NO_SUCH_DEVICE)
             val removed = MailDevices.of(c, target) ?: "a device"
             s.sessions.revokeDevice(c, target)
@@ -429,7 +429,7 @@ fun Route.deviceRoutes(s: Services) {
     api(WireRoute.REQUIRE_LINK, s) {
         val req = decodeOf<RequireLinkPut>(proofBody().body)
         val principal = p
-        s.db.tx { c ->
+        sessionTx { c ->
             c.exec("UPDATE users SET requireLink=? WHERE userId=?", req.enabled, principal.userId)
             s.audit.on(c, "require_link_set", principal.userId, principal.deviceId, ip, "enabled=${req.enabled}")
         }

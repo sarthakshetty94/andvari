@@ -982,6 +982,10 @@ export function showSaveBanner(
   });
 }
 
+/** The question about a card, in parts: whether to save a new one, or to update the saved one that it names. */
+export const cardOfferParts = (pending: PendingCardSave): OfferPart[] =>
+  pending.updatesItemId ? slotParts(T.UPDATE_CARD_OFFER, pending.updatesItemName ?? pending.cardSubtitle, pending.cardSubtitle) : slotParts(T.SAVE_CARD_OFFER, pending.cardSubtitle);
+
 /** G2 save-card offer (design 2026-07-23 §G2). Shows ONLY the masked `cardSubtitle` ("Visa
  *  ••4242") — never the PAN/expiry/CVV (the raw values stay in the SW's pendingCardSave slot).
  *  Mirrors showSaveBanner's structure; onSave resolves to the honest result line. */
@@ -991,13 +995,7 @@ export function showCardSaveBanner(
   onDismiss: () => void,
 ): void {
   offerBanner({
-    buildMsg: (msg) =>
-      appendParts(
-        msg,
-        pending.updatesItemId
-          ? slotParts(T.UPDATE_CARD_OFFER, pending.updatesItemName ?? pending.cardSubtitle, pending.cardSubtitle)
-          : slotParts(T.SAVE_CARD_OFFER, pending.cardSubtitle),
-      ),
+    buildMsg: (msg) => appendParts(msg, cardOfferParts(pending)),
     primaryLabel: pending.updatesItemId ? T.UPDATE : T.SAVE,
     ghostLabel: T.NOT_NOW,
     idleMs: 30_000,

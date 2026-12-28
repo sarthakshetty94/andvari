@@ -14,6 +14,7 @@ import {
   RECOVERY_UNSIGNED_BODY,
   RECOVERY_UNSIGNED_TITLE,
 } from "./copy";
+import { shownName } from "./itemtext";
 import { Announcer } from "./Msg";
 
 export interface RecoveryChoiceValue {
@@ -43,7 +44,7 @@ export function recoveryChoiceReady(v: RecoveryChoiceValue | null, offer: Operat
  */
 export function RecoveryChoice({ offer, value, onChange, hasKit = false }: { offer: OperatorOffer | null; value: RecoveryChoiceValue | null; onChange: (v: RecoveryChoiceValue) => void; hasKit?: boolean }) {
   const onlyMeDetail = hasKit ? RECOVERY_ONLY_ME_DETAIL_HAS_KIT : RECOVERY_ONLY_ME_DETAIL;
-  const name = offer === null ? "" : (decodeName(offer.name) ?? offer.origin);
+  const name = offer === null ? "" : shownName(decodeName(offer.name) ?? "") || offer.origin;
   const fill = (s: string) => s.replace("{instance name}", name).replace("{name}", name).replace("{origin}", offer?.origin ?? "");
   return (
     <fieldset className="recovery-choice">

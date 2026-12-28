@@ -1,11 +1,11 @@
 package io.silencelen.andvari.desktop.trust
 
-import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.silencelen.andvari.core.app.CopyKey
+import io.silencelen.andvari.core.client.renameOnDisk
 import io.silencelen.andvari.desktop.SaveTarget
 import java.awt.FileDialog
 import java.awt.Frame
@@ -276,12 +276,19 @@ internal enum class ExportWrite {
 
 /**
  * Write [bytes] once through [open], read them back through [readBack] (never more than their own length plus one)
- * and compare; [delete] removes a file that failed the write or the comparison (the Android app's, unchanged).
+ * and compare; [delete] removes a file that failed the write or the comparison. The file is on the disk before it is read
+ * back; if the disk doesn't take it, the write has failed.
  * Blocking: call it off the UI thread. The read-back copy is zeroed; [bytes] are the caller's to zero.
  */
 internal fun writeAndCheck(open: () -> OutputStream?, readBack: () -> InputStream?, delete: () -> Unit, bytes: ByteArray): ExportWrite {
     val out = runCatching { open() }.getOrNull() ?: return ExportWrite.NOT_OPENED
-    if (runCatching { out.use { it.write(bytes) } }.isFailure) {
+    val written = runCatching {
+        out.use {
+            it.write(bytes)
+            if (it is FileOutputStream) it.fd.sync()
+        }
+    }
+    if (written.isFailure) {
         delete()
         return ExportWrite.NOT_WRITTEN
     }
@@ -302,8 +309,9 @@ internal class FileWritten(val result: ExportWrite, val keptAs: String? = null)
  * The desktop's write to a file the person picked ([dest]), the old app's discipline (spec 07 §2.6): the bytes go once
  * into an owner-only file beside [dest] ([writeAndCheck]: read back and compared, removed if they differ), and only a
  * checked copy is moved over [dest], atomically where the file system can. A file already at [dest] is therefore never
- * touched until a checked replacement exists. If the move itself fails, the checked copy is kept beside it under a name
- * of its own ([FileWritten.keptAs]): on the non-atomic fallback [dest] may already be gone, and it can be the only copy.
+ * touched until a checked replacement is on the disk. The disk is asked to take the move, too, before the file counts as
+ * saved ([renameOnDisk]). If the move itself fails, the checked copy is kept beside it under a name of its own
+ * ([FileWritten.keptAs]): on the non-atomic fallback [dest] may already be gone, and it can be the only copy.
  * Blocking: call it off the UI thread. [bytes] are the caller's to zero.
  */
 internal fun writeVerified(
@@ -335,6 +343,7 @@ internal fun writeVerified(
         // network share) cannot carry it; that is logged, and the file stays saved.
         TempsDeletedAtExit.forget(tmp)
         if (!SavedFileMarks.mark(dest)) io.silencelen.andvari.desktop.DesktopDiagnostics.log("a saved file could not be marked as from the web (Zone.Identifier)")
+        renameOnDisk(dest)
         FileWritten(ExportWrite.SAVED)
     } catch (e: Exception) {
         // The checked copy is kept under a name of its own; where even that rename fails, under its temporary name. Either
@@ -342,6 +351,7 @@ internal fun writeVerified(
         val survivor = survivorOf(dest)
         val kept = runCatching { Files.move(tmp.toPath(), survivor.toPath()); survivor }.getOrDefault(tmp)
         TempsDeletedAtExit.forget(tmp)
+        renameOnDisk(kept)
         FileWritten(ExportWrite.NOT_WRITTEN, kept.name)
     }
 }
@@ -349,9 +359,10 @@ internal fun writeVerified(
 /**
  * The last step of [writeVerified] for a file already written and checked elsewhere (the streamed backup's own file,
  * made beside [dest] and on [TempsDeletedAtExit]): moved over [dest], atomically where the file system can; the only way
- * a file appears under the chosen name. If the move fails, the checked copy is kept beside it under a name of its own
- * ([FileWritten.keptAs]), taken off the exit's list. The same steps as [writeVerified]'s tail (pinned there by
- * RegressionPins0262Test); keep the two in step.
+ * a file appears under the chosen name. The file is on the disk before it is checked ([BackupBeside.container]), and the
+ * disk is asked to take the move before the backup counts as saved. If the move fails, the checked copy is kept beside it
+ * under a name of its own ([FileWritten.keptAs]), taken off the exit's list. The same steps as [writeVerified]'s tail
+ * (pinned there by RegressionPins0262Test); keep the two in step.
  */
 internal fun moveIntoPlace(
     tmp: File,
@@ -368,6 +379,7 @@ internal fun moveIntoPlace(
         // network share) cannot carry it; that is logged, and the file stays saved.
         TempsDeletedAtExit.forget(tmp)
         if (!SavedFileMarks.mark(dest)) io.silencelen.andvari.desktop.DesktopDiagnostics.log("a saved file could not be marked as from the web (Zone.Identifier)")
+        renameOnDisk(dest)
         FileWritten(ExportWrite.SAVED)
     } catch (e: Exception) {
         // The checked copy is kept under a name of its own; where even that rename fails, under its temporary name. Either
@@ -375,6 +387,7 @@ internal fun moveIntoPlace(
         val survivor = survivorOf(dest)
         val kept = runCatching { Files.move(tmp.toPath(), survivor.toPath()); survivor }.getOrDefault(tmp)
         TempsDeletedAtExit.forget(tmp)
+        renameOnDisk(kept)
         FileWritten(ExportWrite.NOT_WRITTEN, kept.name)
     }
 }
@@ -387,12 +400,13 @@ internal fun moveIntoPlace(
  * ends removes it. Only [moveIntoPlace] puts the checked backup under the chosen name.
  */
 internal class BackupBeside(private val dir: File) : io.silencelen.andvari.core.client.BackupPlaces {
-    override fun parts(): io.silencelen.andvari.core.client.BackupScratch = made(PARTS_PREFIX)
+    override fun parts(): io.silencelen.andvari.core.client.BackupScratch = made(PARTS_PREFIX, kept = false)
 
-    override fun container(): io.silencelen.andvari.core.client.BackupScratch = made(CONTAINER_PREFIX)
+    /** The backup itself, which takes the chosen name once it is checked. It is on the disk before that check. */
+    override fun container(): io.silencelen.andvari.core.client.BackupScratch = made(CONTAINER_PREFIX, kept = true)
 
-    private fun made(prefix: String): Made {
-        val f = io.silencelen.andvari.core.client.FileBackupScratch.create(dir, prefix)
+    private fun made(prefix: String, kept: Boolean): Made {
+        val f = io.silencelen.andvari.core.client.FileBackupScratch.create(dir, prefix, kept)
         TempsDeletedAtExit.add(f.file)
         return Made(f)
     }

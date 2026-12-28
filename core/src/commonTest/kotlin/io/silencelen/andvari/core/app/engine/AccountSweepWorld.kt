@@ -56,6 +56,17 @@ internal class SweepFiles : VaultCacheFiles {
         caches.remove(fileName)
         return true
     }
+
+    /** As a platform's check of its files: a copy may be at rest where a file of that name was made and not deleted since. */
+    override fun copyMayBeAtRest(fileName: String): Boolean? = fileName in caches
+
+    /** As a platform reads the mark of a stop: without opening or making a file, so a name with no file reads false. */
+    override fun stopMarked(fileName: String, userId: String): Boolean? =
+        if (fileName in caches) super.stopMarked(fileName, userId) else false
+
+    /** As a platform reads the changes that wait in a file: without opening or making one, so a name with no file reads false. */
+    override fun holdsUnsent(fileName: String, userId: String): Boolean? =
+        if (fileName in caches) super.holdsUnsent(fileName, userId) else false
 }
 
 /**
@@ -203,7 +214,7 @@ internal class SweepSteps(val crypto: CryptoProvider) {
     inline fun <reified T : EntryScreen> at(a: EngineAppApi): T = assertIs<T>(a.snapshot.entry, "on ${a.snapshot.entry}")
 
     private fun dismiss(a: EngineAppApi) {
-        (a.snapshot.entry as? EntryScreen.FirstRun)?.let { if (it.accountDeleted != null) a.entry.dismissNotice(it) }
+        (a.snapshot.entry as? EntryScreen.FirstRun)?.let { if (it.accountDeleted != null) a.entry.dismissAccountDeletedNotice(it) }
     }
 
     suspend fun registerKeepingKit(a: EngineAppApi, address: String, email: String): Pair<String, KitDocument> {

@@ -186,17 +186,17 @@ private class OtherBed(held: Boolean, waiting: Boolean = held, stopped: Boolean 
     /** The question's lines as drawn, in order: (id, text shown, look). */
     fun lines(list: IphoneRowList = list()): List<IphoneRow.Line> = all(list).filterIsInstance<IphoneRow.Line>().filter { it.id.startsWith(LINE) }
 
-    /** The rows hold exactly [check]'s lines, in the engine's order, in the error look, between the address and the yes. */
+    /** The rows hold exactly [check]'s lines, in the engine's order, in the plain look, between the address and the yes. */
     fun drawsLinesOf(check: ForgetServerCheck, what: String) {
         val l = list()
-        val want = listOfNotNull(check.restoredLine, check.countLine)
+        val want = listOfNotNull(check.restoredLine, check.countLine, check.heldLine)
         val lineIds = want.indices.map { LINE + (it + 1) }
         assertEquals(listOf(TITLE, ORIGIN) + lineIds + listOf(YES, CANCEL), ids(l), "$what: the open question's rows")
         val drawn = lines(l)
         assertEquals(want.size, drawn.size, "$what: one row per line of the check")
         want.forEachIndexed { i, line ->
             assertEquals(IphoneText.of(line).shown(), drawn[i].text.shown(), "$what: line ${i + 1} as the check gives it")
-            assertEquals(IphoneLineLook.ERROR, drawn[i].look, "$what: line ${i + 1} in the error look")
+            assertEquals(IphoneLineLook.PLAIN, drawn[i].look, "$what: line ${i + 1} in the plain look")
         }
     }
 
@@ -285,7 +285,7 @@ class IphoneForgetOtherServerCheckTest {
         val line = assertNotNull(check.countLine, "the bed: the check gives a line for it")
         b.open()
         b.drawsLinesOf(check, "a count not told")
-        assertEquals(IphoneText.of(line).shown(), b.lines().last().text.shown(), "the check's own line for it")
+        assertEquals(IphoneText.of(line).shown(), b.lines().first().text.shown(), "the check's own line for it")
         b.crashes.none()
     }
 

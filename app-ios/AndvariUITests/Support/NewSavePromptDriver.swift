@@ -98,7 +98,16 @@ extension UITestCase {
         let before = newSavePromptQueueFiles()
         openInSafari(Fixture.siteOrigin + "/" + page, heading: heading)
         typeInPage(user, field: webField("Username"), heading: heading)
+        let began = Date()
         typeInPage(word, field: safari.webViews.secureTextFields[wordField], heading: heading)
+        if Date().timeIntervalSince(began) > 60 {
+            // Before and after each step the test tool waits for Safari's animations to end, for a minute at most. In
+            // one run they never ended once this field had the keyboard, and nine such minutes took the test past its
+            // time. So the page is opened in a new Safari and filled in once more.
+            openInSafari(Fixture.siteOrigin + "/" + page, heading: heading)
+            typeInPage(user, field: webField("Username"), heading: heading)
+            typeInPage(word, field: safari.webViews.secureTextFields[wordField], heading: heading)
+        }
         closeKeyboardWithDone()
         safari.webViews.buttons[submit].firstMatch.tap()
         // A new login: "Save Password?" with a button per provider. A changed one: "Update Password?", which goes

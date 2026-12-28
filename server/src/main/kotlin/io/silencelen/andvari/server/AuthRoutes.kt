@@ -752,7 +752,7 @@ fun Route.authRoutes(s: Services) {
             }
         }
         val secret = TotpCheck.newSecret()
-        s.db.tx { c ->
+        sessionTx { c ->
             c.exec("UPDATE users SET totpPendingSecret=? WHERE userId=?", secret, principal.userId)
             // The waiting secret belongs to this session (its refresh chain) for TotpPending.TTL_MS.
             s.totpPending.started(principal.userId, secret, SessionChains.of(c, principal.sessionId))
@@ -783,7 +783,7 @@ fun Route.authRoutes(s: Services) {
         val chain = s.db.read { c -> SessionChains.of(c, principal.sessionId) }
         if (!s.totpPending.mayConfirm(principal.userId, pending, chain)) badRequest(WireErrors.NO_PENDING_TOTP)
         val step = checkSessionCode("confirm") { TotpCheck.verify(pending, req.code, 0, now) }
-        s.db.tx { c ->
+        sessionTx tx@{ c ->
             val wasOn = storeConfirmedTotp(c, principal.userId, pending, now, step) ?: return@tx null
             // Every other session of the account ends, the other sessions on this device's own row included (§2).
             s.sessions.revokeAllOf(c, principal.userId, exceptSessionId = principal.sessionId)
@@ -814,7 +814,7 @@ fun Route.authRoutes(s: Services) {
         checkSessionCode("disable") {
             TotpCheck.verify(secret, req.code, last, now)?.takeIf { step -> s.db.tx { c -> TotpCheck.consume(c, principal.userId, step) } }
         }
-        s.db.tx { c ->
+        sessionTx { c ->
             c.exec("UPDATE users SET totpSecret=NULL, totpPendingSecret=NULL, totpEnrolledAt=NULL, totpLastStep=0 WHERE userId=?", principal.userId)
             s.audit.on(c, "totp_disable", principal.userId, principal.deviceId, ip)
             notify(s, c, principal.userId, "two_step_off", MailDevices.of(c, principal.deviceId))

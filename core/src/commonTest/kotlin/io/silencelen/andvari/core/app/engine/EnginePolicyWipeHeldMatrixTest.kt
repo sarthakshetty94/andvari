@@ -347,6 +347,17 @@ class EnginePolicyWipeHeldMatrixTest {
         private fun role(name: String) = roles[name] ?: "file"
         fun has(name: String) = name in caches
 
+        /** As a platform's check of its files: a copy may be at rest where a file of that name was made and not deleted since. */
+        override fun copyMayBeAtRest(fileName: String): Boolean? = has(fileName)
+
+        /** As a platform reads the mark of a stop: a name with no file reads false, and no file is opened or made for it. */
+        override fun stopMarked(fileName: String, userId: String): Boolean? =
+            if (has(fileName)) super.stopMarked(fileName, userId) else false
+
+        /** As a platform reads the changes that wait in a file: a name with no file reads false, and no file is opened or made for it. */
+        override fun holdsUnsent(fileName: String, userId: String): Boolean? =
+            if (has(fileName)) super.holdsUnsent(fileName, userId) else false
+
         override fun open(fileName: String, userId: String): VaultCache {
             c.check()
             if (c.openFails?.invoke(fileName) == true) {

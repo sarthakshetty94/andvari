@@ -49,16 +49,28 @@ internal object BaselineCatchUp {
             .groupBy({ it.first }, { it.second })
 
     fun parse(name: String, ddl: String): TableDef {
-        val body = ddl.substring(ddl.indexOf('(') + 1, ddl.lastIndexOf(')'))
         val columns = LinkedHashMap<String, String>()
         val constraints = LinkedHashSet<String>()
+        for ((column, def) in partsOf(ddl)) if (column == null) constraints.add(def) else columns[column] = def
+        return TableDef(name, ddl, columns, constraints)
+    }
+
+    /**
+     * The parts of the columns of the CREATE TABLE text [ddl] as this step reads them, in order, blanks made one: a column
+     * as its name and its definition, a table constraint as no name and its text. A part whose first word, up to the first
+     * blank, is one of [CONSTRAINT_WORDS] is a table constraint; any other part is read as a column of that first word.
+     * Before this step runs, [SchemaGuard] compares these parts with SQLite's own reading of the text.
+     */
+    fun partsOf(ddl: String): List<Pair<String?, String>> {
+        val body = ddl.substring(ddl.indexOf('(') + 1, ddl.lastIndexOf(')'))
+        val out = ArrayList<Pair<String?, String>>()
         for (part in splitTopLevel(body)) {
             val def = part.trim().replace(Regex("\\s+"), " ")
             if (def.isEmpty()) continue
             val first = def.substringBefore(' ')
-            if (first.uppercase() in CONSTRAINT_WORDS) constraints.add(def) else columns[first.trim('"', '`', '[', ']')] = def
+            out += (if (first.uppercase() in CONSTRAINT_WORDS) null else first.trim('"', '`', '[', ']')) to def
         }
-        return TableDef(name, ddl, columns, constraints)
+        return out
     }
 
     /** Split at the commas outside parentheses and quotes. */

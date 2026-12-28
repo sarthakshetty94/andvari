@@ -95,9 +95,10 @@ internal fun wayOutFor(end: LinkDeviceEnd): WayOut? = wayOutOf(KeptStops.linkWay
 
 /**
  * The results that move the person to another screen than the one they were asked on (check A17, property 5): a
- * recovery's commit or a registration that the server took while this phone refused the session (to the new kit), and a
- * recovery stopped before its commit (back to where the kit is handed in, or to the request's screen). They are said
- * where the person lands ([TrustModel]).
+ * recovery's commit or a registration that the server took while this phone refused the session (to the new kit), a
+ * recovery stopped before its commit (back to where the kit is handed in, or to the request's screen), and a forgetting
+ * that this phone could not finish (to the lock screen, where a vault was open). They are said where the person lands
+ * ([TrustModel]).
  */
 internal fun movesWithPerson(r: IntentResult): Boolean = when (r) {
     ReplacePasswordResult.ANOTHER_ACCOUNT_KEPT,
@@ -132,6 +133,9 @@ internal fun movesWithPerson(r: IntentResult): Boolean = when (r) {
     KitRecoverResult.IDENTITY_FAULT,
     KitRecoverResult.OPERATOR_ACCOUNT_HELD,
     KitRecoverResult.KEPT_COPY_DAMAGED,
+    // "Forget this server", or the forgetting after a deletion with no answer, takes something that this phone could not
+    // remove: the server and the account stay on this phone, and a vault open there is locked.
+    io.silencelen.andvari.core.app.PlainResult.NOT_ALL_REMOVED,
     -> true
     else -> false
 }

@@ -28,16 +28,25 @@ import kotlinx.coroutines.flow.StateFlow
 //   change waits it stands alone, and the second confirmation is still asked.
 // - Logins autofill caught for the account that still wait on this phone go too: the line that says how many, or that
 //   this phone cannot tell ([SignOutAskState.caught]), comes last of what is lost, wherever the question is asked. Where
-//   nothing else is lost it stands alone, and the first confirmation signs out. A copy stopped at a jump of the server's
-//   counter keeps them, so nothing is said there.
+//   nothing else is lost it stands alone, and the first confirmation signs out ([AppApi.signOutConfirmed] with the check
+//   it showed: the engine counts them too, and takes no sign-out over them without that check). The sign-out of a copy
+//   stopped at a jump of the server's counter keeps them: there a line says that they stay, and until when andvari can
+//   save them ([SignOutCheck.caughtKeptLine]), first of what stays here.
+// - Passkeys that autofill made for the account and that still wait stay on this phone at every sign-out: the line that
+//   says how many, or that this phone cannot tell ([SignOutCheck.passkeysLine]), comes after what is lost, wherever the
+//   question is asked. Where nothing is lost it stands alone, and the first confirmation signs out in the same way.
+// - A sign-out deletes some of what andvari still has to tell about the account: the lines that say so
+//   ([SignOutCheck.notedLines]) come after what is lost and what stays, wherever the question is asked. Only a line about
+//   the sending, or about the new try at the opening, can come after them. Where nothing else is said they stand alone,
+//   and the first confirmation signs out in the same way.
 // - This phone's copy cannot be opened ([SignOutCheck.unopenableCopy]): the one confirmation says so
 //   ([SignOutCheck.unopenableLine]) and has two answers. The first tries the opening again ([AppApi.tryOpeningAgain];
 //   where this phone is locked, [SignOutCheck.unlockTriesAgain], the ask closes and the unlock tries it): the copy
 //   opened closes the ask, and nothing is deleted. The second signs out at once ([AppApi.signOutConfirmed] with the
 //   check it showed), with no second confirmation.
 // - A check that is no longer the one on show when the person confirms (another change, a save sent, a lock, another
-//   account), or another count of caught logins: nothing is deleted, and the first confirmation is shown again with what
-//   holds now.
+//   account, another count of caught logins or of waiting passkeys, or more that andvari still has to tell): nothing is
+//   deleted, and the first confirmation is shown again with the new check.
 //
 // The model holds the ask: it is the one ask open at a time, a lock, the app going away or the end of what it is about
 // closes it, and an answer to a closed ask does nothing.
@@ -47,7 +56,10 @@ class SignOutAsk internal constructor(
     private val model: IphoneTrustModel,
     /** The act when nothing waits: [AppApi.signOut], or the switch. */
     private val plain: suspend AppApi.() -> IntentResult,
-    /** The act after the person's second confirmation of the check on show. */
+    /**
+     * The act after the person's yes to the check on show, where that says what would be lost or what stays here
+     * ([SignOutCheck.needsConfirmation]).
+     */
     private val confirmed: suspend AppApi.(SignOutCheck) -> IntentResult,
     /** The switch to another server's invitation, not a plain sign-out. */
     internal val switching: Boolean,
@@ -56,7 +68,6 @@ class SignOutAsk internal constructor(
 ) {
     private var step = SignOutStep.CLOSED
     private var check: SignOutCheck? = null
-    private var caught: Int? = 0
     private var sendAnswer: SendFirstResult? = null
     private var sending = false
     private var trying = false
@@ -67,27 +78,22 @@ class SignOutAsk internal constructor(
     val state: StateFlow<SignOutAskState> get() = flow
 
     private fun publish() {
-        val now = SignOutAskState(step, check, sendAnswer, sending, switching, trying, caught)
+        val now = SignOutAskState(step, check, sendAnswer, sending, switching, trying)
         flow.value = now
         // The model shows it while this is the ask it holds open ([IphoneTrustModel.signOutAskShown]).
         model.signOutAskSet(this, now)
     }
 
-    /**
-     * Reads what the sign-out would lose as it is now: the engine's check, and with it how many logins autofill caught for
-     * its account would go. True where both are what the question already shows.
-     */
+    /** Reads what the sign-out would lose as it is now: the engine's check. True where it is the one the question already shows. */
     private fun read(): Boolean {
         val now = model.signOutCheckNow()
-        val waiting = model.caughtLoginsNow(now)
-        val shown = now === check && waiting == caught
+        val shown = now === check
         check = now
-        caught = waiting
         return shown
     }
 
-    /** The second confirmation is needed for the check on show. */
-    val asksTwice: Boolean get() = check?.needsConfirmation == true
+    /** The second confirmation is needed for the check on show: more would be lost than logins autofill caught. */
+    val asksTwice: Boolean get() = check?.losesMoreThanCaughtLogins == true
 
     /** The confirmation opens: the check is read now. Any other ask that was open closes. */
     fun open() {
@@ -131,12 +137,12 @@ class SignOutAsk internal constructor(
     }
 
     /**
-     * The sign-out button. On the first confirmation: signs out when nothing waits, otherwise opens the second one. On
-     * the second: signs out with the check it showed. A closed ask, an end under way (any of the model's, whichever
-     * confirmation started it), a send under way or a try of the opening under way does nothing; an ask whose subject is
-     * gone closes; a check that is no longer the one on show, or another count of caught logins, is shown again, first
-     * step. Over a copy that cannot be opened ([SignOutCheck.unopenableCopy]) the first confirmation signs out with the
-     * check it shows.
+     * The sign-out button. On the first confirmation: signs out when nothing waits, and with the check it showed when no
+     * more is lost than logins autofill caught; otherwise opens the second one. On the second: signs out with the check it showed.
+     * A closed ask, an end under way (any of the model's, whichever confirmation started it), a send under way or a try
+     * of the opening under way does nothing; an ask whose subject is gone closes; a check that is no longer the one on
+     * show is shown again, first step. Over a copy that cannot be opened ([SignOutCheck.unopenableCopy]) the first
+     * confirmation signs out with the check it shows.
      */
     fun confirm() {
         if (step == SignOutStep.CLOSED || model.endUnderWay || sending || trying) return
@@ -156,9 +162,13 @@ class SignOutAsk internal constructor(
             // The copy cannot be opened: the confirming answer is the deletion itself, with no second step.
             else -> if (c?.unopenableCopy == true) {
                 go { confirmed(this, c) }
-            } else if (c?.needsConfirmation == true) {
+            } else if (asksTwice) {
                 step = SignOutStep.SECOND
                 publish()
+            } else if (c?.needsConfirmation == true) {
+                // No more is lost than caught logins and what andvari still has to tell. The lines about these, or about the
+                // waiting passkeys, stood in this confirmation, so its yes is to the check that gave them.
+                go { confirmed(this, c) }
             } else {
                 go(plain)
             }

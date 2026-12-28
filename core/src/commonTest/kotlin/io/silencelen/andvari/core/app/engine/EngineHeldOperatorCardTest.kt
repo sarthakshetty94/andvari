@@ -87,7 +87,7 @@ class EngineHeldOperatorCardTest {
         val held = e.held()
         assertTrue(held.keptNoCopy)
         assertNull(held.unsentChanges, "not counted: the push was in flight")
-        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN, held.line.key)
+        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN_KEPT, held.line.key)
     }
 
     /** The twin: a push in flight that the server then refuses is not counted either. */
@@ -99,7 +99,7 @@ class EngineHeldOperatorCardTest {
         runCatching { assertNotNull(e.app.content).saveLogin(null, login("Shop"), null) }
         val held = e.held()
         assertNull(held.unsentChanges, "not counted: the push was in flight")
-        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN, held.line.key)
+        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN_KEPT, held.line.key)
     }
 
     /** The twin: a change that waits with no push in flight is counted as one, as before (on a phone that keeps its copy). */
@@ -113,8 +113,8 @@ class EngineHeldOperatorCardTest {
         hold()
         val held = e.held()
         assertEquals(1, held.unsentChanges)
-        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_LOSES, held.removeLine.key)
-        assertEquals("1", held.removeLine.values.last())
+        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_LOSES_ONE_KEPT, held.removeLine.key)
+        assertEquals(listOf(held.email), held.removeLine.values)
     }
 
     /** The twin: none waiting, none in flight: none, as before. */
@@ -141,7 +141,7 @@ class EngineHeldOperatorCardTest {
         assertEquals(1, e.server.items.size - before, "PRE: the server took the change")
         val held = e.held()
         assertNull(held.unsentChanges, "not counted: the push's rows were not settled")
-        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN, held.line.key)
+        assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE_NO_COPY_LOST_UNKNOWN_KEPT, held.line.key)
     }
 
     /** The twin: the hold comes after that push was settled, with one change still waiting: one. */
@@ -160,8 +160,8 @@ class EngineHeldOperatorCardTest {
         assertEquals(before, e.server.items.size, "PRE: the second change was not taken")
         val held = e.held()
         assertEquals(1, held.unsentChanges)
-        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_LOSES, held.removeLine.key)
-        assertEquals("1", held.removeLine.values.last())
+        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_LOSES_ONE_KEPT, held.removeLine.key)
+        assertEquals(listOf(held.email), held.removeLine.values)
     }
 
     /** The ordinary course: a hold just after a push was answered and settled, nothing waiting: none. */
@@ -189,8 +189,8 @@ class EngineHeldOperatorCardTest {
         hold()
         val held = e.held()
         assertEquals(1, held.unsentChanges)
-        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_LOSES, held.removeLine.key)
-        assertEquals("1", held.removeLine.values.last())
+        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_LOSES_ONE_KEPT, held.removeLine.key)
+        assertEquals(listOf(held.email), held.removeLine.values)
     }
 
     // ---- D: "kept no copy" only where no copy is at rest ----
@@ -217,7 +217,7 @@ class EngineHeldOperatorCardTest {
         val held = e.held()
         assertFalse(held.keptNoCopy, "a copy is at rest")
         assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE, held.line.key)
-        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_LOSES, held.removeLine.key)
+        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_ALL_SENT_KEPT, held.removeLine.key)
     }
 
     /** Locked: the same. */
@@ -229,7 +229,7 @@ class EngineHeldOperatorCardTest {
         val held = e.held()
         assertFalse(held.keptNoCopy, "a copy is at rest")
         assertEquals(CopyKey.OPERATOR_HELD_ON_PHONE, held.line.key)
-        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_UNKNOWN, held.removeLine.key)
+        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_UNKNOWN_KEPT, held.removeLine.key)
     }
 
     /** The twin: once the deletion succeeded, "kept no copy", open and locked, as before. */
@@ -237,13 +237,13 @@ class EngineHeldOperatorCardTest {
         val open = countedNotWiped(deletionFails = false)
         open.holder()()
         assertTrue(open.held().keptNoCopy)
-        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_NO_COPY, open.held().removeLine.key)
+        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_NO_COPY_KEPT, open.held().removeLine.key)
         val locked = countedNotWiped(deletionFails = false)
         val hold = locked.holder()
         locked.app.lock()
         hold()
         assertTrue(locked.held().keptNoCopy)
-        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_NO_COPY, locked.held().removeLine.key)
+        assertEquals(CopyKey.OPERATOR_HELD_REMOVE_NO_COPY_KEPT, locked.held().removeLine.key)
     }
 
     // ---- C: the alert over a stopped copy whose request cannot be read ----

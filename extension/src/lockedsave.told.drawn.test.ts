@@ -13,13 +13,14 @@ import { fillApproved } from "./errors.ts";
 import { drawPopup, lockedStatus, type Answer } from "./testing/popupkit.ts";
 
 const EMAIL = "alice@example.com";
-const TELL = "3a0c0a52-7c0e-4a52-9d3f-2f4f7f1b7a10";
+/** The marks of [count] lost Saves. */
+const marks = (count: number): string[] => Array.from({ length: count }, (_, i) => `3a0c0a52-7c0e-4a52-9d3f-2f4f7f1b7a${i + 10}`);
 /** The approved words. */
 const ONE = "1 login you asked andvari to save while it was locked wasn't saved, and it has been deleted. Sign in on the site again with andvari unlocked, and press Save.";
 const MANY = "{0} logins you asked andvari to save while it was locked weren't saved, and they have been deleted. Sign in on each site again with andvari unlocked, and press Save.";
 type Drawn = Record<string, any>;
 const open = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({ ...lockedStatus, unlocked: true, email: EMAIL, itemReplay: [], ...extra });
-const lost = (count: number): Record<string, unknown> => open({ heldSavesLost: { count, tell: TELL } });
+const lost = (count: number): Record<string, unknown> => open({ heldSavesLost: marks(count) });
 
 /** A worker at a server in force, over an empty vault; [status] is read at each status request, [dismissed] answers the
  *  Dismiss, [closed] hears the Lock and the Sign out. */
@@ -131,7 +132,7 @@ test("nothing is drawn with none to tell, with a number of zero, or while the va
   for (const [what, status] of [
     ["none to tell", open()],
     ["a number of zero", lost(0)],
-    ["locked", { ...lockedStatus, heldSavesLost: { count: 1, tell: TELL } }],
+    ["locked", { ...lockedStatus, heldSavesLost: marks(1) }],
   ] as const) {
     const d = await drawn(status);
     assert.deepEqual([d.shown, d.text], [false, ""], what);
@@ -271,14 +272,14 @@ test("typing brings the whole search field into view", async () => {
   }
 });
 
-test("Dismiss sends the worker the number the line showed and its mark, and nothing else; the line goes and the search has the focus", async () => {
+test("Dismiss sends the worker the marks of the Saves the line told, and nothing else; the line goes and the search has the focus", async () => {
   const p: Drawn = await drawPopup(worker(() => lost(2)));
   try {
     await p.settle(150);
     const before = p.sent.length;
     await dismissPress(p).fire("click");
     await p.settle(60);
-    assert.deepEqual(p.sent.slice(before).map((m: Drawn) => ({ ...m })), [{ type: "dismissHeldSavesLost", count: 2, tell: TELL }]);
+    assert.deepEqual(p.sent.slice(before).map((m: Drawn) => ({ ...m })), [{ type: "dismissHeldSavesLost", marks: marks(2) }]);
     assert.deepEqual([strip(p).shown, strip(p).text], [false, ""]);
     assert.equal(p.page.active === p.byId("search"), true, "the focus goes to the search");
     assert.deepEqual(p.errors, []);
@@ -303,7 +304,7 @@ for (const [id, type, armed] of [["lock", "lock", T.LOCK_CONFIRM], ["sign-out", 
   test(`${type}: the line goes with the open vault; and the worker is told that the unsaved count was shown only where it was`, async () => {
     for (const unsaved of [1, 0]) {
       let gone = false;
-      const status = (): Record<string, unknown> => (gone ? { ...lockedStatus } : open({ heldSavesLost: { count: 1, tell: TELL }, unsavedCaptures: unsaved }));
+      const status = (): Record<string, unknown> => (gone ? { ...lockedStatus } : open({ heldSavesLost: marks(1), unsavedCaptures: unsaved }));
       const p: Drawn = await drawPopup(worker(status, { ok: true }, () => (gone = true)));
       try {
         await p.settle(150);

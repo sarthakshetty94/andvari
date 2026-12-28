@@ -47,17 +47,19 @@ class ItemEngineHeldRescueTest {
     }
 
     @Test
-    fun aRetryOfACopyNotConfirmed_replaysTheSamePlan_andACopyConfirmedIsNeverReplayed() = runBlocking<Unit> {
+    fun aRetryOfACopyNotConfirmed_makesAFreshCopy_andACopyConfirmedIsNeverReplayed() = runBlocking<Unit> {
         val (r, _) = heldRig(keepKey = true)
         // The first try's copy gets a malformed answer: not confirmed.
         r.server.emptyResultsVaults.add(r.personal)
         assertTrue(r.engine.rescueHeldToPersonal(r.shared) is ItemResult.Failed)
         val first = r.server.pushes.last().single()
         r.server.emptyResultsVaults.clear()
+        // The server took that copy all the same: only its answer went wrong.
+        r.server.push(listOf(first))
         r.engine.rescueHeldToPersonal(r.shared).ok()
         val second = r.server.pushes.last().single()
-        assertEquals(first.itemId, second.itemId)
-        assertEquals(first.mutationId, second.mutationId, "the server's dedup makes it one copy")
+        assertTrue(first.itemId != second.itemId && first.mutationId != second.mutationId, "a retry makes a fresh copy, under a new item id and a new mutation id: never a replay")
+        assertEquals(setOf(first.itemId, second.itemId), r.server.itemRows.values.filter { it.vaultId == r.personal && !it.deleted }.map { it.itemId }.toSet(), "where the first copy landed, a second copy stands beside it")
         // Confirmed, and the copy still stands in the personal vault: copying out again copies nothing (no duplicate),
         // and above all sends no replay that the server would answer without storing anything.
         val pushesBefore = r.server.pushes.size

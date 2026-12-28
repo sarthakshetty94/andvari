@@ -16,6 +16,11 @@ export function fill(template: string, ...values: string[]): string {
   });
 }
 
+/** [template] with each {name} of [values] in its place. As in {@link fill}, a value is put there as it is, and nothing in it is filled in. */
+export function fillNamed(template: string, values: Readonly<Record<string, string>>): string {
+  return template.replace(/\{(\w+)\}/g, (m, name: string) => values[name] ?? m);
+}
+
 /**
  * [text] less its last sentence, with the end of the sentence before it kept ("A. B. C." -> "A. B."). A sentence ends
  * at ".", "!" or "?" (with any closing quote or bracket after it) followed by a space. Throws on a single sentence, so
@@ -287,7 +292,7 @@ export const UNSENT_LOST_SESSION_ENDED_MANY = "{0} changes made in this browser 
  * it: a browser's entry at the server ends only what a sign-in names, and the token is no longer kept to be named.)
  */
 export const SIGN_OUT_NOT_CONFIRMED =
-  "You're signed out, but andvari couldn't confirm with your server that this browser's session ended. To end it, sign in again on this browser and then sign out, or open Settings → Your devices on another of your devices and choose Sign this device out for this browser. Otherwise it stays signed in until it runs out.";
+  "You're signed out, but andvari couldn't confirm with your server that this browser's session ended. To end it, sign in again on this browser and then sign out, or open Settings → Your devices on another of your devices and choose Sign this device out for this browser. Until then, this browser may still be signed in.";
 /**
  * Approved wording: on the card after a person's own sign-out of an account whose session this browser could not confirm
  * with its server, where removing what this browser kept of that session could not be written (tried twice). Must say:
@@ -2444,28 +2449,34 @@ export const SAME_NAME_MADE_LINE = "made {0}";
 /** {1} of SAME_NAME_MADE when the server gave no time the vault was made. */
 export const SAME_NAME_UNDATED = "at a time this browser wasn't told";
 /**
- * The words that mark a shared vault in a vault picker's option, drawn BEFORE the vault's label ("<these words> <label>"),
- * so that a long or turned name can never push them out of sight. Approved wording; the space
- * after it is the picker's.
+ * The words that mark a shared vault, drawn BEFORE its name, so that a long or turned name can never push them out of
+ * sight: in a vault picker's option ("Shared: Family") and in the backup list. Who owns the vault stands on a line of its
+ * own (VAULT_OWNED_BY, VAULT_OWNER_YOURS). Approved wording; the space after it is the caller's.
  */
 export const VAULT_OPTION_SHARED = "Shared:";
 /**
- * Approved wording: who owns a shared vault that is not the person's own, drawn beside the vault (the Sharing list's and
- * the backup list's line under the name). {0} the person's own record of the owner (cleaned as every shown name is), or
- * VAULT_OWNER_NOT_A_CONTACT.
+ * Approved wording: who owns a shared vault that is not the person's own, always on a line of its own: under the name in
+ * the Sharing list and the backup list, under a vault picker's control for the vault that is chosen, and over each group
+ * of the picker's open list. {0} fixed words, never a name: VAULT_OWNER_NOT_A_CONTACT or CONTACT_NAME_MISLEADING.
  */
 export const VAULT_OWNED_BY = "Owned by {0}";
 /**
- * Approved wording: as VAULT_OWNED_BY, on one line of a vault picker's option, where {0} is the person's own record of
- * the owner (cleaned as every shown name is). Never with VAULT_OWNER_NOT_A_CONTACT: that takes VAULT_OWNED_BY.
+ * Approved wording: as VAULT_OWNED_BY, where the owner is a contact of this account now, by the key that the vault's log
+ * names. {0} the name that contact chose, cleaned as every shown name in quotes is. The words in front of it say whose
+ * name it is, whatever name the contact chose.
  */
-export const VAULT_OWNED_BY_INLINE = "Owned by “{0}”";
+export const VAULT_OWNED_BY_CONTACT = "Owned by your contact “{0}”";
 /** Approved wording: {0} of VAULT_OWNED_BY for an owner who is not a current contact in this browser. Never a name. */
 export const VAULT_OWNER_NOT_A_CONTACT = "someone you're not connected with";
-/** Approved wording: drawn alone beside the person's own vault (the personal vault, or a shared vault they own). */
+/**
+ * Approved wording: in place of a contact's own name where that name would read as the person themselves, or is the
+ * account's own address: a contact chooses the name they go by. It stands as {0} of VAULT_OWNED_BY, as a name in a list,
+ * and inside a sentence. Never the name itself, and never in quotes.
+ */
+export const CONTACT_NAME_MISLEADING = "a contact with a misleading name";
+/** Approved wording: drawn where VAULT_OWNED_BY would be, for the person's own vaults (the personal vault, or a shared
+ *  vault they own). */
 export const VAULT_OWNER_YOURS = "Yours";
-/** Approved wording: a vault picker option, its label ({0}) then its owner words ({1}): "Shared: Family · Yours". */
-export const VAULT_OPTION_OWNER_JOIN = "{0} · {1}";
 /**
  * The one line at the top of the old vault's panel while its deletion waits (design §3.13), in place of the
  * owner's line; renaming, roles, removing, adding, an ownership offer and deleting are not offered then. {0} the old name.

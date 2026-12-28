@@ -298,9 +298,11 @@ class StoppedCopyQuestionRoadsRealEngineTest {
         assertEquals(AppPhase.UNLOCKED, r.api.snapshot.phase, "open")
         val offer = assertNotNull(r.m.forgetUnknownCheck(), "the forgetting is offered while open")
         assertTrue(offer.restoredStop, "the engine's check carries the stop while open")
+        assertEquals(0, offer.unsentChanges, "no change waits")
         assertEquals(
-            listOf(UiText.of(CopyKey.RESTORED_KEEP_SAVES_FORGET_ACCOUNT).shown(), UiText.of(offer.confirmLine).shown(), UiText.of(offer.unsentLine).shown()),
+            listOf(UiText.of(CopyKey.RESTORED_KEEP_SAVES_FORGET_ACCOUNT).shown(), UiText.of(offer.confirmLine).shown()),
             forgetUnknownConfirmLines(offer).map { it.shown() },
+            "and nothing says that every change has synced",
         )
         assertTrue(forgetUnknownBackupOffered(r.m, offer))
         r.m.askToForgetAfterUnknownDeletion(offer)

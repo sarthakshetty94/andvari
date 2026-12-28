@@ -15,9 +15,8 @@ export function drawnOwnerRows(rows: readonly SaveVaultRow[]): { vaultId: string
 }
 
 /**
- * A name as the extension shows it: one safe line, the TypeScript twin of core ItemText.label
- * (core/src/commonMain/kotlin/io/silencelen/andvari/core/app/content/ItemText.kt:18-56). The product's own function.
- * PLACEHOLDER: the name as written (the extension has no such function yet).
+ * A name as the extension shows it: one safe line. The product's own function (itemtext.ts shownName, which says what it
+ * does to a name), here as a vault's row gives it.
  */
 export const shownName: (raw: string) => string = (raw) => rowLines({ vaultId: "", personal: false, name: raw, reason: "writer" }).first;
 

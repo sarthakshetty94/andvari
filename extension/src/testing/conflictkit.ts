@@ -232,12 +232,19 @@ export async function unlock(rig: CopyRig): Promise<void> {
   await settle(80);
 }
 /** How many Saves pressed while locked are still counted at rest. */
-export const counted = (rig: CopyRig): number => [...(rig.made.world.trusted() as Map<string, any>)].reduce((n, [k, v]) => n + (k.includes("answeredSaves:") ? (v?.count ?? 0) : 0), 0);
-export const toldLost = async (rig: CopyRig): Promise<number> => (await status(rig)).heldSavesLost?.count ?? 0;
+export const counted = (rig: CopyRig): number => [...(rig.made.world.trusted() as Map<string, any>)].reduce((n, [k, v]) => n + (k.includes("answeredSaves:") ? Object.keys(v ?? {}).length : 0), 0);
+export const toldLost = async (rig: CopyRig): Promise<number> => (await status(rig)).heldSavesLost?.length ?? 0;
+/** As after a start of the browser: andvari has no list of the logins it knows, so a locked page asks about a known one too. */
+export function noListOfKnownLogins(rig: CopyRig): void {
+  const session = rig.made.world.session as Map<string, unknown>;
+  for (const key of [...session.keys()]) if (key.endsWith(".knownLogins")) session.delete(key);
+}
 export async function pressedWhileLocked(rig: CopyRig, username: string, password: string, tab = TAB): Promise<void> {
   const before = counted(rig);
-  await rig.w.page({ type: "capturedCredential", username, password }, tab, SITE);
-  const answer = await press(rig, 1, tab);
+  noListOfKnownLogins(rig);
+  const caught = await rig.w.page({ type: "capturedCredential", username, password }, tab, SITE);
+  assert.ok(caught?.pending, `rig: the page draws a banner while locked: ${JSON.stringify(caught)}`);
+  const answer = await press(rig, caught.pending.offerSeq, tab);
   assert.deepEqual([answer?.code, counted(rig)], ["locked", before + 1], `rig: the Save waits for the unlock: ${JSON.stringify(answer)}`);
 }
 /** A login caught in [tab] takes the place of the one that stood there. */

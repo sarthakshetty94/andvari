@@ -93,7 +93,26 @@ class IphoneStoppedAskTest {
         assertEquals(IphoneText.of(assertNotNull(check.restoredLine)).shown(), words.said().firstOrNull())
         assertEquals(keepForgetAccount, words.said().firstOrNull())
         assertTrue(IphoneText.of(check.confirmLine).shown() in words.said(), "its own lines are still said")
-        assertTrue(IphoneText.of(check.unsentLine).shown() in words.said(), "its own lines are still said")
+        assertEquals(0, check.unsentChanges, "the bed: no change waits")
+        assertFalse(IphoneText.of(check.unsentLine).shown() in words.said(), "a stopped copy isn't said to have synced every change")
+    }
+
+    /** The opposite: a copy that isn't stopped, with nothing waiting, is said to have synced every change. */
+    @Test
+    fun forgettingAfterAnUnansweredDeletionWithNothingWaitingSaysThatEveryChangeSynced() {
+        val api = Ends(fake(FakeScene.DELETION))
+        val m = model(api)
+        api.fake.script.deletionAnswerLost = true
+        m.deleteAccount(assertNotNull(assertNotNull(api.snapshot.account).deletion), FakeScenes.EMAIL, FakeScenes.PASSWORD, null)
+        m.onSnapshot(api.snapshot)
+        m.askToForgetUnknownDeletion()
+        val check = assertNotNull(m.forgetUnknownAsked.value).check
+        assertFalse(check.restoredStop, "the bed: the copy isn't stopped")
+        assertEquals(0, check.unsentChanges, "the bed: no change waits")
+        assertEquals(0, check.caughtLogins, "the bed: no login from autofill waits")
+        assertEquals(0, check.queuedPasskeys, "the bed: no passkey waits")
+        val words = assertNotNull(IphoneSentences.forgetUnknownAsk(m.forgetUnknownAsked.value))
+        assertTrue(IphoneText.of(check.unsentLine).shown() in words.said(), "a copy that isn't stopped is said to have synced every change")
     }
 
     @Test

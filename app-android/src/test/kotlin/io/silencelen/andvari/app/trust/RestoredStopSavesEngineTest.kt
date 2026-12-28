@@ -732,8 +732,8 @@ class RestoredStopSavesEngineTest {
         assertEquals(Placeholder.SAVE_QUEUED_COPY_STOPPED, assertIs<UiText.Ph>(io.silencelen.andvari.app.autofill.caughtWords(o, io.silencelen.andvari.app.autofill.copyIsStopped(p.api))).placeholder)
         val ask = p.m.signOutAsk()
         ask.open()
-        val lines = caughtLoginsLines(ask.check, p.queue.entries().isNotEmpty(), caughtLoginsWaiting(p.queue, ask.check))
-        assertEquals(listOf(Placeholder.SIGN_OUT_CAUGHT_LOGINS_KEPT), lines.map { assertIs<UiText.Ph>(it).placeholder })
+        val lines = caughtLoginsLines(ask.check, caughtLoginsWaiting(p.queue, ask.check))
+        assertEquals(listOf(UiText.of(CopyKey.SIGN_OUT_CAUGHT_LOGINS_KEPT_ONE).shown()), lines.map { it.shown() })
 
         val twin = Phone()
         twin.copyAtRest()
@@ -745,7 +745,7 @@ class RestoredStopSavesEngineTest {
         val ask2 = twin.m.signOutAsk()
         ask2.open()
         // Over a copy that is not stopped the sign-out deletes the account's own caught login: the question says so.
-        val lines2 = caughtLoginsLines(ask2.check, twin.queue.entries().isNotEmpty(), caughtLoginsWaiting(twin.queue, ask2.check))
+        val lines2 = caughtLoginsLines(ask2.check, caughtLoginsWaiting(twin.queue, ask2.check))
         assertEquals(listOf(Placeholder.SIGN_OUT_CAUGHT_LOGINS_LOST_ONE), lines2.map { assertIs<UiText.Ph>(it).placeholder })
     }
 
@@ -767,7 +767,7 @@ class RestoredStopSavesEngineTest {
         assertEquals(3, p.queue.entries().size)
         val ask = p.m.signOutAsk()
         ask.open()
-        val lines = caughtLoginsLines(ask.check, p.queue.entries().isNotEmpty(), caughtLoginsWaiting(p.queue, ask.check))
+        val lines = caughtLoginsLines(ask.check, caughtLoginsWaiting(p.queue, ask.check))
         val many = assertIs<UiText.Ph>(lines.single())
         assertEquals(Placeholder.SIGN_OUT_CAUGHT_LOGINS_LOST_MANY, many.placeholder)
         assertEquals(listOf("2"), many.args, "this account's two, not the other account's")
@@ -922,7 +922,9 @@ class RestoredStopSavesEngineTest {
         assertEquals(CopyKey.RESTORED_KEEP_SAVES_FORGET_ACCOUNT, check.restoredLine?.key)
         val second = forgetUnknownLines(check, confirming = true).map { it.shown() }
         val restored = assertNotNull(check.restoredLine)
-        assertEquals(listOf(restored, check.confirmLine, check.unsentLine).map { UiText.of(it).shown() }, second, "the second step starts with the restored line")
+        // Locked, this phone cannot tell whether vaults are kept under Recently removed, and that line comes last.
+        val held = assertNotNull(check.heldLine, "locked, it cannot tell")
+        assertEquals(listOf(restored, check.confirmLine, check.unsentLine, held).map { UiText.of(it).shown() }, second, "the second step starts with the restored line")
         assertEquals(PlainResult.DONE, p.done { forgetAfterUnknownDeletion(check) })
         assertEquals(AppPhase.ENTRY, p.api.snapshot.phase)
         assertTrue(name in p.files.deleted, "the stopped copy is deleted")

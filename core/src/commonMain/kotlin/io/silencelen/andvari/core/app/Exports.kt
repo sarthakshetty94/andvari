@@ -48,6 +48,19 @@ data class ExportView(
      * no total, so none is left out for size). The desktop's and Android's tick show this.
      */
     val attachmentBytesAll: Long = attachmentBytes,
+    /**
+     * Backup: the line of the last backup, where nobody was told how it ended (the same as in
+     * [ContentState.vaultNotices][io.silencelen.andvari.core.app.content.ContentState.vaultNotices]). Only while the page
+     * says nothing of its own: null while a backup is being made, and beside [error] or [done].
+     */
+    val lastBackup: String? = null,
+    /**
+     * Set while [error] says why a backup wasn't saved that the account's note still holds. The app reports it once the line
+     * has stood on the screen, as it reports a notice's token
+     * ([VaultContent.noticeShown][io.silencelen.andvari.core.app.content.VaultContent.noticeShown]). Without that report, and
+     * unless the person closes the page, the next opening tells that the backup wasn't saved.
+     */
+    val errorToken: Long? = null,
 )
 
 data class ExportVaultView(
@@ -67,11 +80,14 @@ data class ExportVaultView(
 /**
  * The file an export made, in memory, for the folder the person chose. [bytes] are the caller's to zero once written.
  * [leftOut]: the references of items a backup's plan did not take, other than for the cap, each with its item and why.
+ * [backup] names a backup in the app's answer whether it was saved ([io.silencelen.andvari.core.app.content.VaultContent.backupSaved]);
+ * it holds nothing of the file, so the app can keep it once [bytes] are gone. null for a CSV file.
  */
 class ExportFile(
     val fileName: String,
     val bytes: ByteArray,
     val leftOut: List<io.silencelen.andvari.core.client.PlanLeftOut> = emptyList(),
+    val backup: io.silencelen.andvari.core.client.MadeBackup? = null,
 )
 
 /**
@@ -100,6 +116,12 @@ internal class ExportSession(val kind: ExportKind, val lines: List<ExportVault>,
     var done: String? = null
     /** The file handed over last, until the platform says it was saved ([SessionController.exportSaved]). */
     var made: ExportMade? = null
+
+    /** The backup of this page as the account's note holds it, from its start until its end is known or told. */
+    var run: io.silencelen.andvari.core.app.content.BackupRun? = null
+
+    /** The line that says why that backup wasn't saved, with its token ([ExportView.errorToken]). */
+    var failed: Pair<String, Long>? = null
 
     /** The vaults in the export, in export order; the personal vault always. */
     fun order(): List<String> = lines.map { it.vaultId }.filter { it in included || it == personalId }
@@ -190,6 +212,13 @@ object ExportCopy {
 
     /** Why no file was made: this export has no yes, or its yes is too old. */
     const val NOT_CONFIRMED = "Nothing was saved. You have 10 minutes to save an export, so close this one and start again."
+
+    /**
+     * Why no file was made: a deletion of the account is under way
+     * ([io.silencelen.andvari.core.app.content.ContentHost.deletionUnderWay]). How it ends isn't known yet, so this doesn't
+     * say that the account will be gone.
+     */
+    const val ACCOUNT_BEING_DELETED = "Nothing was saved, because andvari is still working on deleting this account. If the account is still there afterwards, try again."
     const val WRITE_FAILED = "That folder couldn't be written to, so nothing was saved there. Choose another folder."
     const val READ_BACK_FAILED = "The saved file did not read back as written, so it was removed. Choose another folder."
 

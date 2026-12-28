@@ -85,6 +85,8 @@ const EXPECTED_REFUSAL: Record<string, unknown> = {
   serverInfo: { url: "", trustedStore: false, block: null },
   appServer: { app: "unavailable" },
   appServerAnswer: { app: "unavailable" },
+  serverLeftovers: { tell: null },
+  dismissServerLeftovers: { ok: false },
   serverDiag: null,
   appUnlock: { ok: false, state: "unavailable" },
   dismissCopyNotices: { ok: false },

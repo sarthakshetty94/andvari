@@ -130,6 +130,7 @@ private const val FRAME = "frame.policyWipe."
 private const val DISMISS_ROW = "frame.policyWipe.dismiss."
 private const val GAP_ROW = "frame.policyWipe.gap"
 private const val KIT_DISMISS_ROW = "frame.kitWiped.dismiss."
+private const val FIRST_LINE_ROW = "frame.policyWipe.line.1"
 
 private fun notice(notSent: Int = 0, unsure: Int = 0, cannotTell: Boolean = false, moves: Int = 0, held: Int = 0, parked: Int = 0): PolicyWipeNotice =
     PolicyWipeNotice(
@@ -319,5 +320,55 @@ class IphonePolicyWipeNoticeTest {
         assertNotNull(b.api.snapshot.kitWiped, "and leaves the kit's notice")
         assertEquals(kitId, b.all(b.rows()).single { it.id.startsWith(KIT_DISMISS_ROW) }.id, "the kit notice's dismiss still keeps its id")
         b.crashes.none()
+    }
+
+    // ---- where VoiceOver has to meet it ----
+
+    /** How the list names the notice as one that VoiceOver has to meet; null where it doesn't. */
+    private fun PolicyBed.meet(): IphoneMeet? = rows().meets.singleOrNull { it.row == FIRST_LINE_ROW }
+
+    /** The notice [n] under a wiped kit's, which the person closes; answers the id of that dismiss. */
+    private fun PolicyBed.closeAWipedKitsNoticeAbove(n: PolicyWipeNotice): String {
+        kitWiped(KitWipedNotice("kit.owner@example.org", CopyKey.KIT_WIPED_AFTER_RECOVERY, null, null, false, null))
+        wipe(n)
+        val dismiss = assertIs<IphoneRow.Press>(all().single { it.id.startsWith(KIT_DISMISS_ROW) }, "the bed: the kit's dismiss")
+        tap(dismiss)
+        assertNull(api.snapshot.kitWiped, "the bed: the kit's notice went")
+        return dismiss.id
+    }
+
+    /** It stands in the place of the dismiss that went. */
+    @Test
+    fun onceTheNoticeAboveItIsClosedVoiceOverHasToMeetIt() {
+        val b = PolicyBed(FakeScene.FIRST_RUN)
+        val closed = b.closeAWipedKitsNoticeAbove(notice(notSent = 1))
+        assertEquals(listOf(closed), b.meet()?.presses)
+    }
+
+    /** The list names its first line, with the ids of all its lines. */
+    @Test
+    fun voiceOverHasToMeetItWithAllItsLines() {
+        val b = PolicyBed(FakeScene.FIRST_RUN)
+        val n = notice(notSent = 1, unsure = 1, moves = 1)
+        b.closeAWipedKitsNoticeAbove(n)
+        assertEquals(List(n.lines.size) { "frame.policyWipe.line.${it + 1}" }, b.meet()?.rows)
+    }
+
+    /** Another removal's notice can say the same words in the same place, over a dismiss of its own. */
+    @Test
+    fun whereAnotherOneTakesItsPlaceVoiceOverHasToMeetThatOne() {
+        val b = PolicyBed(FakeScene.FIRST_RUN)
+        b.wipe(notice(notSent = 1))
+        val before = dismissOf(b).id
+        b.wipe(notice(notSent = 1))
+        assertEquals(listOf(before, dismissOf(b).id), b.meet()?.presses)
+    }
+
+    /** The opposite: where no change is known to be lost, VoiceOver stays where it is. */
+    @Test
+    fun whereNoChangeIsKnownToBeLostVoiceOverDoesNotHaveToMeetIt() {
+        val b = PolicyBed(FakeScene.FIRST_RUN)
+        b.closeAWipedKitsNoticeAbove(notice())
+        assertNull(b.meet())
     }
 }

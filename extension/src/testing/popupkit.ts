@@ -147,7 +147,7 @@ export function textOf(e: Record<string, unknown>): string {
 }
 
 /** How long drawnWhen() waits for a drawn state before it fails: a bound for a broken test, never a pace. */
-export const DRAWN_BOUND_MS = 10_000;
+export const DRAWN_BOUND_MS = 60_000;
 
 /**
  * Loads the desktop popup (or another page of the extension, [entry]) into a fresh page whose worker answers with

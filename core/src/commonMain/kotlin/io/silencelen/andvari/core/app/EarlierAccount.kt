@@ -64,6 +64,46 @@ class EarlierAccountKnown internal constructor(
      * have; [confirmLines] says so in a line of its own. Additive.
      */
     val restoredStop: Boolean = false,
+    /**
+     * The vaults kept on this device under "Recently removed" (with any changes waiting in them) that the forgetting deletes
+     * with that account's data here, at this server and at every former address of it: in a copy kept or held, and in the
+     * store kept apart from a copy (where a server's rules allow none on devices, or removed it). Null: this device cannot
+     * tell (always where a copy of it is held here on a platform that keeps cache files: that copy is not opened to count
+     * them). 0 where none goes. Additive.
+     */
+    val heldCopies: Int? = 0,
+    /**
+     * How many logins the phone caught for that account the forgetting takes, as the engine counted them for this offer:
+     * that account's own at this server and at [formerOrigins], over a stopped copy too. The count the confirmation says;
+     * null where it cannot tell. Where the count at the yes is another, nothing is forgotten and the confirmation is shown
+     * again with it ([ForgetEarlierResult.NOT_CONFIRMED]).
+     */
+    internal val caughtLogins: Int? = 0,
+    /**
+     * The former addresses of that account held here, whose caught logins the forgetting takes too: [caughtLoginsWaiting]
+     * counts them there as well. Filled by the engine.
+     */
+    internal val formerOrigins: List<String> = emptyList(),
+    /**
+     * How many passkeys the iPhone's AutoFill extension made for that account wait on this device, the only copy of their
+     * private half, as the engine counted them for this offer by their outsides only: that account's own at this server and
+     * at [formerOrigins], over a stopped copy too. The forgetting keeps them, and the confirmation says so ([passkeysLine]).
+     * Null where this device cannot tell. Where the count at the yes is another, nothing is forgotten and the confirmation
+     * is shown again with it ([ForgetEarlierResult.NOT_CONFIRMED]).
+     */
+    internal val queuedPasskeys: Int? = 0,
+    /**
+     * What that account's notes still have to tell, by kind only, as the engine read them for this offer (that account
+     * is never open here): the forgetting deletes them, and [notedLines] says them. Where they differ at the yes,
+     * nothing is forgotten and the confirmation is shown again with them ([ForgetEarlierResult.NOT_CONFIRMED]).
+     */
+    internal val untold: Set<io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind> = emptySet(),
+    /**
+     * The very entries behind [caughtLogins], [queuedPasskeys] and [heldCopies], from the same reading. Where others are there
+     * at the yes, also at the same number, nothing is forgotten and the confirmation is shown again
+     * ([ForgetEarlierResult.NOT_CONFIRMED]).
+     */
+    internal val counted: CountedEntries = CountedEntries.NOT_READ,
 ) {
     val title: CopyKey get() = CopyKey.REMADE_ACCOUNT_TITLE
 
@@ -87,9 +127,14 @@ class EarlierAccountKnown internal constructor(
 
     /**
      * While [confirming], in this order: what goes; with [keptCopy], that its copy is deleted with how many changes were
-     * not sent (or that this device cannot tell); with [restoredStop] too, that the stopped copy goes with the saves the
-     * server may no longer have ([CopyKey.REMADE_ACCOUNT_CONFIRM_STOPPED_COPY]); and always, that it cannot be undone and
-     * what it means if the account was not made again. Empty otherwise.
+     * not sent (or that this device cannot tell); right after that line, the vaults kept under "Recently removed" that go
+     * ([heldCopies]: one, how many, or that this device cannot tell; no line at 0); with [restoredStop] too, that the
+     * stopped copy goes with the saves the server may no longer have ([CopyKey.REMADE_ACCOUNT_CONFIRM_STOPPED_COPY]); and
+     * always, that it cannot be undone and what it means if the account was not made again; then, last, what that
+     * account's notes still have to tell ([notedLines]). Where kept vaults go, or it cannot be told, the copy's line
+     * never says that nothing is lost ([CopyKey.REMADE_ACCOUNT_CONFIRM_COPY_ALL_SENT_KEPT]); where the notes' lines
+     * stand, it never says that every change was synced ([CopyKey.REMADE_ACCOUNT_CONFIRM_COPY_DELETED] in place of
+     * either ALL_SENT line). Empty otherwise.
      */
     val confirmLines: List<CopyLine>
         get() {
@@ -104,12 +149,20 @@ class EarlierAccountKnown internal constructor(
                 }
             } else when (val n = unsentChanges) {
                 null -> CopyLine.of(CopyKey.REMADE_ACCOUNT_CONFIRM_COPY_CANNOT_TELL, email)
-                0 -> CopyLine.of(CopyKey.REMADE_ACCOUNT_CONFIRM_COPY_ALL_SENT, email)
+                // Where the notes' lines stand ([notedLines]), the copy's line never says that every change was synced.
+                0 -> CopyLine.of(if (untold.isNotEmpty()) CopyKey.REMADE_ACCOUNT_CONFIRM_COPY_DELETED else if (heldCopies != 0) CopyKey.REMADE_ACCOUNT_CONFIRM_COPY_ALL_SENT_KEPT else CopyKey.REMADE_ACCOUNT_CONFIRM_COPY_ALL_SENT, email)
                 1 -> CopyLine.of(CopyKey.REMADE_ACCOUNT_CONFIRM_COPY_ONE_UNSENT, email)
                 else -> CopyLine.of(CopyKey.REMADE_ACCOUNT_CONFIRM_COPY_UNSENT, email, n.toString())
             }
+            // Right after the line about the copy: the vaults kept under "Recently removed" that go, with it or apart from any copy.
+            val kept = when (val h = heldCopies) {
+                null -> CopyLine.of(CopyKey.REMADE_ACCOUNT_CONFIRM_HELD_UNKNOWN, email)
+                0 -> null
+                1 -> CopyLine.of(CopyKey.REMADE_ACCOUNT_CONFIRM_HELD_ONE, email)
+                else -> CopyLine.of(CopyKey.REMADE_ACCOUNT_CONFIRM_HELD, email, h.toString())
+            }
             val stopped = if (keptCopy && restoredStop) CopyLine.of(CopyKey.REMADE_ACCOUNT_CONFIRM_STOPPED_COPY) else null
-            return listOfNotNull(CopyLine.of(CopyKey.REMADE_ACCOUNT_CONFIRM, email), copy, stopped, CopyLine.of(CopyKey.REMADE_ACCOUNT_CONFIRM_ALWAYS))
+            return listOfNotNull(CopyLine.of(CopyKey.REMADE_ACCOUNT_CONFIRM, email), copy, kept, stopped, CopyLine.of(CopyKey.REMADE_ACCOUNT_CONFIRM_ALWAYS)) + notedLines
         }
 
     /** While [confirming]: the button that forgets ([EntryApi.forgetEarlierAccount]); null otherwise. */
@@ -117,6 +170,61 @@ class EarlierAccountKnown internal constructor(
 
     /** [result]'s sentence for this address; null for a result with no sentence of its own ([ForgetEarlierResult.STALE]). */
     fun lineFor(result: ForgetEarlierResult): CopyLine? = result.sentence?.let { CopyLine.of(it, email) }
+
+    /**
+     * How many logins autofill caught for the earlier account at this server wait in [store] and go with the forgetting
+     * (that account's own, whether a copy of it is kept or not), counted by what each entry's outside names; entries that
+     * name nobody are not counted. Null where [store] cannot be read now: this device cannot tell. The app reads it when it
+     * shows the confirmation, and again at the yes: where the count changed, it forgets nothing and shows the confirmation
+     * again with the new count. Additive.
+     */
+    fun caughtLoginsWaiting(store: SaveQueueStore): Int? =
+        CaughtLoginsCount.waiting(store, origin, earlierUserId, formerOrigins = formerOrigins)
+
+    /**
+     * The line of the passkeys that wait ([queuedPasskeys]): one, how many ({0}), or that this device cannot tell, each
+     * saying that they stay on this device and that andvari can add them only if the earlier account signs in here again;
+     * null at 0. [confirmLinesWith] draws it while [confirming], right before [CopyKey.REMADE_ACCOUNT_CONFIRM_ALWAYS].
+     * Additive.
+     */
+    val passkeysLine: CopyLine?
+        get() = QueuedPasskeysCount.line(queuedPasskeys, CopyKey.REMADE_ACCOUNT_PASSKEYS_KEPT_ONE, CopyKey.REMADE_ACCOUNT_PASSKEYS_KEPT_MANY, CopyKey.REMADE_ACCOUNT_PASSKEYS_UNKNOWN)
+
+    /**
+     * [confirmLines] for a confirmation that shows [caught], the count of [caughtLoginsWaiting]. Where caught logins go
+     * ([caught] not 0, or null), or passkeys the AutoFill extension made wait ([queuedPasskeys] not 0, or null): the copy's
+     * line never says that every change was synced ([CopyKey.REMADE_ACCOUNT_CONFIRM_COPY_DELETED] in place of either
+     * ALL_SENT line); the caught logins' line comes last of the lines that say what is lost, and [passkeysLine] after it,
+     * right before [CopyKey.REMADE_ACCOUNT_CONFIRM_ALWAYS]; what that account's notes still have to tell ([notedLines])
+     * stays last, after it, as in [confirmLines]. [confirmLines] otherwise, and empty while not [confirming]. Additive.
+     */
+    fun confirmLinesWith(caught: Int?): List<CopyLine> {
+        val lines = confirmLines
+        if (lines.isEmpty()) return lines
+        val said = when (caught) {
+            null -> CopyLine.of(CopyKey.REMADE_ACCOUNT_CAUGHT_LOGINS_UNKNOWN)
+            0 -> null
+            1 -> CopyLine.of(CopyKey.REMADE_ACCOUNT_CAUGHT_LOGINS_LOST_ONE)
+            else -> CopyLine.of(CopyKey.REMADE_ACCOUNT_CAUGHT_LOGINS_LOST_MANY, caught.toString())
+        }
+        val passkeys = passkeysLine
+        if (said == null && passkeys == null) return lines
+        // The notes' lines end [confirmLines]: the caught logins' and the passkeys' lines go before them.
+        val noted = notedLines
+        val out = lines.dropLast(noted.size).map {
+            val allSent = it.key == CopyKey.REMADE_ACCOUNT_CONFIRM_COPY_ALL_SENT || it.key == CopyKey.REMADE_ACCOUNT_CONFIRM_COPY_ALL_SENT_KEPT
+            if (allSent) CopyLine.of(CopyKey.REMADE_ACCOUNT_CONFIRM_COPY_DELETED, email) else it
+        }
+        return out.dropLast(1) + listOfNotNull(said, passkeys) + out.last() + noted
+    }
+
+    /**
+     * What that account's notes still have to tell ([untold]): one line per kind, each once, then
+     * [CopyKey.UNTOLD_GOES]; no name and no number. Empty where nothing stands. Drawn while [confirming], last, after
+     * [CopyKey.REMADE_ACCOUNT_CONFIRM_ALWAYS], inside [confirmLines] and so inside [confirmLinesWith]; where it is not
+     * empty, the copy's line never says that every change was synced. Additive.
+     */
+    val notedLines: List<CopyLine> get() = io.silencelen.andvari.core.app.content.UnsavedAtLock.UntoldKind.lines(untold)
 }
 
 /** What [EntryApi.forgetEarlierAccount] came to. Nothing is sent to the server in any of them. */
@@ -163,6 +271,22 @@ enum class ForgetEarlierResult(override val trouble: Trouble? = null, override v
      * name a third account, the answer is [NOT_CONFIRMED] with the confirmation shown again. Additive.
      */
     ADDRESS_NOW_THE_SERVED_ACCOUNT(sentence = CopyKey.REMADE_ACCOUNT_FORGET_ADDRESS_NOW_SERVED),
+
+    /**
+     * This device could not remove all that the confirmation counted as lost, or could not note the forgetting itself (a full
+     * disk, for example, or a file that another program holds): some of it may be gone, and the account is not forgotten. It is
+     * the answer too where a forgetting of that account had begun before and this device could not read its own records at
+     * this yes. The offer stays, made anew at its first step, also where a forgetting begun earlier was to be finished. Additive.
+     */
+    NOT_ALL_REMOVED(sentence = CopyKey.FORGET_NOT_ALL_REMOVED),
+
+    /**
+     * At the yes, this device could not read its own records, so nothing could be compared with what the confirmation
+     * counted: nothing was removed. The offer stays, made anew at its first step; where the records still cannot be read,
+     * none stands. Where a forgetting of that account had begun before, some of it may be gone already, and the answer is
+     * [NOT_ALL_REMOVED]. Additive.
+     */
+    NOT_READ(sentence = CopyKey.REMADE_ACCOUNT_FORGET_NOT_READ),
 
     STALE(Trouble.STALE),
     ;

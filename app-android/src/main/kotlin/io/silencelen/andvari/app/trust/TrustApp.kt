@@ -18,9 +18,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.text.font.FontFamily
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.silencelen.andvari.app.AuthColumn
 import io.silencelen.andvari.app.Centered
@@ -88,44 +90,50 @@ fun TrustApp(model: TrustModel) {
     @Suppress("UNUSED_EXPRESSION") said // read so a new answer recomposes the screen that shows it
     // A kit on show keeps the phone's screen on up to its own limit ([TrustModel.keepScreenOn]); nothing else does.
     KeepDisplayOn(model.keepScreenOn.collectAsStateWithLifecycle().value)
-    Surface(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            s.oldData?.let { if (it.tellNow) OldDataNotice(model, it) }
-            // A notice above the screen that stays usable, never a wall, as on the desktop.
-            if (model.updateNoticeOn(s)) UpdateNotice()
-            // A fault the app contained in work that answers nothing in place: said once, closable.
-            WentWrongNotice(model)
-            // The phone stopped using andvari for passkeys after it did: said once, until the person answers it.
-            PasskeysDroppedNotice()
-            // A recovery kit that was on show with a refusal was wiped (a lock by hand, the kit's idle limit, or the app's
-            // close): said above whatever is on show, in every phase, until the person dismisses it (section AZ, second
-            // point; section BL, first and fourth).
-            s.kitWiped?.let { KitWipedNoticeView(model, it) }
-            s.rememberedNewAccount?.let { NewAccountRememberedView(model, it) }
-            // The server's policy forbids a copy on devices and this phone's copy is gone: the shared code's notice, read
-            // from the snapshot only (which gives it only to its own account, or where no session is kept), in every
-            // phase, until the person dismisses it.
-            s.policyWipe?.let { PolicyWipeNoticeView(model, it) }
-            // A sign-in over a copy sealed under another master password: said once above whatever opens, until closed.
-            if (s.phase == AppPhase.UNLOCKED) s.account?.signInNotice?.let { SignInNotice(model, it) }
-            Box(Modifier.weight(1f)) {
-                when (s.phase) {
-                    AppPhase.STARTING -> Centered { Sigil() }
-                    AppPhase.ENTRY -> s.entry?.let { EntryRouter(model, s, it) }
-                    AppPhase.LOCKED -> s.locked?.let { LockScreen(model, s, it) }
-                    AppPhase.UNLOCKED -> s.account?.let {
-                        // The backup screen, wherever it opens, learns here whether the copy is stopped at a jump of the
-                        // server's counter.
-                        CompositionLocalProvider(LocalRestoredStop provides restoredStopHolds(it)) { AccountShell(model, s, it) }
-                        // The question for the name a link carries, over whichever screen asked for a link (§6.7).
-                        LinkNameDialog(model, s)
-                        // The ask before a secret is shown or copied, over whatever page asked; a lock takes it away.
-                        AskAgainDialog(model, s)
-                        // The offer to turn the fingerprint ask on again, after the master password answered the ask
-                        // whose key was gone.
-                        FingerprintAskOffer(model, s)
-                        // The quick unlock question, once, after the vault's first opening here, over nothing else.
-                        QuickUnlockOfferInFront(model, s, otherInFront = model.updateNoticeOn(s))
+    // What the presses that wait count their second by. As the app opens or comes back, what stood in front of it still goes
+    // from over it, and something can have come up on the page behind that. So the second begins anew once that is gone.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.pressClock.goesFromOver() }
+    CompositionLocalProvider(LocalPressClock provides model.pressClock, LocalTextToolbar provides pasteAndCopy(model.pressClock)) {
+        WatchesItsWindow()
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                s.oldData?.let { if (it.tellNow) OldDataNotice(model, it) }
+                // A notice above the screen that stays usable, never a wall, as on the desktop.
+                if (model.updateNoticeOn(s)) UpdateNotice()
+                // A fault the app contained in work that answers nothing in place: said once, closable.
+                WentWrongNotice(model)
+                // The phone stopped using andvari for passkeys after it did: said once, until the person answers it.
+                PasskeysDroppedNotice()
+                // A recovery kit that was on show with a refusal was wiped (a lock by hand, the kit's idle limit, or the app's
+                // close): said above whatever is on show, in every phase, until the person dismisses it (section AZ, second
+                // point; section BL, first and fourth).
+                s.kitWiped?.let { KitWipedNoticeView(model, it) }
+                s.rememberedNewAccount?.let { NewAccountRememberedView(model, it) }
+                // The server's policy forbids a copy on devices and this phone's copy is gone: the shared code's notice, read
+                // from the snapshot only (which gives it only to its own account, or where no session is kept), in every
+                // phase, until the person dismisses it.
+                s.policyWipe?.let { PolicyWipeNoticeView(model, it) }
+                // A sign-in over a copy sealed under another master password: said once above whatever opens, until closed.
+                if (s.phase == AppPhase.UNLOCKED) s.account?.signInNotice?.let { SignInNotice(model, it) }
+                Box(Modifier.weight(1f)) {
+                    when (s.phase) {
+                        AppPhase.STARTING -> Centered { Sigil() }
+                        AppPhase.ENTRY -> s.entry?.let { EntryRouter(model, s, it) }
+                        AppPhase.LOCKED -> s.locked?.let { LockScreen(model, s, it) }
+                        AppPhase.UNLOCKED -> s.account?.let {
+                            // The backup screen, wherever it opens, learns here whether the copy is stopped at a jump of the
+                            // server's counter.
+                            CompositionLocalProvider(LocalRestoredStop provides restoredStopHolds(it)) { AccountShell(model, s, it) }
+                            // The question for the name a link carries, over whichever screen asked for a link (§6.7).
+                            LinkNameDialog(model, s)
+                            // The ask before a secret is shown or copied, over whatever page asked; a lock takes it away.
+                            AskAgainDialog(model, s)
+                            // The offer to turn the fingerprint ask on again, after the master password answered the ask
+                            // whose key was gone.
+                            FingerprintAskOffer(model, s)
+                            // The quick unlock question, once, after the vault's first opening here, over nothing else.
+                            QuickUnlockOfferInFront(model, s, otherInFront = model.updateNoticeOn(s))
+                        }
                     }
                 }
             }
@@ -260,7 +268,7 @@ internal fun KitWipedNoticeView(model: TrustModel, notice: io.silencelen.andvari
     Column(Modifier.windowInsetsPadding(WindowInsets(16, 8, 16, 8))) {
         Say(UiText.Plain(notice.email), style = MaterialTheme.typography.titleSmall)
         kitWipedLines(notice).forEachIndexed { i, line -> Say(line, color = if (i == 0) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified) }
-        Quieter(UiText.ph(Placeholder.DISMISS)) { model.dismissKitWiped(notice) }
+        ToldOnce(notice) { Quieter(UiText.ph(Placeholder.DISMISS)) { model.dismissKitWiped(notice) } }
     }
 }
 
@@ -276,7 +284,7 @@ internal fun KitWipedNoticeView(model: TrustModel, notice: io.silencelen.andvari
 internal fun PolicyWipeNoticeView(model: TrustModel, notice: io.silencelen.andvari.core.app.PolicyWipeNotice) {
     Column(Modifier.windowInsetsPadding(WindowInsets(16, 8, 16, 8)).verticalScroll(rememberScrollState())) {
         policyWipeLines(notice).forEach { line -> Say(line) }
-        Quieter(UiText.ph(Placeholder.DISMISS)) { model.dismissPolicyWipe(notice) }
+        ToldOnce(notice) { Quieter(UiText.ph(Placeholder.DISMISS)) { model.dismissPolicyWipe(notice) } }
     }
 }
 

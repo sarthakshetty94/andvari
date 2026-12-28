@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,18 +35,27 @@ import io.silencelen.andvari.core.app.SignOutCheck
 // - Vaults kept under Recently removed: the line that counts them ([SignOutCheck.heldLine]) follows the count's line
 //   in both confirmations. Where no change waits it stands alone in the first confirmation, and its sign-out button
 //   signs out with the check it showed (the second confirmation is drawn only over a count's line).
+// - The account's notes on this phone still have something to tell ([SignOutCheck.notedLines]) that the sign-out deletes:
+//   their lines follow the others in both confirmations, and over a copy that cannot be opened. Where nothing else would be
+//   lost, the first confirmation's sign-out button signs out with the check it showed.
+// - Logins autofill caught wait for this account and nothing else would be lost (not
+//   [SignOutCheck.losesMoreThanCaughtLogins]): the first confirmation says how many go, or that this phone cannot
+//   tell ([caughtLoginsLines]), and its sign-out button signs out with the check it showed. Where more would be lost
+//   too, their line stands in the first confirmation only, and the other rules here decide on a second one.
 // - A copy stopped at a jump of the server's counter: the confirmation asks about the backup file first,
 //   unlocked and locked ([SignOutCheck.restoredLine]), and offers the backup screen while the vault
 //   is open. Where that is all it asks about, its sign-out button signs out with the check it showed.
-// - A check that no longer holds when the person confirms (another change, a lock): the shared code answers
-//   UNSENT_NOT_CONFIRMED, nothing is deleted, and the first confirmation opens again with the new check.
+// - A copy that cannot be opened has a question of its own ([UnopenableSignOutConfirm]): the shared code's line, then
+//   the caught logins that go with the copy; its second answer signs out with the check it showed.
+// - A check that no longer holds when the person confirms (another change, caught login or note, a lock): the shared
+//   code answers UNSENT_NOT_CONFIRMED, nothing is deleted, and the first confirmation opens again with the new check.
 
 /** One sign-out confirmation and its steps. Made by [TrustModel.signOutAsk] and [TrustModel.switchAsk]. */
 class SignOutAsk internal constructor(
     private val model: TrustModel,
     /** The act when nothing waits: [AppApi.signOut], or the switch. */
     private val plain: suspend AppApi.() -> IntentResult,
-    /** The act after the person's second confirmation of the check on show. */
+    /** The act after the person's yes to the check on show, where it needs one ([SignOutCheck.needsConfirmation]). */
     private val confirmed: suspend AppApi.(SignOutCheck) -> IntentResult,
     /** The switch to another server's invitation (its second confirmation names that act), not a plain sign-out. */
     internal val switching: Boolean = false,
@@ -148,8 +156,11 @@ class SignOutAsk internal constructor(
         refresh()
     }
 
-    /** The second confirmation is needed for the check on show. */
-    val asksTwice: Boolean get() = check?.needsConfirmation == true
+    /**
+     * More than caught logins would go with the copy, or this phone cannot tell
+     * ([SignOutCheck.losesMoreThanCaughtLogins]): a second confirmation is only for that.
+     */
+    val asksTwice: Boolean get() = check?.losesMoreThanCaughtLogins == true
 
     /**
      * The open vault's content, the backup screen's own; null while the vault is locked or the account is signed out
@@ -172,10 +183,11 @@ class SignOutAsk internal constructor(
     }
 
     /**
-     * The sign-out button. On the first confirmation: signs out when nothing waits; where the check has no count's line
-     * and asks only about the backup file of a stopped copy or the vaults kept under Recently removed (their lines
-     * stood in this confirmation), signs out with that check; otherwise opens the second one. On the second: signs out
-     * with the check it showed.
+     * The sign-out button. On the first confirmation: signs out when nothing waits; signs out with the check it showed
+     * where no more than caught logins would go, or what the account's notes still have to tell (not
+     * [SignOutCheck.losesMoreThanCaughtLogins]), or where the check has no count's line and asks only about the backup file
+     * of a stopped copy or the vaults kept under Recently removed (their lines stood in this confirmation); otherwise opens
+     * the second one. On the second: signs out with the check it showed.
      */
     fun confirm() {
         val c = check
@@ -185,7 +197,7 @@ class SignOutAsk internal constructor(
             Step.SECOND -> if (c != null) go { confirmed(this, c) } else go(plain)
             else -> if (c == null || !c.needsConfirmation) {
                 go(plain)
-            } else if (c.line == null && (c.restoredLine != null || c.heldLine != null)) {
+            } else if (!c.losesMoreThanCaughtLogins || (c.line == null && (c.restoredLine != null || c.heldLine != null))) {
                 go { confirmed(this, c) }
             } else {
                 step = Step.SECOND
@@ -244,10 +256,6 @@ internal fun unopenableLines(check: SignOutCheck?): List<CopyLine> = listOfNotNu
 /** The two answers over a copy that cannot be opened, in this order, as handed; nothing for any other check. */
 internal fun unopenableAnswers(check: SignOutCheck?): List<CopyLine> = listOfNotNull(check?.tryAgainLabel, check?.deleteCopyLabel)
 
-/** Whether this phone holds a login caught by autofill, readable locked and open; false when it cannot be read. */
-internal fun phoneHoldsCaughtLogins(context: android.content.Context): Boolean =
-    runCatching { TrustSeam.saveQueue(context).entries().isNotEmpty() }.getOrDefault(false)
-
 /**
  * How many logins autofill caught for the account of [check] wait in [queue] ([SignOutCheck.caughtLoginsWaiting]): null
  * when the queue cannot be read now; 0 without a check.
@@ -257,17 +265,24 @@ internal fun caughtLoginsWaiting(queue: io.silencelen.andvari.core.app.SaveQueue
 
 /** [caughtLoginsWaiting] in this phone's queue; null when it cannot be opened or read. */
 internal fun phoneCaughtLoginsWaiting(context: android.content.Context, check: SignOutCheck?): Int? =
-    runCatching { caughtLoginsWaiting(TrustSeam.saveQueue(context), check) }.getOrNull()
+    phoneCaughtLogins(context) { caughtLoginsWaiting(it, check) }
 
 /**
- * The line that says where caught logins stand. Over a stopped copy (its sign-out keeps every caught login): only where
- * the backup line is there and the phone holds one ([queueHoldsEntry]), that they stay. Over any other copy the sign-out
- * deletes this account's own ([own] of them, null where that can't be told): how many are lost, or that it can't be told;
- * nothing where none of its own waits.
+ * What [count] finds in this phone's queue of the logins autofill caught ([TrustSeam.saveQueue]), for each question whose
+ * yes deletes them; null when the queue cannot be opened or read: this phone cannot tell, and never says that none waits.
  */
-internal fun caughtLoginsLines(check: SignOutCheck?, queueHoldsEntry: Boolean, own: Int?): List<UiText> = when {
+internal fun phoneCaughtLogins(context: android.content.Context, count: (io.silencelen.andvari.core.app.SaveQueueStore) -> Int?): Int? =
+    runCatching { count(TrustSeam.saveQueue(context)) }.getOrNull()
+
+/**
+ * The line about this account's caught logins. Over a stopped copy the sign-out keeps them: the shared code's own line
+ * says how many stay, and until when andvari can save them ([SignOutCheck.caughtKeptLine]). Over any other copy the
+ * sign-out deletes them ([own] of them, null where that can't be told): the line says how many are lost, or that this
+ * phone can't tell. Nothing where none of its own waits.
+ */
+internal fun caughtLoginsLines(check: SignOutCheck?, own: Int?): List<UiText> = when {
     check == null -> emptyList()
-    check.restoredStop -> if (queueHoldsEntry && restoredLines(check).isNotEmpty()) listOf(UiText.ph(Placeholder.SIGN_OUT_CAUGHT_LOGINS_KEPT)) else emptyList()
+    check.restoredStop -> listOfNotNull(check.caughtKeptLine?.let { UiText.of(it) })
     own == null -> listOf(UiText.ph(Placeholder.SIGN_OUT_CAUGHT_LOGINS_UNKNOWN))
     own == 0 -> emptyList()
     own == 1 -> listOf(UiText.ph(Placeholder.SIGN_OUT_CAUGHT_LOGINS_LOST_ONE))
@@ -279,9 +294,10 @@ internal fun sendAnswerWords(r: SendFirstResult?): UiText? = r?.let { UiText.for
 
 /**
  * The shared code's lines of what the sign-out loses, in order: the count of changes not sent ([SignOutCheck.line]),
- * then the vaults kept under Recently removed that it also removes ([SignOutCheck.heldLine]). Empty when nothing is lost.
+ * then the vaults kept under Recently removed that it also removes ([SignOutCheck.heldLine]), and last what the account's
+ * notes still have to tell ([SignOutCheck.notedLines]). Empty when none of these stands.
  */
-internal fun lossLines(check: SignOutCheck?): List<CopyLine> = listOfNotNull(check?.line, check?.heldLine)
+internal fun lossLines(check: SignOutCheck?): List<CopyLine> = listOfNotNull(check?.line, check?.heldLine) + check?.notedLines.orEmpty()
 
 /**
  * The part of a first confirmation about changes not sent: the shared code's lines ([lossLines]), what sending first
@@ -329,7 +345,7 @@ internal fun SignOutConfirm(ask: SignOutAsk, s: AppSnapshot, title: UiText, warn
                         Second(UiText.ph(Placeholder.EXPORT_BACKUP), enabled = !s.busy) { ask.backupFirst { backup.export(ExportKind.BACKUP) } }
                     }
                     val context = androidx.compose.ui.platform.LocalContext.current
-                    for (line in caughtLoginsLines(ask.check, phoneHoldsCaughtLogins(context), phoneCaughtLoginsWaiting(context, ask.check))) Say(line)
+                    for (line in caughtLoginsLines(ask.check, phoneCaughtLoginsWaiting(context, ask.check))) Say(line)
                     body?.let { Say(it) }
                     warning?.let { Say(it, color = MaterialTheme.colorScheme.error) }
                     UnsentLines(ask, s)
@@ -343,9 +359,12 @@ internal fun SignOutConfirm(ask: SignOutAsk, s: AppSnapshot, title: UiText, warn
 }
 
 /**
- * The first confirmation over a copy that cannot be opened: [title], the shared code's line in the error colour, and its
- * two answers (try opening it again, delete the copy), both held while the first is on its way; the way out closes it.
- * Nothing of the ordinary question is drawn: no backup is possible and no count of changes is known.
+ * The first confirmation over a copy that cannot be opened: [title], the shared code's line in the error color, under it
+ * the line of the caught logins ([caughtLoginsLines]), in the same look where they go with the copy and in plain ink
+ * where they stay, then what the account's notes still have to tell ([SignOutCheck.notedLines]), and its two answers
+ * (try opening it again, delete the copy), both held while the first is on its way;
+ * the way out closes it. Nothing else of the ordinary question is drawn: no backup is possible and no count of changes is
+ * known.
  */
 @Composable
 internal fun UnopenableSignOutConfirm(ask: SignOutAsk, title: UiText, dismiss: UiText) {
@@ -355,6 +374,12 @@ internal fun UnopenableSignOutConfirm(ask: SignOutAsk, title: UiText, dismiss: U
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 for (line in unopenableLines(ask.check)) Say(UiText.of(line), color = MaterialTheme.colorScheme.error)
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val stay = ask.check?.restoredStop == true
+                for (line in caughtLoginsLines(ask.check, phoneCaughtLoginsWaiting(context, ask.check))) {
+                    if (stay) Say(line) else Say(line, color = MaterialTheme.colorScheme.error)
+                }
+                for (line in ask.check?.notedLines.orEmpty()) Say(UiText.of(line), color = MaterialTheme.colorScheme.error)
                 val answers = unopenableAnswers(ask.check)
                 answers.getOrNull(0)?.let { Second(UiText.of(it), enabled = !ask.trying) { ask.tryAgain() } }
                 answers.getOrNull(1)?.let { Second(UiText.of(it), enabled = !ask.trying) { ask.deleteCopy() } }
@@ -366,21 +391,20 @@ internal fun UnopenableSignOutConfirm(ask: SignOutAsk, title: UiText, dismiss: U
 
 /**
  * The second confirmation: its own short title (the same entry in both apps), the shared code's line again (how many
- * changes are lost, or that this phone cannot tell) with the line of the vaults kept under Recently removed it also
- * removes after it, and the one button that signs out over them. [onBack] is the way out; nothing is deleted. The
- * lines are the dialog's text, which scrolls: as the title it filled the dialog at the largest font and pushed the
- * buttons out.
+ * changes are lost, or that this phone cannot tell), then the others of [lossLines], and the one button that signs out
+ * over them. [onBack] is the way out; nothing is deleted. The lines are the dialog's text, which scrolls: as the title it
+ * filled the dialog at the largest font and pushed the buttons out.
  */
 @Composable
 internal fun SecondSignOutConfirm(ask: SignOutAsk, dismiss: UiText, onBack: () -> Unit) {
     if (ask.step != SignOutAsk.Step.SECOND) return
     val line = ask.check?.line ?: return
-    val held = ask.check?.heldLine
+    val more = lossLines(ask.check).drop(1)
     val large = largeFont()
     AlertDialog(
         onDismissRequest = onBack,
         title = { Say(UiText.ph(if (ask.switching) Placeholder.SWITCH_SECOND_CONFIRM else Placeholder.SIGN_OUT_SECOND_CONFIRM)) },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) { Say(UiText.of(line), color = MaterialTheme.colorScheme.error); held?.let { Say(UiText.of(it), color = MaterialTheme.colorScheme.error) } } },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { Say(UiText.of(line), color = MaterialTheme.colorScheme.error); for (l in more) Say(UiText.of(l), color = MaterialTheme.colorScheme.error) } },
         confirmButton = {
             val confirm = @Composable {
                 TextButton(onClick = { ask.confirm() }) { Say(UiText.ph(if (ask.switching) Placeholder.SWITCH_ALL_THE_SAME else Placeholder.SIGN_OUT_ALL_THE_SAME), color = MaterialTheme.colorScheme.error) }

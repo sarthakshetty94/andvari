@@ -389,7 +389,7 @@ class EditorDropRoadsTest {
         val first = assertIs<EntryScreen.FirstRun>(w.app.snapshot.entry)
         assertNull(first.notice, "no other notice is replaced")
         assertEquals(line4, first.editorNotKeptAtForget)
-        w.app.entry.dismissNotice(first)
+        w.app.entry.dismissEditorNotKept(first)
         assertNull(assertIs<EntryScreen.FirstRun>(w.app.snapshot.entry).editorNotKeptAtForget, "dismissed")
     }
 

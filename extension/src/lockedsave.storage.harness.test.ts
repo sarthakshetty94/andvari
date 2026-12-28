@@ -7,7 +7,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { settle } from "./testing/bgharness.ts";
 import { updatesLogin } from "./testing/lockedsaveseam.ts";
-import { newestUpdateOffer, placesHolding, pressSaveWhileLocked, restartedWithShop, SHOP, twoAccounts, unlockAs } from "./testing/lockedsavekit.ts";
+import { newestUpdateOffer, offersSince, placesHolding, pressSaveWhileLocked, restartedWithShop, SHOP, twoAccounts, unlockAs } from "./testing/lockedsavekit.ts";
 
 const NEW_PW = "Caught-shop-pw-3";
 const TYPO_PW = "Stored-shop-pw-l";
@@ -31,7 +31,7 @@ test("an approved locked save that became an Update offer at the unlock is held 
   await pressSaveWhileLocked(w, SHOP, "alice", TYPO_PW);
   const from = world.tabMessages.length;
   await unlockAs(w, acct);
-  const offer = newestUpdateOffer(world, from, shopId);
+  const offer = newestUpdateOffer(offersSince(world, from), shopId);
   assert.ok(offer && updatesLogin(offer) === shopId, "the Update offer waits for its press");
   assert.deepEqual(await placesHolding(world, TYPO_PW), [], "while the offer waits");
   await world.start();

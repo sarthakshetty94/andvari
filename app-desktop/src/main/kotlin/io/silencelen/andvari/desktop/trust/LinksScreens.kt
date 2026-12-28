@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -206,30 +205,32 @@ internal fun OtherInstanceWindow(model: TrustModel, s: AppSnapshot, opened: Open
     LaunchedEffect(s) { ask.reread() }
     // The second confirmation's way out goes back to this window; the invitation stays.
     if (ask.second) return SecondConfirmation(ask, s) { ask.back() }
-    AlertDialog(
+    val words = listOf(opened.line.english, opened.inviteInstance.origin, ask.losses, unfinishedRestore(model))
+    QuestionDialog(
+        words = words,
         onDismissRequest = cancel,
         title = { Say(UiText.ph(Placeholder.OTHER_INSTANCE_TITLE), style = MaterialTheme.typography.titleMedium) },
         text = {
-            Column(Modifier.widthIn(min = 320.dp, max = 560.dp).verticalScroll(rememberScrollState())) {
-                Say(opened.line)
-                Gap(10)
-                // The server the switch goes to, as the current app's gate shows the address it will dial.
-                InstanceName(opened.inviteInstance)
-                Gap(10)
-                Say(opened.signOutLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                // A stopped copy's backup line, and the way to its backup screen. The invitation stays open meanwhile:
-                // this window is drawn on the Sharing page, which the shell leaves for the vault page and its panel.
-                RestoredStopAsk(model, ask, s) {}
-                // How many changes made here the switch would lose, or what the last try to send them said.
-                UnsentLines(ask)
-                // A restore of a backup not finished on this computer: its record goes with the sign-out.
-                UnfinishedRestoreLine(model)
-                // A switch the other server did not answer signs nothing out; its sentence is said here, over the page.
-                SaidHere(model, s)
-            }
+            Say(opened.line)
+            // The server the switch goes to, as the current app's gate shows the address it will dial.
+            InstanceName(opened.inviteInstance)
+            Say(opened.signOutLine, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // A stopped copy's backup line, and the way to its backup screen. The invitation stays open meanwhile:
+            // this window is drawn on the Sharing page, which the shell leaves for the vault page and its panel.
+            RestoredStopAsk(model, ask, s) {}
+            // How many changes made here the switch would lose, or what the last try to send them said.
+            UnsentLines(ask)
+            // A restore of a backup not finished on this computer: its record goes with the sign-out.
+            UnfinishedRestoreLine(model)
+            // A switch the other server did not answer signs nothing out; its sentence is said here, over the page.
+            SaidHere(model, s)
         },
         // Cancel first, then "try sending them first" where it is offered, then the switch.
-        confirmButton = { ConfirmationButtons(UiText.of(CopyKey.CANCEL), cancel, ask, s, UiText.of(opened.switchLabel)) { ask.proceed() } },
+        confirmButton = {
+            Held(words to ask.said?.shown()) {
+                ConfirmationButtons(UiText.of(CopyKey.CANCEL), cancel, ask, s, UiText.of(opened.switchLabel)) { ask.proceed() }
+            }
+        },
     )
 }
 

@@ -8,6 +8,7 @@ import io.silencelen.andvari.core.app.content.KeptStorage
 import io.silencelen.andvari.core.app.content.StrictBlobStore
 import io.silencelen.andvari.core.app.content.StrictRecordStore
 import io.silencelen.andvari.core.app.content.StrictSaveQueueStore
+import io.silencelen.andvari.core.client.renameOnDisk
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -145,6 +146,7 @@ internal class AndroidSaveQueue(private val dir: File) : io.silencelen.andvari.c
             }
             // No REPLACE_EXISTING: an entry already at [id] stays, and this one is not written.
             Files.move(tmp.toPath(), target.toPath())
+            renameOnDisk(target)
             true
         } catch (e: IOException) {
             tmp.delete()
@@ -166,7 +168,10 @@ internal class AndroidSaveQueue(private val dir: File) : io.silencelen.andvari.c
 internal object AppFiles {
     fun tmpOf(target: File): File = File(target.absoluteFile.parentFile, target.name + ".tmp")
 
-    /** [bytes] to [target], replacing it only once they are written and synced. True when written; throws otherwise. */
+    /**
+     * [bytes] to [target], replacing it only once they are written and synced; the disk is asked to take the rename, too,
+     * before this returns ([renameOnDisk]). True when written; throws otherwise.
+     */
     fun writeReplacing(target: File, bytes: ByteArray): Boolean {
         val parent = target.absoluteFile.parentFile
         if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) throw IOException("no directory for the record")
@@ -177,6 +182,7 @@ internal object AppFiles {
                 out.fd.sync()
             }
             Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            renameOnDisk(target)
         } catch (e: Throwable) {
             tmp.delete()
             throw e

@@ -133,7 +133,8 @@ internal object IphoneFrameRows {
      * each in the plain look (it says what happened, it is not a fault), then one quiet dismiss (drawn as a link, as the
      * wiped kit's), the only thing that takes it away ([IphoneTrustModel.dismissPolicyWipe]). The ids hold the notice's mark ([IphoneForm.policyWipeMark]), never
      * the server's name, so that a dismiss kept from an earlier drawing finds no row once another notice stands, and the
-     * model's dismiss acts only on the notice it is handed. Nothing otherwise.
+     * model's dismiss acts only on the notice it is handed. If it is one that a screen reader says by itself, VoiceOver also
+     * has to meet it when it comes up in the place of a press ([IphoneForm.toMeet]). Nothing otherwise.
      */
     private fun policyWipe(form: IphoneForm, model: IphoneTrustModel, s: AppSnapshot): List<IphoneRow> {
         val notice = s.policyWipe
@@ -148,6 +149,7 @@ internal object IphoneFrameRows {
             val once = if (told) "policyWipe.$mark.${i + 1}" else null
             rows += IphoneRow.Line("frame.policyWipe.line.${i + 1}", IphoneText.of(line), IphoneLineLook.PLAIN, onceKey = once)
         }
+        if (told) form.toMeet("frame.policyWipe.line.1", rows.filterIsInstance<IphoneRow.Line>())
         rows += form.press("frame.policyWipe.dismiss.$mark", IphoneSentences.placeholder(IphonePlaceholder.DISMISS), null, IphonePressStyle.QUIET, true, false, emptyList()) { _, run ->
             model.dismissPolicyWipe(notice)
             run.done()

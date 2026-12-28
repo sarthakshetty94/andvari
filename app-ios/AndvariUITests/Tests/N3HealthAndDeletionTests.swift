@@ -132,6 +132,9 @@ final class N3HealthAndDeletionTests: UITestCase {
     /// deletion, a sign-in with that address and master password is refused: the sign-in stays, with the answer said
     /// above it, and no vault opens.
     func test02_DeletingTheThrowawayAccountLeavesTheAppOnTheFirstScreen() {
+        // It signs out if need be, signs in as the throwaway account, deletes that account and tries to sign in to it
+        // again. On a slow simulator that can take most of the ten minutes XCTest allows by default.
+        executionTimeAllowance = 900
         var throwawayShown = false
         launchNewScreens()
         step("signed-out") {

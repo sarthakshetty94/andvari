@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.AppSnapshot
 import io.silencelen.andvari.core.app.CopyKey
@@ -26,13 +27,15 @@ import io.silencelen.andvari.core.app.NewAccountRememberedNotice
  * (the address and the server), the two possibilities (the account was deleted and made again; or the server is not
  * giving this phone the account it knows) and how to tell, neither preferred; at its second step the confirmation's
  * heading and every line it carries (what goes; a copy of the account kept here, with how many of its changes were not
- * sent or that this phone cannot tell; that it cannot be undone and what it means if the account was not made again).
+ * sent or that this phone cannot tell; the logins autofill caught for that account ([caught], asked at this step only:
+ * how many, or null where this phone cannot tell); that it cannot be undone and what it means if the account was not
+ * made again; last, what that account's notes still have to tell).
  */
-internal fun earlierAccountLines(offer: EarlierAccountKnown): List<UiText> =
+internal fun earlierAccountLines(offer: EarlierAccountKnown, caught: () -> Int? = { 0 }): List<UiText> =
     if (!offer.confirming) {
         listOf(UiText.of(offer.title), UiText.of(offer.refusal), UiText.of(offer.ifRemade), UiText.of(offer.ifServer), UiText.of(offer.howToTell))
     } else {
-        listOfNotNull(offer.confirmTitle?.let { UiText.of(it) }) + offer.confirmLines.map { UiText.of(it) }
+        listOfNotNull(offer.confirmTitle?.let { UiText.of(it) }) + offer.confirmLinesWith(caught()).map { UiText.of(it) }
     }
 
 /**
@@ -43,8 +46,9 @@ internal fun earlierAccountLines(offer: EarlierAccountKnown): List<UiText> =
 @Composable
 internal fun EarlierAccountOffer(model: TrustModel, s: AppSnapshot, offer: EarlierAccountKnown) {
     if (s.phase != AppPhase.ENTRY) return
+    val context = LocalContext.current
     Gap(8)
-    earlierAccountLines(offer).forEachIndexed { i, line ->
+    earlierAccountLines(offer) { phoneCaughtLogins(context, offer::caughtLoginsWaiting) }.forEachIndexed { i, line ->
         Say(line, style = if (i == 0) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
     }
     Gap(8)
@@ -60,8 +64,9 @@ internal fun EarlierAccountOffer(model: TrustModel, s: AppSnapshot, offer: Earli
 /**
  * After a deletion whose outcome is not known (its deletion screen, its lock screen, the first screen's notice): the
  * shared code's offer to forget that account on this phone ([io.silencelen.andvari.core.app.ForgetUnknownDeletion]),
- * drawn as the other forgetting is. The offer; on its tap the second step with the confirmation's line and what goes
- * of the changes not sent; two buttons of the same weight, neither default nor focused. Each reads the check at the tap.
+ * drawn as the other forgetting is. The offer; on its tap the second step: the confirmation, then what goes of the
+ * changes not sent, of the vaults kept under Recently removed and of the logins autofill caught, and what the account's
+ * notes still have to tell; two buttons of the same weight, neither default nor focused. Each reads the check at the tap.
  */
 @Composable
 internal fun ForgetUnknownDeletionOffer(model: TrustModel, s: AppSnapshot, section: String? = null) {
@@ -70,8 +75,9 @@ internal fun ForgetUnknownDeletionOffer(model: TrustModel, s: AppSnapshot, secti
     val content by model.content.collectAsState()
     // The backup screen of a stopped copy opens as Settings' own export does; it forgets and closes nothing here.
     val backup = content?.let { rememberTransferActions(it) }
+    val context = LocalContext.current
     Gap(8)
-    forgetUnknownLines(check, confirming = asked === check).forEachIndexed { i, line ->
+    forgetUnknownLines(check, confirming = asked === check) { phoneCaughtLogins(context, check::caughtLoginsWaiting) }.forEachIndexed { i, line ->
         Say(line)
         if (i == 0 && asked === check && forgetUnknownOffersBackup(check, backup != null)) {
             Second(UiText.ph(Placeholder.EXPORT_BACKUP), enabled = !s.busy) { backup?.export(ExportKind.BACKUP) }
@@ -89,10 +95,20 @@ internal fun ForgetUnknownDeletionOffer(model: TrustModel, s: AppSnapshot, secti
 
 /**
  * The second step's lines: where the copy is stopped, the question about a backup file first, then the confirmation, then
- * how many changes not sent go (or that this phone cannot tell). The offer itself is its button.
+ * how many changes not sent go, or that this phone cannot tell. It says that every change has synced only where no login
+ * autofill caught goes, the copy isn't stopped and the account's notes have nothing left to tell. Then come the vaults kept
+ * under Recently removed that go too, those logins ([caught], asked at this step only: how many, or null where this phone
+ * cannot tell; where the copy is stopped, how many of them stay), and last what the account's notes still have to tell.
+ * The offer itself is its button.
  */
-internal fun forgetUnknownLines(check: io.silencelen.andvari.core.app.ForgetUnknownDeletion, confirming: Boolean): List<UiText> =
-    if (confirming) listOfNotNull(check.restoredLine?.let { UiText.of(it) }) + listOf(UiText.of(check.confirmLine), UiText.of(check.unsentLine)) else emptyList()
+internal fun forgetUnknownLines(check: io.silencelen.andvari.core.app.ForgetUnknownDeletion, confirming: Boolean, caught: () -> Int? = { 0 }): List<UiText> {
+    if (!confirming) return emptyList()
+    val logins = caught()
+    val lines = listOfNotNull(
+        check.restoredLine, check.confirmLine, check.unsentLineWith(logins), check.heldLine, check.caughtLine(logins), check.caughtKeptLine,
+    )
+    return (lines + check.notedLines).map { UiText.of(it) }
+}
 
 /** The way to the backup screen is offered under the restored line: the check carries the stop and the vault's content is open. */
 internal fun forgetUnknownOffersBackup(check: io.silencelen.andvari.core.app.ForgetUnknownDeletion?, vaultOpen: Boolean): Boolean =

@@ -175,24 +175,36 @@ final class N1AppFlowTests: UITestCase {
         }
         step("one-time-code") {
             // The code stands hidden until its Show press, which asks; once shown, one row: the code heard as its six
-            // digits one at a time, the seconds it has left heard in words inside the same row, and the row's own copy
-            // press. No line of seconds and no copy press stand apart from it.
-            guard showNewItemCode(answering: Fixture.password) else { return }
-            let code = element("vault.item.code.value")
-            require(code, "the one-time code")
-            reachNewRow(code)
-            let copy = code.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "vault.item.code.copy.")).firstMatch
+            // digits one at a time, the seconds it has left heard in words inside the same row, and the row's own Hide and
+            // copy presses. No line of seconds and no copy press stand apart from it. The app hides a shown code as its half
+            // minute ends, so the Show press is brought into reach first, the test waits until at least twenty seconds
+            // are left, and the row is read in one look.
+            let show = newElement(beginningWith: "vault.item.code.show.")
+            _ = waitUntil(10) { show.exists }
+            reachNewRow(show)
+            if Authenticator.secondsLeft < 20 {
+                Thread.sleep(forTimeInterval: Double(Authenticator.secondsLeft + 1))
+            }
             var labels: [String] = []
             var digits = ""
             var left = ""
-            let running = waitUntil(10) {
-                labels = code.staticTexts.allElementsBoundByIndex.map(\.label)
+            var hideStands = false
+            var copyStands = false
+            var leftApart = false
+            let running = showNewItemCode(answering: Fixture.password, reading: {
+                let seen = self.newSeenAtOnce()
+                guard let code = seen.first(where: { $0.identifier == "vault.item.code.value" }) else { return false }
+                let row = self.newElements(under: code).dropFirst()
+                labels = row.filter { $0.elementType == .staticText }.map { $0.label }
                 digits = labels.first { $0.range(of: #"^\d( \d){5}$"#, options: .regularExpression) != nil } ?? ""
                 left = labels.first { $0.range(of: #"^\d+\s*[^\d\s]"#, options: .regularExpression) != nil } ?? ""
-                return !digits.isEmpty && !left.isEmpty && copy.exists
-            }
-            XCTAssertTrue(running, "a six-digit code with its seconds left and its copy press in one row; the row read \(labels), copy press \(copy.exists)")
-            XCTAssertFalse(element("vault.item.code.left").exists, "the seconds left stand inside the code's row, not on a line of their own")
+                hideStands = row.contains { $0.identifier.hasPrefix("vault.item.code.hide.") }
+                copyStands = row.contains { $0.identifier.hasPrefix("vault.item.code.copy.") }
+                leftApart = seen.contains { $0.identifier == "vault.item.code.left" }
+                return !digits.isEmpty && !left.isEmpty && hideStands && copyStands
+            })
+            XCTAssertTrue(running, "a six-digit code with its seconds left, its Hide press and its copy press in one row; the row read \(labels), Hide press \(hideStands), copy press \(copyStands)")
+            XCTAssertFalse(leftApart, "the seconds left stand inside the code's row, not on a line of their own")
             XCTAssertFalse(left.hasSuffix("s") && left.dropLast().allSatisfy(\.isNumber), "the seconds left are heard in words, not as the drawn \(left)")
         }
         step("back-to-list") {

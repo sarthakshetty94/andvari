@@ -1,9 +1,10 @@
 import * as T from "./copy.ts";
 import { fillApproved } from "./errors.ts";
-import { nameFold, shownName } from "./itemtext.ts";
+import { nameFold, readsAsSelf, shownName } from "./itemtext.ts";
 import type { ListedVault, RowOwner, RowReason, SaveVaultRow } from "./messages.ts";
 import type { OwnerContact } from "./accountstate.ts";
 import type { VaultState } from "./vaultlogchain.ts";
+import { quotedCardName } from "./trustgate.ts";
 import { sharedWriteHead, type WriteGateFacts } from "./writegate.ts";
 
 /**
@@ -80,25 +81,29 @@ const SECOND: Record<RowReason, string> = {
  * `ownerKey`) and the account's own contact records ([contacts], by user id): this account ([me]) is the person's own;
  * another owner is named only where the account keeps a contact for that user whose identity key is the very owner key
  * the log names; anyone else, and a vault with no verified state held, by the fixed words. Never the server's member
- * list, a display name, a role or the vault's own name.
+ * list, a display name, a role or the vault's own name. A contact chose the name they go by, so one that reads as the person
+ * who is signed in with [address], or draws nothing, gives way to andvari's words.
  */
 export function rowOwner(
   state: Pick<VaultState, "owner" | "ownerKey"> | null | undefined,
   me: string,
   contacts: Readonly<Record<string, OwnerContact>> | null | undefined,
+  address: string,
 ): RowOwner {
   if (!state) return { kind: "stranger" };
   if (state.owner === me) return { kind: "yours" };
   const c = contacts && Object.prototype.hasOwnProperty.call(contacts, state.owner) ? contacts[state.owner] : undefined;
-  return c !== undefined && c.identityPub === state.ownerKey ? { kind: "contact", label: c.label } : { kind: "stranger" };
+  if (c === undefined || c.identityPub !== state.ownerKey) return { kind: "stranger" };
+  return { kind: "contact", label: shownName(c.label) === "" || readsAsSelf(c.label, address) ? T.CONTACT_NAME_MISLEADING : c.label };
 }
 
-/** The owner line drawn under a row's name: "Yours", or "Owned by" the contact's label as every name is shown, or the
- *  fixed words (a label that cleans to nothing is drawn by them too). Never cut short. */
+/** The owner line drawn under a row's name: "Yours", or "Owned by your contact" and the name they chose in quotes, as every name in
+ *  quotes is shown, or the fixed words without them (a name of nothing but quotation marks is drawn by them too). Never cut short. */
 export function ownerLine(o: RowOwner): string {
   if (o.kind === "yours") return T.VAULT_ROW_YOURS;
-  const label = o.kind === "contact" ? shownName(o.label) : "";
-  return fillApproved(T.VAULT_ROW_OWNED_BY, label === "" ? T.VAULT_ROW_OWNER_NOT_A_CONTACT : label);
+  if (o.kind === "stranger") return fillApproved(T.VAULT_ROW_OWNED_BY, T.VAULT_ROW_OWNER_NOT_A_CONTACT);
+  const label = o.label === T.CONTACT_NAME_MISLEADING ? "" : quotedCardName(o.label);
+  return label === "" ? fillApproved(T.VAULT_ROW_OWNED_BY, T.CONTACT_NAME_MISLEADING) : fillApproved(T.VAULT_ROW_OWNED_BY_CONTACT, label);
 }
 
 /**
@@ -114,11 +119,23 @@ export function rowLines(r: SaveVaultRow, all: readonly ListedVault[] = [r]): { 
   return { first: lines.first, second: lines.second === null ? owner : `${owner}\n${lines.second}` };
 }
 
+/** How many characters of a name its row is taken to show. The two lines it gets (popup.css .vault-row-name) hold about
+ *  this many of the widest letters where the first line breaks early, and three times as many of the usual ones. In a
+ *  narrower window, such as the options page at 320 px, they hold fewer. */
+const ROW_NAME_SEEN = 24;
+/** [name] as rows are compared: folded (nameFold), and of a longer one its start alone, since its row may cut the rest. */
+function rowFold(name: string): string {
+  const fold = nameFold(name);
+  return fold.length > ROW_NAME_SEEN ? `${fold.slice(0, ROW_NAME_SEEN)}\n` : fold;
+}
+
 /**
  * A row's name and kind line: the personal row has its name only; every shared row says it is a shared vault, and why. Among
- * [all] (the rows drawn with it, and every other shared vault the session lists, drawn or not), a shared row whose name reads the same as another's (nameFold: cleaned as shown and
- * NFKC-folded) is told apart in its second line: by when each vault was made where every such row's made time is known
- * and they all differ, else by its place among the rows of that name, so two look-alike vaults never draw alike.
+ * [all] (the rows drawn with it, and every other shared vault the session lists, drawn or not), a shared row whose name
+ * reads the same as another's, or starts the same where a row may cut it ({@link rowFold}), is told apart in its second
+ * line by when each vault was made, where that is known for all of them and differs. Where it isn't, only the rows that
+ * bear the very same name are told apart: by when each was made, or else by its place. So two vaults of one name never
+ * draw alike.
  */
 function kindLines(r: SaveVaultRow, all: readonly ListedVault[]): { first: string; second: string | null } {
   if (r.personal) return { first: T.VAULT_ROW_PERSONAL, second: null };
@@ -126,22 +143,25 @@ function kindLines(r: SaveVaultRow, all: readonly ListedVault[]): { first: strin
   // changes nothing).
   const first = r.name === null ? T.VAULT_ROW_NAME_UNKNOWN : shownName(r.name);
   const second = SECOND[r.reason];
-  const fold = nameFold(first);
-  const alike = all.filter((o) => !o.personal && nameFold(o.name ?? T.VAULT_ROW_NAME_UNKNOWN) === fold);
-  if (alike.length < 2) return { first, second };
-  // A made time no date can hold (past the year 275760) is as good as none: the rows are then told apart by place.
-  const made = alike.map((o) => (o.createdAt && Number.isFinite(new Date(o.createdAt).getTime()) ? madeWhen(o.createdAt) : null));
-  if (made.every((m) => m !== null) && new Set(made).size === alike.length) {
-    return { first, second: fillApproved(T.VAULT_ROW_SAME_NAME_MADE, second, madeWhen(r.createdAt!)) };
+  const fold = rowFold(first);
+  const alike = all.filter((o) => !o.personal && rowFold(o.name ?? T.VAULT_ROW_NAME_UNKNOWN) === fold);
+  const same = alike.filter((o) => nameFold(o.name ?? T.VAULT_ROW_NAME_UNKNOWN) === nameFold(first));
+  for (const rows of [alike, same]) {
+    // A made time no date can hold (past the year 275760) is as good as none.
+    const made = rows.map((o) => (o.createdAt && Number.isFinite(new Date(o.createdAt).getTime()) ? madeWhen(o.createdAt) : null));
+    if (rows.length > 1 && made.every((m) => m !== null) && new Set(made).size === rows.length) {
+      return { first, second: fillApproved(T.VAULT_ROW_SAME_NAME_MADE, second, madeWhen(r.createdAt!)) };
+    }
   }
+  if (same.length < 2) return { first, second }; // no other row bears this very name, so there is no place to say
   // Ordered by vault id, not by the order the rows came in, so each vault keeps its number from one opening to the next.
-  const byId = [...alike].sort((a, b) => (a.vaultId < b.vaultId ? -1 : a.vaultId > b.vaultId ? 1 : 0));
+  const byId = [...same].sort((a, b) => (a.vaultId < b.vaultId ? -1 : a.vaultId > b.vaultId ? 1 : 0));
   const place = byId.findIndex((o) => o.vaultId === r.vaultId) + 1;
-  return { first, second: fillApproved(T.VAULT_ROW_SAME_NAME_NTH, second, String(place), String(alike.length)) };
+  return { first, second: fillApproved(T.VAULT_ROW_SAME_NAME_NTH, second, String(place), String(same.length)) };
 }
 
 /**
- * The lines each of [rows] draws (vaultrows.ts renderVaultRows): rows whose names read the same are told apart
+ * The lines each of [rows] draws (vaultrows.ts renderVaultRows): rows whose names look the same are told apart
  * ({@link rowLines}) among all the rows and every other shared vault the session lists ([listed], from the worker's
  * "saveVaults" answer), so a row whose name reads like a vault that gets no row is told apart too. Only [rows] are drawn.
  */

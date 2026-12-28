@@ -398,7 +398,7 @@ test("A15: doLock samples the compartment verdict only after the access-level ca
 test("Safari's app server commit is canonicalized, persisted, then switched; no storage write is a switch", () => {
   assert.ok(!bg.includes("chrome.storage.onChanged"), "the storage.onChanged trigger is gone");
   const commit = spanOf(bg, "async function commitServerUrl(", "/** No server has been chosen");
-  const steps = ["canonicalizeServerUrl(raw)", "await setServerUrl(canonical, trusted);", "switchChain.then(() => applyServerChange(canonical))"];
+  const steps = ["canonicalizeServerUrl(raw)", "await leftovers.chosen(originKeyFor(canonical)", "await setServerUrl(canonical, trusted, also);", "switchChain.then(() => applyServerChange(canonical))"];
   let at = -1;
   for (const step of steps) {
     const i = commit.indexOf(step);
@@ -468,7 +468,7 @@ test("A15 review F1: no update poll while a server is pending; autofill excludes
 
 test("only a kept pin (or Safari's app adoption) lifts the block; the pages render from serverInfo's block", () => {
   const commit = spanOf(bg, "async function commitServerUrl(", "/** No server has been chosen");
-  assert.ok(commit.indexOf("await setServerUrl(canonical, trusted);") < commit.indexOf("dialBlock = null;"), "lifted only after the choice was kept");
+  assert.ok(commit.indexOf("await setServerUrl(canonical, trusted, also);") > -1 && commit.indexOf("await setServerUrl(canonical, trusted, also);") < commit.indexOf("dialBlock = null;"), "lifted only after the choice was kept");
   assert.ok(commit.indexOf("await switchChain;") < commit.indexOf("if (serverUrl === canonical) dialBlock = null;"), "…and only once the switch took effect");
   const pinned = spanOf(bg, "async function switchToPinned(", "\n}\n");
   assert.ok(pinned.indexOf("await setServerUrl(origin, trusted);") < pinned.indexOf('dialBlock = stored.fork ? { kind: "fork", origin } : null;'));
@@ -601,7 +601,7 @@ test("A16 review R1: a browser-start report (onStartup, onInstalled) replaces th
 test("A16: every custody record is read and written through the seal", () => {
   const persist = spanOf(bg, "function persistSession(): Promise<void> {", "let knownLoginsKey");
   assert.ok(persist.includes('return sessionSeal.set("session", currentOriginKey, snap).then(() => {});'));
-  assert.ok(bg.includes('tabsWritten = sessionSeal.set("tabs", currentOriginKey, Object.fromEntries([...tabs].map(([id, st]) => [String(id), st]))).then(() => true, () => false);'));
+  assert.ok(bg.includes('tabsWritten = sessionSeal.set("tabs", currentOriginKey, { ...Object.fromEntries([...tabs].map(([id, st]) => [String(id), st])), written }).then(() => true, () => false);'));
   const load = spanOf(bg, "function ensureLoaded(): Promise<void> {", "\nfunction ");
   assert.ok(load.includes('let snap = (await sessionSeal.get("session", currentOriginKey)) as SessionSnapshot | undefined;'));
   assert.ok(load.includes('(await sessionSeal.get("tabs", currentOriginKey)) as Record<string, TabState> | undefined'));

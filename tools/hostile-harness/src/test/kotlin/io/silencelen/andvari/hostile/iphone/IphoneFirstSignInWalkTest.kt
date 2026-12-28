@@ -99,10 +99,11 @@ class IphoneFirstSignInWalkTest {
             val groups = p.readKit()
             val confirm = p.typeKit(groups)
             val typed = confirm.groupsToType.map { groups[it - 1] }
-            fun modelHolds() = holding(reached(p.m) + deeplyReached(p.m, listOf(p, p.engineApi, p.api), stopAtTheEngine = true), typed)
-            fun engineHolds() = holding(deeplyReached(p.engineApi, listOf(p), stopAtTheEngine = false), typed, exact = true)
+            fun modelHolds() = holding(reached(p.m) + deeplyReached(p.m, listOf(p, p.engineApi, p.api), stopAtTheEngine = true), typed, kit = groups)
+            fun engineHolds() = holding(deeplyReached(p.engineApi, listOf(p), stopAtTheEngine = false), typed, exact = true, kit = groups)
             assertTrue(p.onMain { modelHolds() }.isNotEmpty(), "the bed: the typed groups are found in the model while they are typed")
-            assertTrue("String" in p.onMain { engineHolds() }, "the bed: the kit's groups are found in the engine, as text, while it is on show")
+            assertTrue(p.onMain { engineHolds() }.any { it.startsWith("String ") }, "the bed: the kit's groups are found in the engine, as text, while it is on show")
+            assertEquals(1, holding(listOf(groups.joinToString("")), typed, kit = groups).size, "the bed: a typed group is found in the kit's text, with nothing between its groups")
 
             val gate = Gate()
             proxy.on(WireRoute.RECOVERY_SELF_CONFIRM, "iphone", handler = hold(gate))

@@ -70,6 +70,11 @@ class EngineContentTest {
         }
         override fun stopMarked(fileName: String, userId: String): Boolean? =
             byName[fileName]?.let { it.clientState(io.silencelen.andvari.core.client.items.ItemStore.RESTORED_STOP) != null } ?: false
+        /** As a platform reads the changes that wait in a file: a name with no file reads false, and no file is opened or made for it. */
+        override fun holdsUnsent(fileName: String, userId: String): Boolean? =
+            if (fileName in byName) super.holdsUnsent(fileName, userId) else false
+        /** As a platform's check of its files: a copy may be at rest where a file of that name was made and not deleted since. */
+        override fun copyMayBeAtRest(fileName: String): Boolean? = fileName in byName
         override fun delete(fileName: String): Boolean {
             deleted += fileName
             byName.remove(fileName)
@@ -701,7 +706,7 @@ class EngineContentTest {
         val said = assertNotNull(first.accountDeleted)
         assertEquals("https://h.example", said.instance.origin)
         assertEquals(io.silencelen.andvari.core.app.CopyKey.ACCOUNT_DELETED_SERVER_FORGOTTEN, said.line.key)
-        a.entry.dismissNotice(first)
+        a.entry.dismissAccountDeletedNotice(first)
         assertNull(assertIs<io.silencelen.andvari.core.app.EntryScreen.FirstRun>(a.snapshot.entry).accountDeleted)
         assertNull(a.keeper.session)
         assertEquals(listOf(name), e.files.deleted)

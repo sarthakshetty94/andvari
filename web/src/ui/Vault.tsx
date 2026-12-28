@@ -45,8 +45,9 @@ import { Field } from "./Field";
 import { fmtDay, fmtDayYear, humanSize } from "./format";
 import { shownName } from "./itemtext";
 import { Address } from "./QuietLines";
-import { vaultLabel, vaultLabels } from "./vaultlabel";
-import { optionWithOwner, ownerOf } from "./vaultowner";
+import { storeVaultLabel, vaultLabels, VAULT_NAME_CHARS } from "./vaultlabel";
+import { ownerOf } from "./vaultowner";
+import { VaultPicker } from "./VaultPicker";
 import { applyListView, type SortMode, type TypeFilter } from "./listview";
 import { hashToView, viewToHash } from "./routes";
 import { heldKitWaiting, type KitHolder } from "../vault/kithold";
@@ -84,7 +85,7 @@ import {
   COPY_GIVEN_UP_OWED_PAGE_MANY, COPY_GIVEN_UP_OWED_PAGE_UNKNOWN,
 } from "./copy";
 import { fill, RESEND_DELETE_ASK,RESEND_DELETE_ASK_KEEP, RESEND_DELETE_ASK_NOW, RESEND_DELETE_ASK_UNNAMED, RESEND_DELETE_MADE, RESEND_DELETE_MADE_UNNAMED, MOVE_STORED_COPIED, MOVE_STORED_COPY,MOVE_STORED_LATE, MOVE_STORED_NOTHING_LATE, MOVE_DELETED_OUTSIDE, MOVE_STORED_UNSEEN, MOVE_UNNAMED_OLD, MOVE_UNNAMED_VAULT, MOVE_WAITING_READ_ONLY, MOVE_WAITING_REFUSED, IMPORT_TOTP_DIFFERS, IMPORT_TOTP_DIFFERS_PREVIEW, IMPORT_DONE_SOME_REFUSED, IMPORT_DONE_SOME_REFUSED_ONE, IMPORT_DONE_NONE_ADDED, IMPORT_REFUSED_ROWS, IMPORT_REFUSED_ROWS_ONE, IMPORT_REFUSED_BUCKET, MOVE_DISCARD_KEPT, ITEM_BROUGHT_BACK, ITEM_BROUGHT_BACK_MANY, ITEM_BROUGHT_BACK_UNNAMED, RESEND_DELETE_MADE_NO_DAY, RESEND_DELETE_MADE_UNNAMED_NO_DAY, ITEM_CLOSED, ITEM_CLOSED_EDITING, ITEM_CLOSED_EDITING_NOT_KEPT, ITEM_CLOSED_EDITING_SENT, EDITOR_VAULT_GONE } from "./copy";
-import { DELETED_PARKED_ONE, VAULT_OPTION_SHARED } from "./copy";
+import { DELETED_PARKED_ONE } from "./copy";
 import { PASSKEY_STAYS_COPY, PASSKEY_STAYS_MOVE } from "./copy";
 import { PANE_CHOOSE_ITEM } from "./copy";
 import { trashRestoreLeftOutText, versionRestoreLeftOutText } from "./copy";
@@ -1396,7 +1397,8 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
             initial={editing}
             policy={policy}
             // A new item is offered the vaults it may go to now, at each render; with the personal vault the only one, no
-            // picker is drawn (the Editor draws one for more than one, or when the chosen vault is no longer offered).
+            // picker is drawn (the Editor draws one for more than one, for one that isn't the personal vault, or when the chosen
+            // vault is no longer offered).
             vaultChoices={selected === null ? newItemVaultChoices : undefined}
             dirtyRef={editorDirty}
             startPassword={editorPassword ?? undefined}
@@ -2701,7 +2703,8 @@ function ItemHistory({ item, store, readOnly, restoreWaits = false, onRestored, 
 function MoveCopyControl({ item, store, targets, onMoved, copyOnly = false, runWaits = false }: { item: VaultItem; store: VaultStore; targets: VaultInfo[]; onMoved: () => void; copyOnly?: boolean; runWaits?: boolean }) {
   const shownNow = useStillShown();
   const [mode, setMode] = useState<"move" | "copy" | null>(null);
-  const [target, setTarget] = useState(targets[0]?.vaultId ?? "");
+  // Another person's vault is never chosen unasked: without one of the person's own, none is, and the press waits for a choice.
+  const [target, setTarget] = useState(() => targets.find((v) => ownerOf(store, v).kind === "yours")?.vaultId ?? "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   // A refusal that pressing again cannot change (a login with a passkey stays in the personal vault): a line that stays
@@ -2760,8 +2763,8 @@ function MoveCopyControl({ item, store, targets, onMoved, copyOnly = false, runW
     );
   }
 
-  // The labels compare against every vault this device lists, the item's own vault and those it cannot go to included.
-  const listedVaults = store.vaults();
+  // Unless the vault chosen here is offered now, none is chosen: the picker says so, and the press waits.
+  const offered = targets.some((v) => v.vaultId === target);
   return (
     <div className="field" style={{ marginTop: 12 }}>
       <label>{mode === "move" ? "Move to another vault" : "Copy to another vault"}</label>
@@ -2769,16 +2772,12 @@ function MoveCopyControl({ item, store, targets, onMoved, copyOnly = false, runW
       {refusal && <Msg kind="err">{refusal}</Msg>}
       {mode === "move" && (
         <p className="muted" style={{ marginTop: 0 }}>
-          Members of “{store.vaults().find((v) => v.vaultId === item.vaultId)?.name ?? "this vault"}” may still have copies from before the move.
+          Members of “{storeVaultLabel(store, item.vaultId, store.vaults().find((v) => v.vaultId === item.vaultId)?.name ?? "this vault")}” may still have copies from before the move.
         </p>
       )}
-      <div className="secret-row">
-        <select value={target} aria-label={mode === "move" ? "Move to another vault" : "Copy to another vault"} onChange={(e) => { setTarget(e.target.value); resetGesture(); }} disabled={busy} style={{ width: "auto" }}>
-          {targets.map((v) => (
-            <option key={v.vaultId} value={v.vaultId}>{optionWithOwner(`${v.type === "personal" ? "" : `${VAULT_OPTION_SHARED} `}${vaultLabel(v, listedVaults)}`, ownerOf(store, v))}</option>
-          ))}
-        </select>
-        <button type="button" className="primary" disabled={busy || !target || runWaits} onClick={run}>
+      <VaultPicker label={mode === "move" ? "Move to another vault" : "Copy to another vault"} store={store} choices={targets} value={target} none="Choose a vault for this item." disabled={busy} onPick={(id) => { setTarget(id); resetGesture(); }} />
+      <div className="secret-row" style={{ marginTop: 10 }}>
+        <button type="button" className="primary" disabled={busy || !offered || runWaits} onClick={run}>
           {busy ? (progress && progress.total > 0 ? `Copying… ${progress.done}/${progress.total}` : "Working…") : err ? "Retry" : mode === "move" ? "Move" : "Copy"}
         </button>
         <button type="button" className="ghost" disabled={busy} onClick={() => { setMode(null); setErr(""); setRefusal(""); resetGesture(); }}>Cancel</button>
@@ -3129,8 +3128,6 @@ export function Editor({ initial, policy, vaultChoices, startPassword, onSave, o
   const pickGone = vaultChoices !== undefined && picked !== undefined && !vaultChoices.some((v) => v.vaultId === picked);
   const vaultId = pickGone ? undefined : picked;
   const needsVaultPick = vaultChoices !== undefined && vaultId === undefined;
-  // The picker's labels compare against every vault this device lists, not only those offered here.
-  const listedVaults = vaultChoices === undefined ? [] : (store?.vaults() ?? vaultChoices);
   const [pending, setPending] = useState<PendingUpload[]>([]);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [fileErr, setFileErr] = useState("");
@@ -3380,16 +3377,9 @@ export function Editor({ initial, policy, vaultChoices, startPassword, onSave, o
         {confirmCancel ? "Discard changes?" : `${BACK_GLYPH} Cancel`}
       </button>
       <h2 style={{ marginTop: 12 }}>{initial.name ? "Edit" : isLogin ? "New login" : isCard ? "New card" : "New note"}</h2>
-      {vaultChoices && (vaultChoices.length > 1 || needsVaultPick) && (
+      {vaultChoices && (vaultChoices.length > 1 || needsVaultPick || vaultChoices[0]?.type !== "personal") && (
         <Field label="Vault">
-          <select value={vaultId ?? ""} onChange={(e) => setVaultId(e.target.value || undefined)}>
-            {needsVaultPick && <option value="">Choose a vault for this item.</option>}
-            {vaultChoices.map((v) => (
-              <option key={v.vaultId} value={v.vaultId}>
-                {optionWithOwner(`${v.type === "personal" ? "" : `${VAULT_OPTION_SHARED} `}${vaultLabel(v, listedVaults)}`, ownerOf(store, v))}
-              </option>
-            ))}
-          </select>
+          <VaultPicker store={store} choices={vaultChoices} value={vaultId} none="Choose a vault for this item." onPick={(id) => setVaultId(id || undefined)} />
         </Field>
       )}
       {pickGone && <div className="msg info" style={{ display: "block", marginTop: 8 }} role="status" data-testid="editor-vault-gone">{EDITOR_VAULT_GONE}</div>}
@@ -3948,8 +3938,6 @@ function ImportPanel({ store, personalVaultId, onClose, onDone }: { store: Vault
   // readers never appear. Computed per render, not memoized: the first sync can finish
   // while this panel is open and newly-held vaults must surface without a remount.
   const vaultChoices = store.vaults().filter((v) => (v.type === "personal" || v.role === "owner" || v.role === "writer") && !store.moveDeleteWaiting(v.vaultId) && store.mayWrite(v.vaultId));
-  // The picker's labels compare against every vault this device lists, not only those offered here.
-  const listedVaults = store.vaults();
 
   const reset = () => {
     setPlanned(null);
@@ -4039,9 +4027,12 @@ function ImportPanel({ store, personalVaultId, onClose, onDone }: { store: Vault
     setPlanned({ plan: store.importPlan(parsed, vault.vaultId, () => crypto.randomUUID()), vault });
   };
 
-  // The plan's destination, read through the store's guarded reader at each render: a vault the person was removed from
-  // while the panel was open is no destination; nothing is imported until another is picked (and re-planned).
-  const destGone = planned !== null && !finished && !store.vaults().some((v) => v.vaultId === planned.vault.vaultId);
+  // The plan's destination, read through the store's guarded reader at each render. A vault that stopped being offered while
+  // the panel was open (the person was removed from it, or may only read it now) is no destination: nothing is imported until
+  // another is picked (and re-planned). Once an import has started, no other can be picked: it goes to its own vault, which
+  // the picker keeps showing under the name it has now, and a Retry is for that one too.
+  const destLeft = planned !== null && !finished && !vaultChoices.some((v) => v.vaultId === planned.vault.vaultId);
+  const destGone = destLeft && !importLocked;
   // A finished import's report is derived from its destination's items ("already in the vault", a different password):
   // once that vault is no longer one whose items are shown (a removal carried out), the report is closed, read at each
   // render, and the panel with it.
@@ -4076,7 +4067,7 @@ function ImportPanel({ store, personalVaultId, onClose, onDone }: { store: Vault
   const nothingToImport = planned !== null && planned.plan.items.length === 0;
   // Destination shown in the plan summary + final report — "your personal vault" keeps the
   // pre-S2 copy for the default; a shared vault is named so the reader knows who sees it.
-  const destLabel = planned ? (planned.vault.type === "personal" ? "your personal vault" : `“${shownName(planned.vault.name)}” (shared)`) : "";
+  const destLabel = planned ? (planned.vault.type === "personal" ? "your personal vault" : `“${shownName(planned.vault.name, VAULT_NAME_CHARS)}” (shared)`) : "";
   // Counted from the server's answer: a row it did not take is not added, and is named on the finished screen.
   const taken = answered ? answered.taken.length : undefined;
   const refusedNames = refusedRowNames(answered, planned?.plan.items ?? []);
@@ -4158,16 +4149,9 @@ function ImportPanel({ store, personalVaultId, onClose, onDone }: { store: Vault
           {(pickErr || destGone) && <div className="muted" style={{ marginBottom: 8 }}>{pickErr || DESTINATION_GONE}</div>}
           {/* S2: destination picker (F18 idiom — rendered only when there is a real choice, or when the planned
               destination is gone). Changing it re-plans against that vault's projections (changeDestination). */}
-          {(vaultChoices.length > 1 || destGone) && (
+          {(vaultChoices.length > 1 || destLeft) && (
             <Field label="Import into">
-              <select value={destGone ? "" : planned.vault.vaultId} disabled={importLocked} onChange={(e) => changeDestination(e.target.value)}>
-                {destGone && <option value="">—</option>}
-                {vaultChoices.map((v) => (
-                  <option key={v.vaultId} value={v.vaultId}>
-                    {optionWithOwner(`${v.type === "personal" ? "" : `${VAULT_OPTION_SHARED} `}${vaultLabel(v, listedVaults)}`, ownerOf(store, v))}
-                  </option>
-                ))}
-              </select>
+              <VaultPicker store={store} choices={destLeft && importLocked ? [store.vaults().find((v) => v.vaultId === planned.vault.vaultId) ?? planned.vault] : vaultChoices} value={planned.vault.vaultId} none="—" disabled={importLocked} onPick={changeDestination} />
             </Field>
           )}
 

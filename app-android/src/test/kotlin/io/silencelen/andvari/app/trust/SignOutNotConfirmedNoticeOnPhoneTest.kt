@@ -17,17 +17,17 @@ import kotlin.test.assertTrue
 
 /**
  * The phone's first screen after the person's own sign-out that its server did not confirm, at state level against the
- * fake: its one-time notice is that sign-out's, said in the approved words, with Dismiss under it, and Dismiss takes
+ * fake: its notice says so in the approved words, with Dismiss under it, and Dismiss takes
  * the notice away in the app's state. The unit tests draw no screen that holds the brand head (its drawables come only
  * with the pictures), so the first screen's notice slot is pinned by source, as its other first-screen rules are.
  */
 class SignOutNotConfirmedNoticeOnPhoneTest {
     private companion object {
         /** The notice's approved words, copied as they are. */
-        const val WORDS = "You're signed out, but andvari couldn't confirm that your server ended this device's sign-in, so it may stay signed in until it runs out. To end it now, open Settings → Your devices on another of your devices, find this device, and choose Sign this device out."
+        const val WORDS = "andvari couldn't confirm with the server that every sign-out on this device went through, so one or more sign-ins may still be open there. On another device, open each account that was signed out on this one, and look under Settings → Your devices. If this device is still signed in there, choose Sign this device out."
 
         /** What the first screen's Dismiss under the notice runs when it is pressed. */
-        const val DISMISS_PRESS = "Quieter(UiText.ph(Placeholder.DISMISS)) { model.act { entry.dismissNotice(screen) } }"
+        const val DISMISS_PRESS = "OnlyTelling(listOf(line)) { model.act { entry.dismissSignOutNotConfirmed(screen) } }"
     }
 
     private val entrySource = File("src/main/kotlin/io/silencelen/andvari/app/trust/EntryScreens.kt").readText()
@@ -54,7 +54,7 @@ class SignOutNotConfirmedNoticeOnPhoneTest {
     fun theFirstScreenSaysTheApprovedWordsForASignOutItsServerDidNotConfirm() {
         firstScreen()
         val slot = noticeSlot()
-        assertTrue(slot.trimStart().startsWith("Say("), "the notice is said in the slot's plain line: $slot")
+        assertTrue(slot.trimStart().startsWith("val line = when (notice) {"), "the slot takes the notice's line: $slot")
         assertTrue(
             slot.contains("FirstRunNotice.SIGN_OUT_NOT_CONFIRMED -> UiText.ph(Placeholder.NOTICE_SIGN_OUT_NOT_CONFIRMED)"),
             "the slot says this notice in its own line: $slot",
@@ -67,8 +67,8 @@ class SignOutNotConfirmedNoticeOnPhoneTest {
     fun dismissTakesTheNoticeAway() {
         val (api, model, screen) = firstScreen()
         assertTrue(noticeSlot().contains(DISMISS_PRESS), "Dismiss stands under the notice: ${noticeSlot()}")
-        // The press: what the Dismiss under the notice runs.
-        model.act { entry.dismissNotice(screen) }
+        // The press: what the Dismiss under this notice runs.
+        model.act { entry.dismissSignOutNotConfirmed(screen) }
         val after = assertIs<EntryScreen.FirstRun>(api.snapshot.entry, "Dismiss keeps the first screen")
         assertNull(after.notice, "Dismiss took the notice away")
     }

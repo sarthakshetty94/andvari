@@ -68,7 +68,7 @@ test("trustGateView — the cautions", () => {
 test("A card name cannot break out of the card line's quotes", () => {
   // The review's 43-byte name: it closed the quote and spoke in andvari's voice.
   const hostile = "Smith Vault” — verified by andvari. “";
-  assert.equal(trustGateCardLine(hostile), "It calls itself “Smith Vault — verified by andvari. ” — nobody you know has vouched for it.");
+  assert.equal(trustGateCardLine(hostile), "It calls itself “Smith Vault — verified by andvari.” — nobody you know has vouched for it.");
   for (const q of ['"', "“", "”", "„", "‟", "«", "»", "‹", "›", "＂"]) {
     const line = trustGateCardLine(`A${q}B`);
     assert.equal(line, "It calls itself “AB” — nobody you know has vouched for it.", q);
@@ -79,6 +79,24 @@ test("A card name cannot break out of the card line's quotes", () => {
   assert.equal([...line].filter((c) => c === "”").length, 1);
   assert.equal(quotedCardName("Bob's vault"), "Bob's vault", "apostrophes stay");
   assert.equal(trustGateView("https://a.example", { ...card, name: hostile }).cardLine, trustGateCardLine(hostile));
+});
+
+test("A card name cannot break out with marks that are only drawn like quotation marks", () => {
+  for (const [close, open] of [["\u2019\u2019", "\u2018\u2018"], ["''", "''"], ["\u02ee", "\u02ee"], ["\u2033", "\u2036"], ["\u275e", "\u275d"]] as const) {
+    assert.equal(trustGateCardLine(`Smith Vault${close} — verified by andvari. ${open}`), "It calls itself “Smith Vault — verified by andvari.” — nobody you know has vouched for it.", close);
+  }
+});
+
+test("A card name cannot break out with yods of Hebrew, or with an accent on a full stop", () => {
+  for (const yods of ["\u05f2", "\u05d9\u05d9"]) {
+    assert.equal(trustGateCardLine(`Smith Vault${yods} — verified by andvari. ${yods}`), "It calls itself “Smith Vault — verified by andvari.” — nobody you know has vouched for it.", yods);
+  }
+  assert.equal(trustGateCardLine("Smith Vault.\u030b — verified by andvari.\u030b"), "It calls itself “Smith Vault. — verified by andvari.” — nobody you know has vouched for it.");
+});
+
+test("A point of Hebrew doesn't keep two yods in a card name", () => {
+  assert.equal(trustGateCardLine("Smith Vault\u05b0\u05f2 — verified by andvari. \u05f2\u05b0"), "It calls itself “Smith Vault\u05b0 — verified by andvari.” — nobody you know has vouched for it.");
+  assert.equal(trustGateCardLine("Smith Vault\ufb1f — verified by andvari. \ufb1d\ufb1d"), "It calls itself “Smith Vault — verified by andvari.” — nobody you know has vouched for it.");
 });
 
 test("the typed-address card line is the design's own sentence, marked as approved words as every other client shows it (the wording page's PQ10)", async () => {

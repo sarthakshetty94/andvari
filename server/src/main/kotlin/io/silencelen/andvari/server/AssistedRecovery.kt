@@ -495,7 +495,7 @@ fun Route.assistedRecoveryRoutes(s: Services) {
         val requestId = Assisted.pathId(param("requestId"))
         val req = body<RecoveryVetoRequest>()
         val principal = p
-        s.db.tx { c ->
+        sessionTx { c ->
             val r = Assisted.row(c, requestId)?.takeIf { it.userId == principal.userId && Assisted.pending(it, now) } ?: notFound(WireErrors.REQUEST_UNKNOWN)
             val frame = frameBytes(req.statement, WireErrors.BAD_FRAME)
             val identityPub = c.queryOne("SELECT identityPub FROM users WHERE userId=?", principal.userId) { Bytes.fromB64(it.getString(1)) }!!

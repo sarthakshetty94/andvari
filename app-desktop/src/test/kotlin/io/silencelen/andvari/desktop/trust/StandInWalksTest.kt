@@ -63,8 +63,11 @@ class StandInWalksTest {
     private val dir = "src/main/kotlin/io/silencelen/andvari/desktop/trust/"
     private fun body(file: String, head: String) = File(dir + file).readText().substringAfter(head).substringBefore("\n}\n")
 
+    /** The time by the clock of the app's model. */
+    private var now = 0L
+
     private fun model(api: FakeDesktopAppApi): TrustModel =
-        TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { 0L }).also { it.onSnapshot(api.snapshot) }
+        TrustModel(api, CoroutineScope(Dispatchers.Unconfined), { now }).also { it.onSnapshot(api.snapshot) }
 
     private inline fun <reified T : EntryScreen> on(api: FakeDesktopAppApi): T = assertIs<T>(api.snapshot.entry, "on ${api.snapshot.phase} ${api.snapshot.entry}")
 
@@ -163,7 +166,7 @@ class StandInWalksTest {
         assertEquals(CopyKey.ACCOUNT_DELETED_SERVER_KEPT, deleted.line.key)
         assertTrue(FakeScenes.EMAIL in deleted.line.values && api.script.publicInstance.origin in deleted.line.values, "the account and its server, named")
         assertSame(deleted, m.accountDeletedNotice())
-        assertTrue(body("EntryScreens.kt", "internal fun FirstRunScreen(").contains("Say(UiText.of(deleted.line))"), "drawn as handed")
+        assertTrue(body("EntryScreens.kt", "internal fun FirstRunScreen(").contains("OnlyTelling(model, UiText.of(deleted.line))"), "drawn as handed")
         draws("1a the first screen's notice", listOf(UiText.of(deleted.line)))
         assertNull(said(api, m), "nothing said beside it")
         draws("1a said", listOf(said(api, m)))
@@ -182,7 +185,8 @@ class StandInWalksTest {
             println("WALK|1a the first screen's controls|$controls")
             assertTrue(UiText.ph(Placeholder.DISMISS).shown() in controls, "the notice's dismiss is in reach: $controls")
             assertTrue(controls.none { it in forgetWords }, "nothing offers to forget: $controls")
-            // 1b. The dismiss, from the keyboard.
+            // 1b. The dismiss, from the keyboard, once it has stood there for a second.
+            now += 1_000
             w.tabUntil(UiText.ph(Placeholder.DISMISS).shown())
             w.enter()
         } finally {

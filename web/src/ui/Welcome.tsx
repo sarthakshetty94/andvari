@@ -148,6 +148,7 @@ import {
   withoutLastSentence,
 } from "./copy";
 import { answerLimitText, NetworkError, POLICY_UNAVAILABLE, UNREACHABLE } from "./errors";
+import { nameInQuotes } from "./itemtext";
 import { nameText } from "./nametext";
 import { Field } from "./Field";
 import { emailAsShown, PasswordFieldDescription, QuietLines, useDescriptionId } from "./QuietLines";
@@ -388,9 +389,11 @@ export function OfflineCopyUnlockLine({ stamp }: { stamp: CopyStamp | null }) {
 
 // ---- The pin -----------------------------------------------------------------------------------------------
 
-/** The card's name as shown: decoded, plain text, marked for a pin nobody but the server vouches for (§4.5). */
+/** The card's name as shown: decoded, plain text, marked for a pin nobody but the server vouches for (§4.5); the address
+ *  where nothing of the name can be read. */
 export function shownName(pin: WebPin): string {
-  const { name } = instanceLabel(pin);
+  const { name, origin } = instanceLabel(pin);
+  if (name === "") return origin;
   return pin.root === "trust_gate" ? `${name} ${AS_THE_SERVER_NAMES_ITSELF}` : name;
 }
 
@@ -724,14 +727,16 @@ export function OtherAddress({ dialed, cardOrigin, baked }: { dialed: string; ca
   );
 }
 
-/** §12.3 in its typed-address wording (§13: the person typed the address into the browser). */
+/** §12.3 in its typed-address wording (§13: the person typed the address into the browser). The name is the one the server
+ *  gives itself: what the lists of itemtext.ts know as a quotation mark is left out of it, so that the line's own pair
+ *  doesn't seem to end inside the name. */
 export function TrustGate({ origin, name, operatorShortFp, forPassword, onContinue }: { origin: string; name: string; operatorShortFp: string; forPassword: boolean; onContinue: () => void }) {
   return (
     <div>
       <h2>{GATE_TITLE_CONNECT}</h2>
       <p><strong>{origin}</strong></p>
       <p>{GATE_BASELINE}</p>
-      <p>{fill(GATE_CALLS_ITSELF, name)}</p>
+      <p>{fill(GATE_CALLS_ITSELF, nameInQuotes(name))}</p>
       <p className="muted">
         {GATE_OPERATOR_KEY}: <span className="mono">{operatorShortFp.match(/.{1,4}/g)?.join(" ") ?? operatorShortFp}</span>
       </p>

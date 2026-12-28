@@ -129,12 +129,16 @@ internal fun rememberWorkScope(): WorkScope {
     return remember(scope, onLock, onFault) { WorkScope(scope, onLock, onFault) }
 }
 
-/** [onClick], guarded: what the shared code throws in it is the lock or a fault ([Overtaken.act]), never a crash. */
+/**
+ * [onClick], guarded: what the shared code throws in it is the lock or a fault ([Overtaken.act]), never a crash. The app's
+ * shared buttons ([DialogButton], for example) hand their press over here, so this is also where a press waits ([Held]).
+ */
 @Composable
 internal fun guarded(vault: String? = null, onClick: () -> Unit): () -> Unit {
     val onLock = LocalLockOvertook.current
     val onFault = LocalFault.current
-    return { Overtaken.act(onLock, onFault, vault) { onClick() } }
+    val press = waits(onClick)
+    return { Overtaken.act(onLock, onFault, vault) { press() } }
 }
 
 /** As [guarded], for a change that carries a value (a field's text, a tick). */

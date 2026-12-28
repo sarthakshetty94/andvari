@@ -419,10 +419,10 @@ class EngineSignOutOverUnopenableCopyTest {
     }
 
     /**
-     * A vault in memory beside the account's own copy whose mark cannot be read: not the dead end. As today, the check
-     * asks as over a stop and cannot count; its confirmation is that stop's own end and deletes the copy.
+     * A vault in memory beside the account's own copy whose mark cannot be read: not the dead end. The check asks as over a
+     * stop and cannot count, with the line for an open vault. Its confirmation is that stop's own end and deletes the copy.
      */
-    @Test fun aVaultInMemoryBesideACopyWhoseMarkCannotBeReadIsAsBefore() = runBlocking<Unit> {
+    @Test fun aVaultInMemoryBesideACopyWhoseMarkCannotBeReadAsksAndCannotCount() = runBlocking<Unit> {
         val first = stoppedWithUnsent()
         val name = first.cacheName()
         val e = restartSignedOut(first)
@@ -432,7 +432,7 @@ class EngineSignOutOverUnopenableCopyTest {
         val check = assertNotNull(e.app.signOutCheck())
         assertOrdinary(check, "in memory beside")
         assertEquals(CopyKey.RESTORED_KEEP_SAVES, check.restoredLine?.key, "in memory beside: restoredLine")
-        assertEquals(CopyKey.RESTORED_UNSENT_UNKNOWN, check.line?.key, "in memory beside: line")
+        assertEquals(CopyKey.RESTORED_UNSENT_UNKNOWN_OPEN, check.line?.key, "in memory beside: line")
         e.files.deleted.clear()
         assertEquals(PlainResult.DONE, e.app.signOutConfirmed(check))
         assertTrue(name in e.files.deleted, "in memory beside: the confirmation deletes the copy at rest")

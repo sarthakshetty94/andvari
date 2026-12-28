@@ -191,7 +191,10 @@ internal class ContentMoves(private val store: Store) {
     }
 
     /** How many plans are kept to be finished; null while they cannot be read. */
-    fun waiting(): Int? = memos()?.size
+    fun waiting(): Int? = entries()?.size
+
+    /** The plans [waiting] counts, each by its item, target and kind with the id of its gesture: a plan made anew has another. */
+    fun entries(): Map<String, String>? = memos()?.mapValues { it.value.gesture.gestureId }
 
     /** Read what was kept now (at an unlock): a record this version cannot read is said at once, not at the next move. */
     fun check() {

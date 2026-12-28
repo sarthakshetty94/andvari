@@ -29,7 +29,7 @@ internal class QueueEntry(
     val userId: String,
     val sealed: String,
     val carriedFrom: String? = null,
-    /** When it was caught, outside the seal ([io.silencelen.andvari.core.app.QueuedSave.caughtAtMs]); null on an entry written before entries carried one. */
+    /** When it was caught, outside the seal ([io.silencelen.andvari.core.app.QueuedSave.caughtAtMs]); null where its writer gave none, as the Safari extension does. */
     val caughtAtMs: Long? = null,
 )
 

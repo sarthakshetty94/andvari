@@ -22,7 +22,16 @@ import kotlinx.serialization.json.Json
  *    meaning of its own (`reveal: null`, a quota PUT's limits) is nullable WITHOUT a default, so it is
  *    always encoded. A type whose shapes list different keys ([LinkFetchResponse]) has its own
  *    serializer. `WireFieldPresenceTest` (jvmTest) checks every type of this package and of the route
- *    index against these rules.
+ *    index against these rules. Some listed fields that were added later have the shape of an optional
+ *    one on purpose, so that the answer of a server from before them still decodes:
+ *    [ItemVersion.conflict], [SyncResponse.quota], [SyncResponse.accountStateSeq],
+ *    [SyncResponse.lastJumpRev], [ClientPolicy.lastJumpRev], [AccountSummary.quota],
+ *    [AdminStatus.auditKinds] and [RecoveryPollResponse.commitHash], among others. Spec 03 §0.1 says
+ *    how to read one that is missing.
+ *    `PushRequest.keepsRefusedPuts` is an optional field of a request (spec 03 §0.2 row 37): a client
+ *    writes it only as `true`. The server reads `true` as said, and `false`, `null` or no key as not
+ *    said; a value that does not decode as a boolean makes the whole push `400 bad_request`, as any
+ *    body that does not decode does.
  *  - Closed value sets (platform, role, state, kind, …) travel as `String`, with the legal values in
  *    the constant objects below. They are not Kotlin enums on purpose: the server must answer a bad
  *    value with its own `400 bad_<field>` (spec 03 §0.1), which an enum decode failure cannot carry,
@@ -70,6 +79,7 @@ object WireJson {
  * | `quota_exceeded` | [quota] (a [QuotaName] value, §14.4) |
  * | `account_delete_blocked` | [blockers] (§13) |
  * | `account_delete_log_stale` | [vaultIds] (§13) |
+ * | `account_delete_vaults_changed` | [vaultIds] (§13) |
  * | `not_disabled_long_enough` | [disabledAt] (null when the account is active, §7.1) |
  * | `link_required` (row 96 only) | [kitRetired] (§2.2) |
  *

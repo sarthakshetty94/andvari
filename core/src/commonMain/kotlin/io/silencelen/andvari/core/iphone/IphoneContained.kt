@@ -118,7 +118,8 @@ object Contained {
  *
  * Once the model hands another content, or none (a lock, a sign-out, another account), this one is [retire]d: every
  * call answers its "nothing" (an act: not done) without reaching [inner], so a screen that kept it gets nothing more of
- * that opening. Its state is then the empty one, whatever [inner] still holds: the flow it hands ([states], its own,
+ * that opening. [backupSaved] and [backupNotSaved] do reach it ([evenRetired]), and they hand nothing back.
+ * Its state is then the empty one, whatever [inner] still holds: the flow it hands ([states], its own,
  * fed from [inner] while it is live) goes to the empty state at the retiring, and so does every listener registered
  * through it, once; a listener registered afterwards is handed nothing, and its close does nothing to [inner].
  *
@@ -261,6 +262,19 @@ internal class GuardedContent(
 
     private inline fun unit(vaultId: String? = null, block: () -> Unit) = quiet(vaultId, Unit, block)
 
+    /**
+     * For the answer whether a backup was saved, which the phone's own save sheet can give once this content has ended: it is
+     * for the account's note, so it goes on to the content that made the backup even where [retired]. Its faults end here.
+     */
+    private inline fun evenRetired(block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            if (!Contained.isFault(t)) throw t
+            if (!retired) onFault(null)
+        }
+    }
+
     override fun setQuery(query: String) = unit { inner.setQuery(query) }
     override fun itemDetail(itemId: String): ItemDetail? = quiet(null, null) { inner.itemDetail(itemId) }
     override fun revealSecret(itemId: String, field: SecretField): String? = quiet(null, null) { inner.revealSecret(itemId, field) }
@@ -352,6 +366,9 @@ internal class GuardedContent(
         quiet(null, null) { inner.backupInto(passphrase, confirm, places) }
     override fun exportSaved(fileName: String, folder: String) = unit { inner.exportSaved(fileName, folder) }
     override fun exportNotSaved(written: Boolean) = unit { inner.exportNotSaved(written) }
+    override fun backupSaved(backup: io.silencelen.andvari.core.client.MadeBackup, fileName: String, folder: String) =
+        evenRetired { inner.backupSaved(backup, fileName, folder) }
+    override fun backupNotSaved(backup: io.silencelen.andvari.core.client.MadeBackup, written: Boolean) = evenRetired { inner.backupNotSaved(backup, written) }
     override fun fillLogins(hosts: List<String>): List<FillLogin> = quiet(null, emptyList()) { inner.fillLogins(hosts) }
     override fun fillMatches(itemId: String, identifiers: List<String>): Boolean = quiet(null, false) { inner.fillMatches(itemId, identifiers) }
     override fun fillCredential(itemId: String): FillCredential? = quiet(null, null) { inner.fillCredential(itemId) }

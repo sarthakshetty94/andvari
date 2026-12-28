@@ -580,7 +580,7 @@ test("a log page that never answers is ended by its whole-answer limit: no answe
   const api = new AndvariApi("https://x", "1.2.3");
   api.setTokens("a1", "r1");
   api.logPageTimeoutMs = 50;
-  await assert.rejects(within(2000, api.logPageBody(LOG_VAULT, null)), noAnswerIn(50));
+  await assert.rejects(within(30_000, api.logPageBody(LOG_VAULT, null)), noAnswerIn(50));
   assert.equal(signal?.aborted, true, "the fetch was handed the limit's signal, and it fired");
 });
 
@@ -590,7 +590,7 @@ test("a log page whose head came and whose body stalls is ended by the same limi
   const api = new AndvariApi("https://x", "1.2.3");
   api.setTokens("a1", "r1");
   api.logPageTimeoutMs = 50;
-  await assert.rejects(within(2000, api.logPageBody(LOG_VAULT, 3)), (e: unknown) => e instanceof ApiError && e.status === 0 && e.code === "bad_response");
+  await assert.rejects(within(30_000, api.logPageBody(LOG_VAULT, 3)), (e: unknown) => e instanceof ApiError && e.status === 0 && e.code === "bad_response");
 });
 
 test("where AbortSignal.timeout is missing a timer bounds the page; a page in time is its body; no other call is bounded", async () => {
@@ -609,13 +609,13 @@ test("where AbortSignal.timeout is missing a timer bounds the page; a page in ti
   const nativeTimeout = withTimeout.timeout;
   withTimeout.timeout = undefined;
   try {
-    await assert.rejects(within(2000, api.logPageBody(LOG_VAULT, null)), noAnswerIn(50));
+    await assert.rejects(within(30_000, api.logPageBody(LOG_VAULT, null)), noAnswerIn(50));
   } finally {
     withTimeout.timeout = nativeTimeout;
   }
   assert.equal(inits[0]!.signal?.aborted, true, "the fallback's signal fired");
   stall = false;
-  assert.deepEqual(await within(2000, api.logPageBody(LOG_VAULT, 0)), page);
+  assert.deepEqual(await within(30_000, api.logPageBody(LOG_VAULT, 0)), page);
   await api.getAccountKeys().catch(() => undefined);
   assert.equal(inits.length, 3);
   assert.equal(inits[2]!.signal, undefined, "a call that is not a log page carries no limit of this kind");

@@ -183,6 +183,19 @@ internal interface ContentSource {
     suspend fun runMove(plan: MovePlan, onProgress: ((done: Int, total: Int) -> Unit)?, finalSync: Boolean): ItemResult<Unit>
     suspend fun rescueToPersonal(vaultId: String, onProgress: ((done: Int, total: Int) -> Unit)?): ItemResult<Int>
     suspend fun rescueHeldToPersonal(vaultId: String, onProgress: ((done: Int, total: Int) -> Unit)?): ItemResult<HeldRescue>
+    /**
+     * [ItemEngine.takeHeldFilesUntold]: the files left out of copies from the held copy of [vaultId] that no notice has
+     * said yet, taken (read and cleared, so each is said once); a source that keeps no such record has none.
+     */
+    fun takeHeldFilesUntold(vaultId: String): HeldRescue = HeldRescue(0, 0)
+    /**
+     * [ItemEngine.heldFilesUntold]: the files left out of copies from every held copy that no notice has said yet, by
+     * vault, read and not cleared, for a notice that tells them only once it is seen ([heldFilesTold]); a source that
+     * keeps no such record has none.
+     */
+    fun heldFilesUntold(): Map<String, HeldRescue> = emptyMap()
+    /** [ItemEngine.heldFilesTold]: [told], said by a notice now seen, taken out of what the held copy of [vaultId] keeps to say. */
+    fun heldFilesTold(vaultId: String, told: HeldRescue) {}
     /** [ItemEngine.heldDocsToBring]. */
     fun heldDocsToBring(fromVaultId: String, targetVaultId: String, picks: List<HeldPick>): List<ItemDoc>
     /** [ItemEngine.bringHeldInto]. */
@@ -325,6 +338,9 @@ internal class EngineContentSource(private val engine: ItemEngine) : ContentSour
     override suspend fun rescueToPersonal(vaultId: String, onProgress: ((done: Int, total: Int) -> Unit)?): ItemResult<Int> = engine.rescueToPersonal(vaultId, onProgress)
     override suspend fun rescueHeldToPersonal(vaultId: String, onProgress: ((done: Int, total: Int) -> Unit)?): ItemResult<HeldRescue> =
         engine.rescueHeldToPersonal(vaultId, onProgress)
+    override fun takeHeldFilesUntold(vaultId: String): HeldRescue = engine.takeHeldFilesUntold(vaultId)
+    override fun heldFilesUntold(): Map<String, HeldRescue> = engine.heldFilesUntold()
+    override fun heldFilesTold(vaultId: String, told: HeldRescue) = engine.heldFilesTold(vaultId, told)
     override fun heldDocsToBring(fromVaultId: String, targetVaultId: String, picks: List<HeldPick>): List<ItemDoc> =
         engine.heldDocsToBring(fromVaultId, targetVaultId, picks)
     override suspend fun bringHeldInto(

@@ -483,7 +483,7 @@ class SharedTestServerWalksTest {
         assertEquals(UiText.of(notice.line).shown(), assertNotNull(accountDeletedLine(first)).shown(), "the line as it comes")
         assertNull(d.snapshot.instance, "no server is current")
         assertNull(d.snapshot.keptSignedOut)
-        m.step { entry.dismissNotice(first) }
+        m.step { entry.dismissAccountDeletedNotice(first) }
         // Using the server again starts as on a new phone: its address typed, its Trust Gate.
         m.step { entry.openOwnServer(at()) }
         assertEquals(ServerResult.DONE, m.done { entry.submitServerAddress(at(), "h.example") })

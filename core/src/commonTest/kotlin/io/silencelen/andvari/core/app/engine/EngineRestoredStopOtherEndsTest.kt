@@ -166,14 +166,16 @@ class EngineRestoredStopOtherEndsTest {
         val account = e.account()
         e.deletionPlanned()
         e.server.override[WireRoute.ACCOUNT_DELETE] = WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
+        // Caught beside the copy, before the deletion is asked: from then on no key is published, so no login can be caught.
+        val site = assertNotNull(ContentCapture.appSite("com.example.shop"))
+        assertEquals(SaveQueued.QUEUED, ContentCapture.queue(e.queue, crypto, site, "caught@example.com", "caught-pass", e.instance.now))
         assertEquals(PlainResult.DONE, e.app.settings.openDeletion())
         assertEquals(DeletionResult.OUTCOME_UNKNOWN, e.app.settings.deleteAccount(assertNotNull(e.app.snapshot.account?.deletion), EMAIL, STRONG, null))
         // The copy meets the jump at its next pull, after the deletion's unknown outcome.
         e.jumpNow()
         e.files.deleted.clear()
         e.app.lock()
-        val site = assertNotNull(ContentCapture.appSite("com.example.shop"))
-        assertEquals(SaveQueued.QUEUED, ContentCapture.queue(e.queue, crypto, site, "caught@example.com", "caught-pass", e.instance.now))
+        assertEquals(SaveQueued.NO_ACCOUNT, ContentCapture.queue(e.queue, crypto, site, "late@example.com", "late-pass", e.instance.now), "no login is caught while the deletion's outcome is not known")
         val check = assertNotNull(e.app.forgetAfterUnknownDeletionCheck())
         assertTrue(check.restoredStop, "the check carries the stop")
         assertEquals(CopyKey.RESTORED_KEEP_SAVES_FORGET_ACCOUNT, check.restoredLine?.key, "and asks about the backup file")

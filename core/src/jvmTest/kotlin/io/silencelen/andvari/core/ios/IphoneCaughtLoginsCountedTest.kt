@@ -6,9 +6,9 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /**
- * The iPhone app hands its screens the count of the logins autofill caught, read from the very queue the engine empties
- * at a sign-out. The app's own part runs only on an iPhone, so this reads its sources, leaving out every line that is
- * wholly a comment.
+ * The iPhone app hands its engine this phone's own queues: the logins that autofill caught and the passkeys it made. So
+ * what the engine counts for its questions is what waits here. The app's own part runs only on an iPhone, so this reads
+ * its sources, leaving out every line that is wholly a comment.
  */
 class IphoneCaughtLoginsCountedTest {
     private val root: File = run {
@@ -37,21 +37,23 @@ class IphoneCaughtLoginsCountedTest {
 
     private fun bare(text: String): String = text.filterNot { it.isWhitespace() }
 
-    /** Attack: a count of another queue than the one a sign-out empties. */
+    /** Attack: an engine without one of them, which would count none and say nothing before what waits is lost or left. */
     @Test
-    fun theCountReadsTheQueueTheEngineEmpties() {
+    fun theEngineGetsThisPhonesOwnQueues() {
         assertHolds(
             "ios/IosAppSeam.kt",
-            "fun caughtLoginsWaiting(count: (SaveQueueStore) -> Int?): Int? = count(saveQueue)",
             "val saveQueue = layout.saveQueueDir?.let(::FileSaveQueue) ?: SaveQueueStore.None",
-            "contentStores = ContentStores(crypto, IosKeptStorage(IosFiles.dir(layout.keptDir, FileClasses.AFTER_FIRST_UNLOCK)), saveQueue,",
-            "return IosAppSeam(api, spec?.joinBase, spec?.placeholders.orEmpty(), secureFile, crypto, saveQueue)",
+            // The whole call, so that each queue is the one the engine takes at that place.
+            """
+            contentStores = ContentStores(
+                crypto,
+                IosKeptStorage(IosFiles.dir(layout.keptDir, FileClasses.AFTER_FIRST_UNLOCK)),
+                saveQueue,
+                layout.fillSnapshotPath?.let { FileFillSnapshots(it, FileClasses.OPEN_OR_NEW) } ?: FillSnapshotStore.None,
+                layout.useQueueDir?.let(::FileSaveQueue) ?: SaveQueueStore.None,
+                layout.passkeyQueueDir?.let { FileSaveQueue(it, keepsAll = true, inBackup = true) } ?: SaveQueueStore.None,
+            ),
+            """,
         )
-    }
-
-    /** Attack: screens left with the count of none that the pictures of a made-up vault are drawn with. */
-    @Test
-    fun theScreensGetTheCount() {
-        assertHolds("iphone/IphoneApp.kt", "val seam = AndvariBridgeApp.app()", "{ seam.caughtLoginsWaiting(it) }", "keepAppearance, caughtLogins)")
     }
 }

@@ -37,8 +37,8 @@ internal fun keptRefusal(r: IntentResult?): KeptRefusal? = when (r) {
 
 /**
  * Whether [r] moved the person from the screen it was asked on to another one (the kit after a committed change, the
- * kit's entry or the request's screen after a stop before the commit, the first screen): it is said where the person
- * now is.
+ * kit's entry or the request's screen after a stop before the commit, the first screen, the lock screen after a forgetting
+ * that this phone could not finish): it is said where the person now is.
  */
 internal fun movesWithPerson(r: IntentResult): Boolean = when (r) {
     ReplacePasswordResult.ANOTHER_ACCOUNT_KEPT,
@@ -70,6 +70,9 @@ internal fun movesWithPerson(r: IntentResult): Boolean = when (r) {
     KitRecoverResult.IDENTITY_FAULT,
     KitRecoverResult.OPERATOR_ACCOUNT_HELD,
     KitRecoverResult.KEPT_COPY_DAMAGED,
+    // "Forget this server", or the forgetting after a deletion with no answer, takes something that this phone could not
+    // remove: the server and the account stay on this phone, and a vault open there is locked.
+    io.silencelen.andvari.core.app.PlainResult.NOT_ALL_REMOVED,
     -> true
     else -> false
 }

@@ -52,9 +52,9 @@ class StoppedCopyLinesPlacesTest {
         assertEquals(mapOf("VaultItemsScreens.kt" to 1), uses("Placeholder.ATTACHMENT_SAVE_COPY_STOPPED"))
         assertEquals(mapOf("SettingsScreens.kt" to 1), uses("Placeholder.SETTINGS_ASKING_LEFT_OUT"))
         assertEquals(mapOf("AndvariAutofillService.kt" to 1), uses("Placeholder.SAVE_QUEUED_COPY_STOPPED"))
-        assertEquals(mapOf("SignOutConfirm.kt" to 1), uses("Placeholder.SIGN_OUT_CAUGHT_LOGINS_KEPT"))
+        assertEquals(mapOf("SignOutConfirm.kt" to 1, "EarlierAccountScreens.kt" to 1), uses("check.caughtKeptLine"), "one for each of the two checks that carry it")
         assertEquals(mapOf("SettingsScreens.kt" to 2), uses("askingSectionsLeftOutNote("), "defined once, drawn once")
-        assertEquals(mapOf("SignOutConfirm.kt" to 2, "LinksScreens.kt" to 1), uses("caughtLoginsLines("), "defined once, drawn in the two places")
+        assertEquals(mapOf("SignOutConfirm.kt" to 3, "LinksScreens.kt" to 1), uses("caughtLoginsLines("), "defined once, drawn in the three places")
         assertEquals(mapOf("AndvariAutofillService.kt" to 2), uses("caughtWords("), "defined once, said once: the toast")
         assertEquals(mapOf("AndvariAutofillService.kt" to 1), uses("UiText.ph(Placeholder.SAVE_QUEUED)"), "the old line only through saveWords")
     }

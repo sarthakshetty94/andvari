@@ -131,16 +131,21 @@ jobs:
       # workflows keep their cache of the built library.
       #
       # Nor are the Kotlin/Native tools (~/.konan) taken from a cache: a run on any branch can restore the caches a run
-      # on main saved, and the tools build what is signed. Every run downloads them, and Gradle checks the
-      # Kotlin/Native download against gradle/verification-metadata.xml. This workflow keeps no cache at all.
+      # on main saved, and the tools build what is signed. Every run downloads them. Gradle checks the compiler against
+      # gradle/verification-metadata.xml, and gradle/kotlin-native-tools.sh checks the SHA-256 of the two archives that
+      # the compiler builds with. This workflow keeps no cache at all.
+      - name: Kotlin/Native tools
+        run: bash gradle/kotlin-native-tools.sh
 
       - name: Kotlin framework and Safari files
         run: app-ios/scripts/prepare.sh iosArm64
 
+      - name: Kotlin/Native used the pinned tools and no other
+        run: bash gradle/kotlin-native-tools.sh check
+
       - name: Archive without signing
         run: |
-          brew install xcodegen
-          (cd app-ios && xcodegen generate)
+          app-ios/scripts/xcode-project.sh
           set +e
           xcodebuild -project app-ios/Andvari.xcodeproj -scheme Andvari -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/app.xcarchive" \

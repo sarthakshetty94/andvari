@@ -2,6 +2,7 @@ package io.silencelen.andvari.hostile
 
 import io.silencelen.andvari.cli.Host
 import io.silencelen.andvari.cli.e2e.Steps
+import io.silencelen.andvari.cli.e2e.delete
 import io.silencelen.andvari.core.client.account.Fetched
 import io.silencelen.andvari.core.client.account.OperatorDelete
 import io.silencelen.andvari.core.client.account.Reauthed

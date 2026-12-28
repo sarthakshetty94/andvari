@@ -44,6 +44,7 @@ import {
 } from "./copy";
 import { kitRotateText } from "./reauthtext";
 import { Field } from "./Field";
+import { shownName } from "./itemtext";
 import { Announcer, Msg } from "./Msg";
 import { QrSvg } from "./QrSvg";
 import { Address } from "./QuietLines";
@@ -57,9 +58,10 @@ export const KIT_IDLE_SECONDS = 300;
  */
 export const KIT_MAX_TRIES = 3;
 
-/** The instance as the kit and every recovery screen name it: the card's name and its origin (§4.4, §10). */
+/** The instance as the kit and every recovery screen name it: the card's name, on one safe line ({@link shownName}), and
+ *  its origin (§4.4, §10). */
 export function instanceLabel(pin: WebPin): { name: string; origin: string } {
-  return { name: decodeName(pin.name) ?? "", origin: pin.origin };
+  return { name: shownName(decodeName(pin.name) ?? ""), origin: pin.origin };
 }
 
 /**

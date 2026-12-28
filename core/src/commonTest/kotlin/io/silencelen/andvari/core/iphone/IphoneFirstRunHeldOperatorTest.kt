@@ -92,7 +92,11 @@ class IphoneFirstRunHeldOperatorTest {
         b.now += 1_000
         assertNotNull(b.row<IphoneRow.Notice>(l, notConfirmed).dismiss).tap.press(emptyMap())
         b.m.onSnapshot(b.api.snapshot)
-        assertEquals(listOf(held), notices(b.screens.rows), "the other notices' close leaves the held account")
+        assertEquals(listOf(held, deleted), notices(b.screens.rows), "the others' close leaves the held account, and the deletion's notice")
+        b.now += 2_000
+        assertNotNull(b.row<IphoneRow.Notice>(b.screens.rows, deleted).dismiss, "the bed: the deletion's own close").tap.press(emptyMap())
+        b.m.onSnapshot(b.api.snapshot)
+        assertEquals(listOf(held), notices(b.screens.rows), "the deletion's own close leaves the held account too")
         assertNotNull(heldNow(b), "still held")
         assertEquals(0, removals(b), "nothing removed")
         b.crashes.none()

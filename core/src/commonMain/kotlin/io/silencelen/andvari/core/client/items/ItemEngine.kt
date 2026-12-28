@@ -292,6 +292,25 @@ class ItemEngine(
     private val bulkPlans = mutableMapOf<String, MovePlan>()
 
     /**
+     * The held copies that a rescue copies out now ([rescueHeldToPersonal]), each held by one run at a time: while a run
+     * holds one, no sync ends it by its date ([heldEndsNow]), between two items or in the run's own closing sync, and
+     * another run of it is refused. In this engine's memory only: a run that a lock or a restart cut short holds none.
+     */
+    private val heldRescues = HashSet<String>()
+
+    /**
+     * What a rescue had still to say of a held copy that went while it ran (the vault served again: [ItemStore.removeHeld]
+     * takes the record with it), where that rescue then stopped: kept here, in memory only, by vault, for the notice of
+     * that failure ([takeHeldFilesUntold]) or the answer of the next rescue of that vault that ends.
+     */
+    private val heldUntoldGone = HashMap<String, HeldRescue>()
+
+    /** Guards [heldRescues] and [heldUntoldGone]: a sync reads them while a rescue writes them, maybe on another thread. */
+    private val heldRunLock = kotlinx.atomicfu.locks.SynchronizedObject()
+
+    private fun <T> heldRunLocked(block: () -> T): T = kotlinx.atomicfu.locks.synchronized(heldRunLock, block)
+
+    /**
      * Copies into the personal vault that a run of [rescueToPersonal] confirmed before it was cut short, by the same key
      * as [bulkPlans]: the same press again copies only the rest.
      */
@@ -545,6 +564,15 @@ class ItemEngine(
 
     @Volatile
     private var closedFlag = false
+
+    /**
+     * Called when a pull stops at a jump of the server's change counter, with the number of the server's last jump, which came
+     * with the answer: before the pull ends, and whether or not the mark of the stop landed in this copy. A copy that was closed
+     * while the pull was on its way takes no mark, as a closed SQLite file takes no write. A pull cancelled after it saw the jump
+     * still makes this call. The composition sets it; by default it does nothing. If it throws, the pull stops all the same.
+     */
+    @Volatile
+    internal var stopMarked: (lastJump: Long) -> Unit = {}
 
     /**
      * Whether the server has ended the session of this engine's account, as the keeper marks it before the refused
@@ -836,9 +864,17 @@ class ItemEngine(
             // The mark is written into the copy first, in its own transaction; then the engine halts as any halt does.
             // Nothing of the answer is applied, no full list is asked for and nothing more is sent. Every device with a
             // copy stops: it does not try to tell whether it holds anything newer than the server.
-            store.atomically { store.setRestoredStop(since, served.rev) }
-            jumpStopped = true
-            haltedFlag = true
+            // The composition hears of the jump whether or not the mark landed ([stopMarked]): a copy that was closed under this
+            // pull refuses the write (its account is held as its server's operator now, for one), and the app can then mark it at
+            // rest. Nothing suspends between the test above and that call, so a pull cancelled meanwhile still makes it. The test
+            // has seen the last jump's number in the answer, so the revision after `?:` is never used.
+            try {
+                store.atomically { store.setRestoredStop(since, served.rev) }
+                jumpStopped = true
+                haltedFlag = true
+            } finally {
+                runCatching { stopMarked(served.lastJumpRev ?: served.rev) }
+            }
             log.warn(EVENT_STOPPED_AT_JUMP, "the server's change counter jumped since this device last synced: nothing of the answer was taken")
             throw Stop(ItemFailure.Halted)
         }
@@ -2172,14 +2208,52 @@ class ItemEngine(
      * person's not saved anywhere else (parked with it: one never sent, or one refused for good and kept, [keepRefused])
      * is not ended by the date: it stays, past the date and through any jump of the clock, until the person removes it
      * from this device ([removeFromDevice]) or saves its items elsewhere ([rescueHeldToPersonal]), after which nothing is
-     * parked and the date ends it.
+     * parked and the date ends it. Nor is one a rescue copies out now, or one a rescue left something with: an item still
+     * to copy among those a rescue copies last, or in a run a lock or the end of the process cut short, or files left out
+     * that no notice has said yet ([heldEndsNow]). Each is checked again inside the transaction that removes it, as
+     * [endHeldAtItsDate] does.
      */
     private fun pruneHolding() {
         val now = clock()
         for (h in store.heldVaults()) {
-            if (h.expungeAt <= now && h.parked.isEmpty()) store.atomically { store.removeHeld(h.vault.vaultId) }
+            if (!heldEndsNow(h, now)) continue
+            store.atomically {
+                val held = store.getHeld(h.vault.vaultId)
+                if (held != null && heldEndsNow(held, now)) store.removeHeld(h.vault.vaultId)
+            }
         }
     }
+
+    /**
+     * Whether the date ends the held copy [h] at [now] ([pruneHolding]): its date has passed, and nothing keeps it past
+     * that: no change of the person's parked with it, no rescue of it running ([heldRescues]), and nothing a rescue left
+     * with it ([leftByRescue]).
+     */
+    private fun heldEndsNow(h: HeldVault, now: Long): Boolean =
+        h.expungeAt <= now && h.parked.isEmpty() && !heldRunLocked { h.vault.vaultId in heldRescues } && !leftByRescue(h, now)
+
+    /**
+     * Whether a rescue left something with the held copy [h] ([rescueLeft]): files left out of its copies that no notice
+     * has said yet; an item still to copy among those a rescue copies last ([triedLast]), one whose copy stopped a run;
+     * or, while a run is marked as under way (one running, or one a lock or the end of the process cut short before it
+     * answered, [markRunUnderWay]), any item not copied yet. One copied since, or no longer held, keeps nothing. Such a
+     * copy stays past its date until a rescue copies those items and a notice says those files, or the person removes
+     * it, but never past [keptByRescueUntil], the date its row shows ([heldVaults]).
+     */
+    private fun leftByRescue(h: HeldVault, now: Long): Boolean {
+        if (now >= keptByRescueUntil(h)) return false
+        val id = h.vault.vaultId
+        val left = rescueLeft(id)
+        if (left.notHandedOver + left.unopenable > 0) return true
+        if (left.triedLast.isEmpty() && !left.runUnderWay) return false
+        val done = heldSaved(id)
+        if (left.runUnderWay) return h.items.any { it.itemId !in done }
+        return left.triedLast.any { t -> t !in done && h.items.any { it.itemId == t } }
+    }
+
+    /** The latest that what a rescue left keeps the held copy [h] ([leftByRescue]): [HOLDING_MS] past its own date. */
+    private fun keptByRescueUntil(h: HeldVault): Long =
+        if (h.expungeAt > Long.MAX_VALUE - HOLDING_MS) Long.MAX_VALUE else h.expungeAt + HOLDING_MS
 
     /**
      * The vaults in the holding area ("Recently removed"). Not a vault live again whose record keeps only changes of items
@@ -2187,6 +2261,7 @@ class ItemEngine(
      */
     fun heldVaults(): List<HeldVaultView> {
         val queued = store.queueInOrder().mapTo(HashSet()) { it.first.mutationId }
+        val now = clock()
         return store.heldVaults().filter { !store.parkedOnly(it.vault.vaultId) }.map { h ->
             val id = h.vault.vaultId
             val name = withKey(id) { codec.vaultName(it, id, h.vault.metaBlob) }
@@ -2196,12 +2271,15 @@ class ItemEngine(
             val count = (if (readable) (guard { heldToCopy(id) } as? ItemResult.Ok)?.value?.count { !it.deleted } else null)
                 ?: heldSaved(id).let { done -> h.items.count { it.itemId !in done } }
             HeldVaultView(
-                id, name, h.reason, count, h.parked.size, h.expungeAt, readable = readable,
+                id, name, h.reason, count, h.parked.size, if (h.parked.isEmpty() && leftByRescue(h, now)) keptByRescueUntil(h) else h.expungeAt,
+                readable = readable,
                 ownedHere = h.grant?.let { it.userId == userId && it.role == VaultAccess.ROLE_OWNER } == true,
                 addedAgain = keys.heldClosedAsMemberAgain(id),
                 declinedAfterAccept = keys.declinedAfterAccept(id),
                 lostWithCopy = parkedLost(h, queued),
-                // The same test as pruneHolding's: what it never ends has no end date.
+                // The same test as pruneHolding's: what it never ends has no end date. A rescue running now is not one: it
+                // holds the copy only while it runs. What a rescue left keeps it only to a later date, the one shown above
+                // ([keptByRescueUntil]).
                 keepsUnsaved = h.parked.isNotEmpty(),
             )
         }
@@ -4411,9 +4489,22 @@ class ItemEngine(
      * with the cache, so the count of changes it would lose adds them; the drain of the queue (a sync, "send first") runs
      * them. A record of another account, or one that names no owner, is never counted as this account's.
      */
-    fun conflictCopiesWaiting(): Int {
+    fun conflictCopiesWaiting(): Int = conflictCopyEntries().size
+
+    /**
+     * The conflict copies [conflictCopiesWaiting] counts, each by its copy id with its whole job, the version that it keeps
+     * still sealed: all but its name, which is typed text and set once, when the job is made, and its files' keys, each made
+     * with the file's new id. Where this engine has the copy only as a record at rest, with that record, which is sealed too.
+     */
+    internal fun conflictCopyEntries(): Map<String, String> {
         val owner = recordOwner()
-        return (waitingConflictCopies() + store.conflictJobRecords().filter { owner != null && it.owner == owner }.map { it.copyId }).size
+        val out = LinkedHashMap<String, String>()
+        for (j in kotlinx.atomicfu.locks.synchronized(conflictJobLock) { conflictJobs.values.toList() }) {
+            val files = j.files.map { "${it.srcId}|${it.newId}|${it.openFails}" }
+            out[j.copyId] = "${j.itemId}|${j.vaultId}|${j.row}|$files|${j.road}|${j.failPass}|${j.keep}|${j.freshId}|${j.changeId}"
+        }
+        for (r in store.conflictJobRecords()) if (owner != null && r.owner == owner && r.copyId !in out) out[r.copyId] = r.text
+        return out
     }
 
     /** One conflict copy that waits on this device: its vault, its road ([ItemNotice.ROAD_PUSH], ...), and its item's name where held. */
@@ -5610,9 +5701,10 @@ class ItemEngine(
      * The copy leg of [plan] from [src]: attachments re-encrypted under the plan's fresh keys and uploaded, then the
      * item pushed directly (never queued) and a POSITIVE `applied` or `conflict` required. With [skipUnreadableFiles]
      * a file the server refuses to hand over is left out of the copy instead of failing it. Answers how many were left
-     * out.
+     * out. With [filesLeft] (a copy out of a kept vault, [rescueHeldToPersonal]) each file comes from [heldFile] instead,
+     * which counts in it the files it leaves out, and the answer is 0.
      */
-    private suspend fun copyLeg(shown: VaultItem, plan: MovePlan, onProgress: ((done: Int, total: Int) -> Unit)?, skipUnreadableFiles: Boolean): Int {
+    private suspend fun copyLeg(shown: VaultItem, plan: MovePlan, onProgress: ((done: Int, total: Int) -> Unit)?, skipUnreadableFiles: Boolean, filesLeft: HeldFilesLeft? = null): Int {
         // The item is copied whole: opened for this copy from what this device holds sealed.
         val src = whole(shown)
         // Spec 08 §10 once more, for a plan kept from before the rule: nothing is sent for a passkey leaving the personal
@@ -5625,15 +5717,14 @@ class ItemEngine(
             onProgress?.invoke(0, plan.attachments.size)
             for (a in plan.attachments) {
                 val srcRef = src.doc.attachments.firstOrNull { it.id == a.oldId } ?: refuse(ItemRefusal.ITEM_CHANGED)
-                val plain = try {
+                val plain = if (filesLeft != null) heldFile(srcRef, filesLeft) else try {
                     fetchAttachment(srcRef)
                 } catch (e: Stop) {
                     if (!skipUnreadableFiles || e.why !is ItemFailure.Refused) throw e
                     leftOut++
-                    onProgress?.invoke(++done, plan.attachments.size)
-                    continue
+                    null
                 }
-                refs.add(resealAndUpload(plain, a.newId, a.newFileKey, a.name, a.size, plan.targetItemId, plan.targetVaultId))
+                if (plain != null) refs.add(sendingCopy(filesLeft) { resealAndUpload(plain, a.newId, a.newFileKey, a.name, a.size, plan.targetItemId, plan.targetVaultId) })
                 onProgress?.invoke(++done, plan.attachments.size)
             }
             newDoc = newDoc.copy(attachments = refs)
@@ -5644,9 +5735,12 @@ class ItemEngine(
         // The copy's row kept here is what is sent: without a passkey record that cannot sign ([sealFor] leaves it out).
         newDoc = PasskeyBlankKey.withoutDead(newDoc)
         val upload = sealFor(SealProvenance.Chosen(plan.targetVaultId), plan.targetItemId, newDoc)
-        val copy = transport.push(listOf(Mutation(codec.derivedId("gesture|${plan.planId}|copy"), MutationOp.PUT, plan.targetItemId, plan.targetVaultId, 0, upload)))
-            .orStop().results.firstOrNull()
+        val copy = sendingCopy(filesLeft) { transport.push(listOf(Mutation(codec.derivedId("gesture|${plan.planId}|copy"), MutationOp.PUT, plan.targetItemId, plan.targetVaultId, 0, upload))).orStop() }
+            .results.firstOrNull()
         if (copy?.status == MutationStatus.DENIED) refuse(ItemRefusal.COPY_DENIED)
+        // A copy out of a kept vault settles a row the server rejected by the one rule every engine keeps ([heldRowRejected]).
+        val rejected = copy?.takeIf { it.status == MutationStatus.REJECTED }
+        if (filesLeft != null && rejected != null) heldRowRejected(rejected.reason ?: MutationStatus.REJECTED, filesLeft)
         // Only `applied`, or `conflict` on a retry (our copy won), is a durable copy.
         if (copy?.status != MutationStatus.APPLIED && copy?.status != MutationStatus.CONFLICT) refuse(ItemRefusal.COPY_UNCONFIRMED)
         val now = clock()
@@ -5677,12 +5771,194 @@ class ItemEngine(
      */
     private fun reseal(plain: ByteArray, newFileKey: String): ByteArray = ConflictCopyFiles.reseal(crypto, plain, newFileKey)
 
+    /** How many times one run fetches a file whose body fails its own checks before it counts as one that does not open ([fetchOpened]). */
+    private val openingFetches = 3
+
+    /**
+     * [ref] fetched and opened: its bytes, or null when it does not open. A file key that is not one is decided on this
+     * device before anything is fetched, at once. A body that fails its own checks (a wrong size, bytes that do not open)
+     * is fetched again, up to [openingFetches] fetches in all, since a body cut on its way can come whole on the next
+     * fetch. Any other failure of a download (a refusal, no answer) is thrown as it came.
+     */
+    private suspend fun fetchOpened(ref: AttachmentRef): ByteArray? {
+        if (ItemCodec.fileKeyOf(ref)?.also { it.fill(0) } == null) return null
+        repeat(openingFetches) {
+            try {
+                return fetchAttachment(ref)
+            } catch (e: Stop) {
+                if (e.why !is ItemFailure.Corrupt) throw e
+            }
+        }
+        return null
+    }
+
+    /**
+     * One file of a copy out of a kept vault ([rescueHeldToPersonal]), opened; null when it is left out of its copy, then
+     * counted in [left]: as not handed over, a download the server refused with its own code for a grant or a file this
+     * person no longer has ([WireErrors.NO_GRANT], keyed on the code, never the status: spec 03 section 0.1); as
+     * unopenable, a file that does not open ([fetchOpened]). Any other failure is thrown, and the item is not copied
+     * without its file.
+     */
+    private suspend fun heldFile(ref: AttachmentRef, left: HeldFilesLeft): ByteArray? {
+        val opened = try {
+            fetchOpened(ref)
+        } catch (e: Stop) {
+            val why = e.why
+            if (why !is ItemFailure.Refused || why.code != WireErrors.NO_GRANT) throw e
+            left.notHandedOver++
+            return null
+        }
+        if (opened == null) left.unopenable++
+        return opened
+    }
+
+    /**
+     * One item's copy out of a kept vault ([copyHeldItem]): the files [heldFile] left out of it, by why, kept with the held
+     * copy once that copy is confirmed ([settleCopied]), and [recorded] once they are; and how the server answered the
+     * copy's own upload or put where it stopped: [forGood], it will never take the item as it is; [sendAgain], the copy's
+     * row named a file the server does not hold. A rescue also adds up its copies' files in two of these.
+     */
+    private class HeldFilesLeft {
+        var notHandedOver = 0
+        var unopenable = 0
+        var forGood = false
+        var sendAgain = false
+        var recorded = false
+    }
+
+    /**
+     * [block], a copy's own upload or put. Where [left] is given (a copy out of a kept vault) and the server refuses it for
+     * good ([refusedForGood]), [left] notes it before the stop goes on. A download never passes here, so its refusal is
+     * never taken for the copy's.
+     */
+    private inline fun <T> sendingCopy(left: HeldFilesLeft?, block: () -> T): T = try {
+        block()
+    } catch (e: Stop) {
+        if (left != null && refusedForGood(e.why)) left.forGood = true
+        throw e
+    }
+
+    /**
+     * A refusal of a copy's upload or put that can never pass while the item is sent as it is ([ConflictCopyFiles.refusal]):
+     * a 413 that names no `quota_exceeded`, or a code of its list. Never `quota_exceeded` (the personal vault is full, for
+     * every item), a session ended, no answer, a 429 or a 5xx.
+     */
+    private fun refusedForGood(why: ItemFailure): Boolean =
+        why is ItemFailure.Refused && ConflictCopyFiles.refusal(why.status, why.code) == ConflictCopyFiles.Refusal.FOR_GOOD
+
+    /**
+     * The row of a copy out of a kept vault that the server answered `rejected` with [reason], settled by the one rule
+     * every engine keeps ([ConflictCopyFiles.rowRefusal]): for good, [left] notes it and the item is held back alone;
+     * `unknown_attachment`, [left] notes it and the item is sent once more, every file with it ([copyHeldItem]); a reason
+     * that waits (`quota_exceeded`: the personal vault is full, for every item) or one that can mean the vault was lost
+     * stops the run. Always a stop.
+     */
+    private fun heldRowRejected(reason: String, left: HeldFilesLeft): Nothing {
+        val refusal = ConflictCopyFiles.rowRefusal(reason)
+        if (refusal == ConflictCopyFiles.Refusal.FOR_GOOD) left.forGood = true
+        if (refusal == ConflictCopyFiles.Refusal.UNKNOWN) left.sendAgain = true
+        val status = when {
+            reason == ConflictCopyFiles.QUOTA_EXCEEDED -> 413
+            refusal == ConflictCopyFiles.Refusal.GRANT -> 403
+            else -> 200
+        }
+        throw Stop(ItemFailure.Refused(reason, status))
+    }
+
+    /**
+     * The item [itemId] of the held copy of [vaultId] stopped a run for a reason that may pass: it goes to the end of the
+     * items tried last ([ItemStore.heldRescueLeft], kept with the held copy, so after a lock or a restart too), and every
+     * later run copies it after every other item, in the order of that record, until its copy is recorded. One that stops
+     * a run again moves to the end again: the item that stopped last is tried last, and no item tried last keeps another
+     * from its turn. Past its date, the held copy stays while such an item is still to copy ([leftByRescue]). With [again]
+     * false (an item the server refused for good, held back) it only leaves those items, and keeps the held copy no
+     * longer. One transaction, which reads the held copy too.
+     */
+    private fun triedLast(vaultId: String, itemId: String, again: Boolean = true) {
+        store.atomically {
+            val left = if (store.getHeld(vaultId) != null) rescueLeft(vaultId) else null
+            if (left != null && (again || itemId in left.triedLast)) {
+                val rest = left.triedLast - itemId
+                store.setHeldRescueLeft(vaultId, left.copy(triedLast = if (again) rest + itemId else rest))
+            }
+        }
+    }
+
+    /**
+     * Marks a run of [rescueHeldToPersonal] on the held copy of [vaultId] as under way ([on]: before it copies anything),
+     * or as no longer under way (once it answers: every item had its turn, or a stop ended it). A lock or the process
+     * ending cuts a run short before it answers, so its mark stays with the held copy, and keeps it past its date while
+     * an item is still to copy, never past its bound ([leftByRescue]). One small mark, whatever the number of items
+     * ([ItemStore.HeldRescueLeft.runUnderWay]). One transaction, which writes only a change; nothing for a vault no
+     * longer held. One run holds a held copy at a time ([rescueHeldToPersonal]), so no other run is under way when a run
+     * clears its mark.
+     */
+    private fun markRunUnderWay(vaultId: String, on: Boolean) {
+        store.atomically {
+            val left = if (store.getHeld(vaultId) != null) rescueLeft(vaultId) else null
+            if (left != null && left.runUnderWay != on) store.setHeldRescueLeft(vaultId, left.copy(runUnderWay = on))
+        }
+    }
+
+    /**
+     * One item [held] of a copy out of the kept vault [vaultId] into [personal] ([rescueHeldToPersonal]): once its copy is
+     * confirmed, the files left out of it, recorded with that copy where the held copy still stands ([settleCopied],
+     * [HeldFilesLeft.recorded]); null when the server will never take the item as it is (its file's upload or its row
+     * refused for good), so it is held back alone: no copy without its file, nothing recorded, and its plan kept, so a
+     * later press makes no new ids for files it already sent. A row that names a file the server does not hold is sent
+     * once more under a fresh plan, every file with it, and a second such answer is a stop ([sendAgain]). Any other stop
+     * is thrown. Its plan goes once its copy is confirmed, and at any other end but a hold-back, since the server may
+     * have taken the copy all the same ([personalCopyPlan]). Its one call into the copy carries [HeldFilesLeft]
+     * straight through.
+     */
+    private suspend fun copyHeldItem(vaultId: String, held: HeldSource, personal: String, sendAgain: Boolean = true): HeldFilesLeft? {
+        val src = held.item
+        val key = "held|$vaultId|${src.itemId}|$personal"
+        val plan = personalCopyPlan(key, src, personal) { planFor(src, personal, deleteSource = false) }
+        val left = HeldFilesLeft()
+        try {
+            copyLeg(src, plan, null, skipUnreadableFiles = true, filesLeft = left)
+        } catch (e: Throwable) {
+            if (e is Stop && left.forGood) return null
+            // Not confirmed, though the server may have taken the copy all the same (its answer lost, or this device
+            // unable to write it down): its plan goes, so a later press makes a fresh copy and never sends this one again.
+            // The personal vault can then hold the item more than once. No other run holds the plan: one run at a time
+            // holds the kept copy ([rescueHeldToPersonal]).
+            bulkPlans.remove(key)
+            if (e !is Stop || !left.sendAgain || !sendAgain) throw e
+            // Its row named a file the server does not hold: a fresh plan sends every file once more, then a stop.
+            return copyHeldItem(vaultId, held, personal, sendAgain = false)
+        }
+        // Confirmed: recorded before anything else runs, with the files left out of it, so a later copy of this vault
+        // makes it again only once this copy no longer stands, and those files are said even where a later item stops
+        // the run or a lock cuts it. Its plan goes first ([personalCopyPlan]): where recording the copy fails, or a lock
+        // or the end of the process comes first, the next press makes the item again, and while the first copy stands
+        // the personal vault holds it twice.
+        bulkPlans.remove(key)
+        settleCopied(vaultId, src.itemId, plan.targetItemId, held.waiting != null, left)
+        return left
+    }
+
     /**
      * Copy the items of a vault in the holding area into the personal vault (spec 02 §10.6: a held copy "can still be
      * copied out" for 30 days), while the trust engine still offers the vault's key. Copy legs only, each under a fresh
-     * item id ([personalCopyPlan]): a retry after a failure reuses the plan of a copy not yet confirmed, and a run after
-     * a lock or a restart copies again every item whose copy was not confirmed. A file the server no longer hands over is
-     * left out of its copy and counted, never silently.
+     * item id ([personalCopyPlan]): a press after a failure makes a fresh copy of each item whose copy was not recorded
+     * (one held back reuses its plan, so the files it sent keep their ids), and so does a run after a lock or a restart.
+     *
+     * A file the server no longer hands over (a download refused `no_grant`), or one that does not open ([fetchOpened]: a
+     * broken file key at once, a body that fails its own checks on three fetches), is left out of its copy and counted by
+     * why; that copy counts as saved. Those counts are kept with the held copy in the transaction that records the copy
+     * ([settleCopied]), and the next notice says them, whichever press that is: the answer of a run that ends
+     * ([HeldRescue]), a run's failure ([takeHeldFilesUntold]) or a lock's notice once it is seen ([heldFilesUntold],
+     * [heldFilesTold]). A run that a later item stopped, or that a lock cut short, drops none of them: the run holds the
+     * held copy while it runs ([heldRescues]), and what a rescue left keeps it past its date, to a bound ([leftByRescue]).
+     *
+     * One item's failure never keeps another from being copied. An item whose file or copy the server will never take as
+     * it is (its upload or its row refused for good, never a download's refusal) is held back alone ([copyHeldItem]): no
+     * copy without its file, nothing recorded, said by its name ([HeldRescue.heldBack]), and the run goes on. Any other
+     * stop ends the run (a lock, the session ended, the personal vault full, no answer, a failure that may pass), and the
+     * item it stopped at goes last in every later run until its copy is recorded, the one that stopped last at the very
+     * end ([triedLast]).
      *
      * What is copied of an item is what the person last had ([heldSources]): a change of theirs parked with the held copy
      * (never sent) is applied, the newest one winning over the row the server last served; an item whose parked change
@@ -5695,36 +5971,135 @@ class ItemEngine(
      * transaction that settles its parked changes: a later run, after a failure or a restart too, copies only the items
      * left ([heldToCopy]), and copies nothing when none is left. A copy not confirmed is never recorded. An item whose
      * copy the person deleted since, or a copy held anew ([holdingOf]), is copied again.
+     *
+     * One run at a time holds a kept copy: a press while a run holds it is refused ([ItemRefusal.HELD_RUN_UNDER_WAY]) and
+     * reads, sends and changes nothing.
      */
-    suspend fun rescueHeldToPersonal(vaultId: String, onProgress: ((done: Int, total: Int) -> Unit)? = null): ItemResult<HeldRescue> = guard {
+    suspend fun rescueHeldToPersonal(vaultId: String, onProgress: ((done: Int, total: Int) -> Unit)? = null): ItemResult<HeldRescue> {
+        // The run holds the kept copy until it ends ([heldRescues]): no sync ends it by its date while it runs, so nothing
+        // it has still to copy or to say goes with it, where a later item stops the run or a lock cuts it too. A second
+        // run while one holds it is refused before it reads or sends anything, so an item's plan ([personalCopyPlan]) and
+        // the mark of a run under way ([markRunUnderWay]) belong to one run at a time.
+        // This refusal must stay before anything that suspends: a refused press is then answered at once, and nothing
+        // else runs between this call and its refusal.
+        if (!heldRunLocked { heldRescues.add(vaultId) }) return ItemResult.Failed(ItemFailure.NotAllowed(ItemRefusal.HELD_RUN_UNDER_WAY))
+        val ran = try {
+            rescueHeldRun(vaultId, onProgress)
+        } finally {
+            heldRunLocked { heldRescues.remove(vaultId) }
+        }
+        val rescued = (ran as? ItemResult.Ok)?.value ?: return ran
+        // The run no longer holds it: where its date has passed and nothing else keeps it, the date ends it now, as the
+        // next sync would, and the answer says what the run held back as no longer kept here.
+        // What a rescue of this vault that stopped after its held copy went had still to say ([heldUntoldGone]) is said here
+        // too, where no notice of that failure took it.
+        val owed = heldRunLocked { heldUntoldGone.remove(vaultId) }
+        return ItemResult.Ok(
+            HeldRescue(
+                rescued.copied,
+                rescued.filesLeftOut + (owed?.filesLeftOut ?: 0),
+                rescued.filesUnopenable + (owed?.filesUnopenable ?: 0),
+                rescued.heldBack,
+                endHeldAtItsDate(vaultId),
+            ),
+        )
+    }
+
+    /** The run of [rescueHeldToPersonal], while it holds the kept copy. */
+    private suspend fun rescueHeldRun(vaultId: String, onProgress: ((done: Int, total: Int) -> Unit)?): ItemResult<HeldRescue> = guard {
         live()
         val personal = personalOrStop()
         if (store.getHeld(vaultId) == null) refuse(ItemRefusal.VAULT_NOT_OPEN)
         if (keys.withKey(vaultId) { true } == null) refuse(ItemRefusal.VAULT_NOT_OPEN)
         requireWritable(personal)
-        val sources = heldToCopy(vaultId)
+        // What earlier runs left to say, and the items whose copy stopped one, in the order they stopped ([triedLast]):
+        // those go last, the one that stopped last at the very end, so one item's failure never keeps the others from
+        // being copied, after a lock or a restart too.
+        val earlier = rescueLeft(vaultId)
+        val sources = heldToCopy(vaultId).sortedBy { earlier.triedLast.indexOf(it.item.itemId) }
+        // The run is marked as under way until it answers, and each item goes last at its own start: a lock or the
+        // process ending anywhere in the run, between two items too, leaves the mark, which keeps the held copy for what
+        // the run did not copy, to its bound ([leftByRescue]), and the item it was copying at the very end. One small
+        // mark, not a list of the run's items, so no write grows with them.
+        val marked = sources.any { !it.deleted }
+        if (marked) markRunUnderWay(vaultId, on = true)
+        // An item held back stays in what the progress counts to, so a lock's "at least X of Y" never leaves out an item
+        // that was neither copied nor named.
         val total = sources.count { !it.deleted }
         var copied = 0
-        var leftOut = 0
+        val heldBack = ArrayList<String>()
+        // The files left out of the copies this run makes, by why: kept with the held copy, or, where it went during the
+        // run, kept nowhere but here.
+        val recorded = HeldFilesLeft()
+        val unrecorded = HeldFilesLeft()
         for (held in sources) {
             live()
             if (!held.deleted) {
-                val src = held.item
-                val key = "held|$vaultId|${src.itemId}|$personal"
-                val plan = personalCopyPlan(key, src, personal) { planFor(src, personal, deleteSource = false) }
-                leftOut += copyLeg(src, plan, null, skipUnreadableFiles = true)
-                // Confirmed: recorded before anything else runs, so a later copy of this vault makes it again only once
-                // this copy no longer stands.
-                bulkPlans.remove(key)
-                settleCopied(vaultId, src.itemId, plan.targetItemId, held.waiting != null)
-                copied++
+                triedLast(vaultId, held.item.itemId)
+                val left = try {
+                    copyHeldItem(vaultId, held, personal)
+                } catch (e: Stop) {
+                    // Any other stop ends the run (the session ended, the personal vault full, no answer, a failure that
+                    // may pass), and this item goes last in every later run. A lock is no stop, so it isn't caught here.
+                    triedLast(vaultId, held.item.itemId)
+                    // A stop is the run's answer: the run is no longer under way, and this item, tried last, keeps the
+                    // held copy past its date, to its bound ([leftByRescue]).
+                    markRunUnderWay(vaultId, on = false)
+                    // What this run had still to say that no record keeps (the held copy went while it ran, and its record
+                    // with it, or a copy was made after it went) is kept for the notice of this failure ([heldUntoldGone]).
+                    val gone = store.getHeld(vaultId) == null
+                    val owed = HeldRescue(
+                        0,
+                        unrecorded.notHandedOver + (if (gone) earlier.notHandedOver + recorded.notHandedOver else 0),
+                        unrecorded.unopenable + (if (gone) earlier.unopenable + recorded.unopenable else 0),
+                    )
+                    if (owed.filesLeftOut + owed.filesUnopenable > 0) heldRunLocked {
+                        val kept = heldUntoldGone[vaultId]
+                        heldUntoldGone.put(vaultId, if (kept == null) owed else HeldRescue(0, kept.filesLeftOut + owed.filesLeftOut, kept.filesUnopenable + owed.filesUnopenable))
+                    }
+                    throw e
+                }
+                if (left != null) {
+                    copied++
+                    val into = if (left.recorded) recorded else unrecorded
+                    into.notHandedOver += left.notHandedOver
+                    into.unopenable += left.unopenable
+                } else {
+                    // Held back: said by its name, and still in what the progress counts to; no longer among the items
+                    // tried last, so it keeps the held copy past its date no longer.
+                    triedLast(vaultId, held.item.itemId, again = false)
+                    heldBack.add(opened(held.item)?.doc?.name.orEmpty())
+                }
                 onProgress?.invoke(copied, total)
             } else {
                 settleCopied(vaultId, held.item.itemId, null, carried = true)
             }
         }
+        // Every item had its turn: the run is no longer under way, and only what it left keeps the held copy. A press with
+        // nothing left to copy clears the mark that a run cut short left, too.
+        markRunUnderWay(vaultId, on = false)
+        // What rescues have still to say, read BEFORE the closing sync: that sync can end the held copy (the vault served
+        // again; never its date, while this run holds it), and the record goes with it ([ItemStore.removeHeld]).
+        // Where the held copy went during the run, its record took with it what earlier runs left and what this run
+        // recorded: those are said from what was read at the start and counted here.
+        val untold = if (store.getHeld(vaultId) != null) rescueLeft(vaultId) else null
         reconcile()
-        HeldRescue(copied, leftOut)
+        // Exactly what was read is taken out, in one transaction, where the record still stands for that holding: a count
+        // kept in between stays to be said, and one a notice told in between ([heldFilesTold]) is not said again.
+        var said = untold
+        if (untold != null && untold.notHandedOver + untold.unopenable > 0) {
+            store.atomically {
+                val now = store.heldRescueLeft(vaultId)
+                if (store.getHeld(vaultId) != null && now.holding == untold.holding) {
+                    val told = untold.copy(notHandedOver = minOf(untold.notHandedOver, now.notHandedOver), unopenable = minOf(untold.unopenable, now.unopenable))
+                    store.setHeldRescueLeft(vaultId, now.copy(notHandedOver = now.notHandedOver - told.notHandedOver, unopenable = now.unopenable - told.unopenable))
+                    said = told
+                }
+            }
+        }
+        val notHandedOver = (said?.notHandedOver ?: (earlier.notHandedOver + recorded.notHandedOver)) + unrecorded.notHandedOver
+        val unopenable = (said?.unopenable ?: (earlier.unopenable + recorded.unopenable)) + unrecorded.unopenable
+        HeldRescue(copied, notHandedOver, unopenable, heldBack)
     }
 
     /**
@@ -5732,19 +6107,124 @@ class ItemEngine(
      * carried its deletion (no copy, [copyId] null). It is recorded under the current holding ([holdingOf]), so a later
      * rescue does not copy it again while that copy stands ([heldSaved]); and when [carried] a change of the person's
      * parked with the copy, its parked changes leave the held copy, so a return of the vault never sends them there, and
-     * removing the copy from this device loses none of them. One transaction.
+     * removing the copy from this device loses none of them. With [left], the files left out of that copy are kept with
+     * the held copy until a notice says them, the item no longer goes last ([ItemStore.heldRescueLeft]), and [left] notes
+     * that they are kept ([HeldFilesLeft.recorded]); where the held copy is gone nothing is recorded, and [left] says so.
+     * One transaction.
      */
-    private fun settleCopied(vaultId: String, itemId: String, copyId: String?, carried: Boolean) {
+    private fun settleCopied(vaultId: String, itemId: String, copyId: String?, carried: Boolean, left: HeldFilesLeft? = null) {
         val h = store.getHeld(vaultId) ?: return
         val rest = if (carried) h.parked.filter { it.itemId != itemId } else h.parked
         val holding = holdingOf(vaultId)
         store.atomically {
             if (rest.size != h.parked.size) store.putHeld(HeldVault(h.vault, h.grant, h.items, h.reason, rest, h.expungeAt))
+            // What rescues have still to say, read before this copy's record: counts that no record of copies in this
+            // holding stands behind are of an earlier holding, and count as none ([rescueLeft]).
+            val untold = rescueLeft(vaultId)
             val before = store.heldCopied(vaultId)
             // A record of an earlier holding keeps only its carried deletions (see [heldSaved]).
             val kept = before?.copies.orEmpty().filter { (_, copy) -> before?.holding == holding || copy.isEmpty() }
             store.setHeldCopied(vaultId, ItemStore.HeldCopies(holding, kept + (itemId to (copyId ?: ""))))
+            // The files left out of this copy, and the item out of those tried last, in this same transaction: a later
+            // stop, a lock or a restart never drops them.
+            val now = untold.copy(
+                notHandedOver = untold.notHandedOver + (left?.notHandedOver ?: 0),
+                unopenable = untold.unopenable + (left?.unopenable ?: 0),
+                triedLast = untold.triedLast - itemId,
+            )
+            if (now != store.heldRescueLeft(vaultId)) store.setHeldRescueLeft(vaultId, now)
         }
+        left?.recorded = true
+    }
+
+    /**
+     * What rescues of the held copy of [vaultId] have still to say, and the items they copy last
+     * ([ItemStore.heldRescueLeft]), as it stands for the current holding ([holdingOf]): a record written under another
+     * holding counts as none, and its counts count as none where no record of copies made in its holding stands behind
+     * them (one an older build kept when it removed the copy, or one left from before a copy held anew started over,
+     * [moveToHolding]). Parts a newer build added stay with a record that stands.
+     */
+    private fun rescueLeft(vaultId: String): ItemStore.HeldRescueLeft {
+        val holding = holdingOf(vaultId)
+        val record = store.heldRescueLeft(vaultId)
+        if (record.holding != holding) return ItemStore.HeldRescueLeft.NONE.copy(holding = holding)
+        if (store.heldCopied(vaultId)?.holding == holding) return record
+        return record.copy(notHandedOver = 0, unopenable = 0)
+    }
+
+    /**
+     * The files left out of copies a rescue of the held copy of [vaultId] recorded that no notice has said yet
+     * ([rescueLeft]), taken for the notice of a rescue that did not end (its failure, or a lock's notice after it): read
+     * and cleared in one transaction, so each is said once; the items tried last stay. With them, and cleared too, what a
+     * rescue that stopped after the held copy went had still to say ([heldUntoldGone]); beyond that, none for a vault no
+     * longer held.
+     */
+    internal fun takeHeldFilesUntold(vaultId: String): HeldRescue {
+        var told = HeldRescue(0, 0)
+        store.atomically {
+            val untold = if (store.getHeld(vaultId) != null) rescueLeft(vaultId) else null
+            if (untold != null && untold.notHandedOver + untold.unopenable > 0) {
+                store.setHeldRescueLeft(vaultId, untold.copy(notHandedOver = 0, unopenable = 0))
+                told = HeldRescue(0, untold.notHandedOver, untold.unopenable)
+            }
+        }
+        val gone = heldRunLocked { heldUntoldGone.remove(vaultId) } ?: return told
+        return HeldRescue(0, told.filesLeftOut + gone.filesLeftOut, told.filesUnopenable + gone.filesUnopenable)
+    }
+
+    /**
+     * The files left out of copies that rescues recorded and no notice has said yet ([rescueLeft]), by held copy, read and
+     * not cleared: for a notice that tells them only once it is seen ([heldFilesTold]), so a notice nobody saw leaves them
+     * to be said again. A held copy a rescue copies out now is left out: that run's own answer says them. Only this
+     * device's records are read, no vault's name.
+     */
+    internal fun heldFilesUntold(): Map<String, HeldRescue> {
+        val untold = LinkedHashMap<String, HeldRescue>()
+        for (h in store.heldVaults()) {
+            val id = h.vault.vaultId
+            if (heldRunLocked { id in heldRescues }) continue
+            val left = rescueLeft(id)
+            if (left.notHandedOver + left.unopenable > 0) untold[id] = HeldRescue(0, left.notHandedOver, left.unopenable)
+        }
+        return untold
+    }
+
+    /**
+     * [told], the files a notice now seen said of the held copy of [vaultId] ([heldFilesUntold]), taken out of what that
+     * copy keeps to say, in one transaction and never below none: a count kept in between stays to be said. Nothing for
+     * a vault no longer held.
+     */
+    internal fun heldFilesTold(vaultId: String, told: HeldRescue) {
+        if (told.filesLeftOut + told.filesUnopenable == 0) return
+        store.atomically {
+            val untold = if (store.getHeld(vaultId) != null) rescueLeft(vaultId) else null
+            if (untold != null && untold.notHandedOver + untold.unopenable > 0) {
+                store.setHeldRescueLeft(
+                    vaultId,
+                    untold.copy(
+                        notHandedOver = (untold.notHandedOver - told.filesLeftOut).coerceAtLeast(0),
+                        unopenable = (untold.unopenable - told.filesUnopenable).coerceAtLeast(0),
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * The end of a rescue of the held copy of [vaultId] that ended ([rescueHeldToPersonal]), its hold let go: where the
+     * copy's date has passed and nothing keeps it past it any more ([heldEndsNow]), the date ends it now, as the next
+     * sync would. True when it ended it: what the run held back went with it.
+     */
+    private fun endHeldAtItsDate(vaultId: String): Boolean {
+        var ended = false
+        store.atomically {
+            val h = store.getHeld(vaultId)
+            if (h != null && heldEndsNow(h, clock())) {
+                store.removeHeld(vaultId)
+                ended = true
+            }
+        }
+        return ended
     }
 
     /**
@@ -5795,10 +6275,12 @@ class ItemEngine(
      * The plan that copies [src] into the personal vault when a whole vault is copied there ([rescueToPersonal],
      * [rescueHeldToPersonal]): the one remembered under [key] while its copy is not confirmed and the source is at the same
      * rev (a retry then sends the same mutation, which the server answers once), else a fresh one ([fresh]) under a fresh
-     * item id. A plan is forgotten once its copy is confirmed (a run cut short skips that copy by its own record): copying
-     * the whole vault again makes new copies, and never replays a copy the person may have deleted since (the server would answer the replay as applied and store nothing). Plans live
-     * in this engine's memory only: a run after a lock or a restart makes fresh copies (of a held copy, only of the items
-     * whose copy was not confirmed, [heldToCopy]).
+     * item id. A plan is forgotten once its copy is confirmed, ahead of that copy's record (a run cut short skips that copy
+     * by its own record): copying the whole vault again makes new copies, and never replays a copy the person may have
+     * deleted since (the server would answer the replay as applied and store nothing). A copy out of a kept vault forgets
+     * its plan at any other end too, unless the item is held back ([copyHeldItem]). Plans live in this engine's memory
+     * only: a run after a lock or a restart makes fresh copies (of a held copy, only of the items whose copy is not
+     * recorded or no longer stands, [heldToCopy]).
      */
     private inline fun personalCopyPlan(key: String, src: VaultItem, target: String, fresh: () -> MovePlan): MovePlan {
         bulkPlans[key]?.takeIf { it.sourceRev == src.rev && it.targetVaultId == target }?.let { return it }

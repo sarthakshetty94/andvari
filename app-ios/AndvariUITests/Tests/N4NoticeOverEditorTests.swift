@@ -64,7 +64,7 @@ final class N4NoticeOverEditorTests: UITestCase {
             pressNew(compareCodes, "Compare codes on the prompt above the editor")
             pressNewOver(root + ".leave.yes", words: "Leave", "the yes of the editor's question before leaving")
             require(comparisonClose, "the Close of the comparison of codes after Leave", timeout: 30)
-            XCTAssertFalse(newEditorBack.exists, "the editor still stands under the comparison of codes after Leave")
+            XCTAssertTrue(waitUntil(10, { !self.newEditorBack.exists }), "the editor still stands under the comparison of codes after Leave")
         }
     }
 
@@ -97,7 +97,7 @@ final class N4NoticeOverEditorTests: UITestCase {
             pressNew(finishMove, "Finish on the offer above the new login's editor")
             pressNewOver(root + ".leave.yes", words: "Leave", "the yes of the new login's question before leaving")
             require(moveTitle, "the title of the page of the move after Leave", timeout: 30)
-            XCTAssertFalse(newEditorBack.exists, "the new login's editor still stands under the page of the move after Leave")
+            XCTAssertTrue(waitUntil(10, { !self.newEditorBack.exists }), "the new login's editor still stands under the page of the move after Leave")
         }
     }
 

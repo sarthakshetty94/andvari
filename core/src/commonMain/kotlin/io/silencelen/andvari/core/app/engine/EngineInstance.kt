@@ -209,18 +209,39 @@ internal class EngineInstance(private val app: EngineAppApi) : InstanceApi {
      * holds and the very same copies are held there, each stopped or not as it was; otherwise a new one, handed to [keep].
      * A copy more, a copy fewer, another copy in its place or a copy let go and held again since (its mark differs) gives
      * a new check, so a yes given before covers no copy it was not asked about.
+     * [atYes]: this is the read for a yes to [last]'s check ([forgetServerConfirmed]). The yes then also stands if the notes
+     * have less to tell by now, as long as the check named every kind that is left. One kind that it did not name makes a new
+     * check, however few are left.
      */
-    private fun forgetCheckAt(origin: String, last: ShownForget?, keep: (ShownForget) -> Unit): io.silencelen.andvari.core.app.ForgetServerCheck {
+    private fun forgetCheckAt(origin: String, last: ShownForget?, atYes: Boolean = false, keep: (ShownForget) -> Unit): io.silencelen.andvari.core.app.ForgetServerCheck {
         val stop = app.stopForForgetting(origin)
+        // The logins the phone caught that the forgetting takes, counted now: every account's there, and at the former
+        // addresses of the account kept there. Other entries than those counted, also at the same count, make a new check: a
+        // yes to the older one is STALE, and the plain call asks
+        // ([io.silencelen.andvari.core.app.ForgetServerCheck.needsConfirmation]).
+        val former = app.formerAddressesForForget(origin)
+        val caughtThere = app.caughtGoingWithForget(origin, former)
+        // The passkeys the AutoFill extension made that wait here, every account's there and at the same former addresses,
+        // counted by their outsides only: the forgetting keeps them, and its question says so. Other entries than those
+        // counted make a new check: a yes to the older one is STALE, and the plain call asks.
+        val passkeysThere = app.passkeysWaitingAtForget(origin, former)
+        // What the yes covers: these very entries, and no others at the same numbers.
+        val counted = io.silencelen.andvari.core.app.CountedEntries(caughtThere, passkeysThere, stop.held, stop.changes)
+        // What the notes of the accounts there still have to tell, by kind only, the note of the vault open here included:
+        // the forgetting deletes them, so the question says so and asks, and a change makes a new check.
+        val untold = app.untoldAtForget(origin)
         if (last != null) {
             val s = last.check
             if (last.copies == stop.copies && s.origin == origin && s.restoredStop == stop.stopped && s.unsentChanges == stop.count &&
                 s.open == stop.open && s.onlyLockHidesCount == stop.onlyLockHidesCount && s.keptOpen == stop.keptOpen &&
-                s.onlyOthersStopped == stop.onlyOthersStopped
+                s.onlyOthersStopped == stop.onlyOthersStopped && s.counted.sameAs(counted) && s.signedOutChanges == stop.signedOutChanges &&
+                s.backupKeepsSome == stop.backupKeepsSome &&
+                (s.untold == untold || (atYes && s.untold.containsAll(untold)))
             ) return s
         }
         val check = io.silencelen.andvari.core.app.ForgetServerCheck(
-            origin, stop.stopped, stop.count, stop.open, stop.onlyLockHidesCount, stop.keptOpen, stop.onlyOthersStopped,
+            origin, stop.stopped, stop.count, stop.open, stop.onlyLockHidesCount, stop.keptOpen, stop.onlyOthersStopped, stop.held?.size,
+            caughtThere?.size, former, passkeysThere?.size, untold, counted, stop.signedOutChanges, stop.backupKeepsSome,
         )
         keep(ShownForget(check, stop.copies))
         return check
@@ -236,10 +257,13 @@ internal class EngineInstance(private val app: EngineAppApi) : InstanceApi {
 
     /** [forgetServerConfirmed]: only the check on show for a server on show lets a stopped copy there go. */
     private suspend fun forgetServerConfirmedAsked(check: io.silencelen.andvari.core.app.ForgetServerCheck): PlainResult {
+        app.policyRunOver()
         val instance = onShow().firstOrNull { it.label.origin == check.origin } ?: return PlainResult.STALE
-        if (forgetServerCheck(instance) !== check) return PlainResult.STALE
+        // The check is read again for this yes: it also stands if the notes have less to tell by now ([forgetCheckAt]).
+        if (app.phase == AppPhase.STARTING ||
+            forgetCheckAt(instance.label.origin, forgetShown, atYes = true) { forgetShown = it } !== check) return PlainResult.STALE
         forgetShown = null
-        return forgetServerNow(instance)
+        return forgetServerNow(instance, check)
     }
 
     private suspend fun followMoveAsked(card: InstanceCardState.Moved): MoveResult {
@@ -400,26 +424,33 @@ internal class EngineInstance(private val app: EngineAppApi) : InstanceApi {
 
     /** [forgetServerAtNewAddressConfirmed]: only the check on show, for a moved card on show, lets the copies there go. */
     private suspend fun forgetServerAtNewAddressConfirmedAsked(check: io.silencelen.andvari.core.app.ForgetServerCheck): PlainResult {
+        app.policyRunOver()
         val card = onShow().firstNotNullOfOrNull { (it.card as? InstanceCardState.Moved)?.takeIf { m -> m.toOrigin == check.origin } }
             ?: return PlainResult.STALE
         if (forgetServerAtNewAddressCheck(card) !== check) return PlainResult.STALE
         forgetThereShown = null
-        return forgetServerAtNewAddressNow(card)
+        return forgetServerAtNewAddressNow(card, check)
     }
 
     private suspend fun forgetServerAtNewAddressAsked(card: InstanceCardState.Moved): PlainResult {
-        // A stopped copy held there, or changes not sent that would go with a copy there (counted or not), go only after
+        app.policyRunOver()
+        // A stopped copy held there, or changes not sent that the forgetting would take (counted or not), go only after
         // the person confirmed the check that asked about them.
         val check = forgetServerAtNewAddressCheck(card) ?: return PlainResult.STALE
         if (check.needsConfirmation) return PlainResult.UNSENT_NOT_CONFIRMED
-        return forgetServerAtNewAddressNow(card)
+        return forgetServerAtNewAddressNow(card, check)
     }
 
-    /** The forgetting of the server at [card]'s new address itself, once the rule above is met. */
-    private suspend fun forgetServerAtNewAddressNow(card: InstanceCardState.Moved): PlainResult {
+    /** The forgetting at [card]'s new address itself, once [check] meets the rule above: the caught logins it counted go. */
+    private suspend fun forgetServerAtNewAddressNow(card: InstanceCardState.Moved, check: io.silencelen.andvari.core.app.ForgetServerCheck): PlainResult {
         val origin = movedOnShow(card) ?: return PlainResult.STALE
         val there = card.toOrigin
-        forgetOrigin(there, road = CopyRoad.StopEnd.forgettingTheServer(card))
+        val gone = app.keyHeldThrough(there, null, check.formerOrigins) {
+            val road = CopyRoad.StopEnd.forgettingTheServer(card, check.counted.caughtIds)
+            app.countedGoesFirst(there, road).also { if (it) forgetOrigin(there, road = road) }
+        }
+        // This device could not remove all that the question counted: the server there stays known, and the person is told.
+        if (!gone) return app.notAllRemoved()
         app.sweepAccounts()
         // The move is judged again from the chain, now that nothing stands at the new address.
         val status = app.working { app.trust.refresh(origin) }
@@ -481,36 +512,55 @@ internal class EngineInstance(private val app: EngineAppApi) : InstanceApi {
         app.policies.forget(origin)
         // A kit's notice or mark of an account there, and the kept session's mark, go with the server.
         app.kitMarksForgotten(origin)
+        // This device's records of its device entries there went with the server. So the entries that sign-outs there left in
+        // the sign-out's mark stay, but they no longer name the server, the account or the device entry.
+        app.signOutMarksNameLess(origin, null)
     }
 
     private suspend fun forgetServerAsked(instance: InstanceSnapshot): PlainResult {
+        app.policyRunOver()
         if (app.phase == AppPhase.STARTING || onShow().none { it === instance }) return PlainResult.STALE
-        // A stopped copy held there, or changes not sent that would go with a copy there (counted or not), go only after the
+        // A stopped copy held there, or changes not sent that the forgetting would take (counted or not), go only after the
         // person confirmed the check that asked about them.
-        if (forgetServerCheck(instance)?.needsConfirmation != false) return PlainResult.UNSENT_NOT_CONFIRMED
-        return forgetServerNow(instance)
+        val check = forgetServerCheck(instance)
+        if (check == null || check.needsConfirmation) return PlainResult.UNSENT_NOT_CONFIRMED
+        return forgetServerNow(instance, check)
     }
 
-    /** The forgetting itself, once the rule above is met. */
-    private suspend fun forgetServerNow(instance: InstanceSnapshot): PlainResult {
+    /** The forgetting itself, once the rule above is met by [check]: of the logins the phone caught there, those it counted go. */
+    private fun forgetServerNow(instance: InstanceSnapshot, check: io.silencelen.andvari.core.app.ForgetServerCheck): PlainResult =
+        app.keyHeldThrough(instance.label.origin, null, check.formerOrigins) { forgetServerHeld(instance, check) }
+
+    /** The steps of [forgetServerNow], with the key of every account there held back. */
+    private fun forgetServerHeld(instance: InstanceSnapshot, check: io.silencelen.andvari.core.app.ForgetServerCheck): PlainResult {
         val origin = instance.label.origin
-        app.kitFlow.drop()
+        val road = CopyRoad.StopEnd.forgettingTheServer(instance, check.counted.caughtIds)
         val session = app.keeper.session
         val ownSession = session != null && session.origin == origin
-        // The session ends on the device only (no logout: the server is told nothing), its quick-unlock key with it; the
-        // vault closes first, so its cache file is not open while it is deleted. The forgetting completes whatever that
-        // close threw; that throw is thrown on at its end.
-        // An open editor that holds work not saved yet goes with the forgetting: noted first, while the content is alive,
-        // in this process's memory only, for the first screen that follows ([EngineAppApi.editorAtForget]).
-        if (ownSession) app.editorAtForget()
-        var fault = if (ownSession) app.endVaultCaught(null) else null
+        // An open editor that holds work not saved yet goes with the forgetting: noted first, while the content is alive, in
+        // this process's memory for the first screen that follows, and at rest for each later one, until the line's own
+        // dismiss ([EngineAppApi.editorAtForget]).
+        val editorNoted = ownSession && app.editorAtForget()
+        // The vault closes next, as at a lock, so its cache file is not open while it is deleted. The forgetting completes
+        // whatever that close threw; that throw is thrown on at its end.
+        var fault = if (ownSession) app.lockedForForgetting() else null
         app.afterClose({ fault }) {
-            if (ownSession) app.keeper.forget(forgetIdentity = false)
-            val road = CopyRoad.StopEnd.forgettingTheServer(instance)
+            // Everything that the question counted as lost goes before the end itself. Only then does the session end, on the
+            // device only (no logout: the server is told nothing), its quick-unlock key with it. Where this device refuses one
+            // of these removals or the end's own first step, the forgetting stops: the account stays, locked, and the person is
+            // told that instead of what the close threw.
+            val begun = app.countedGoesFirst(origin, road) &&
+                (session == null || !ownSession || app.unlessRefused(session.userId, false) { app.keeper.forget(forgetIdentity = false, caught = road.named); true })
+            if (!begun) {
+                fault = null
+                return app.notAllRemoved(editorNoted)
+            }
+            app.kitFlow.drop()
             forgetOrigin(origin, listOfNotNull(session?.userId?.takeIf { ownSession }), road = road)
-            // The server is told nothing. The journey that led here is over either way. The session's own account was this
-            // server's: what its end takes is what the forgetting takes (the logins caught for that server's accounts only).
-            fault = app.joinFaults(fault, if (ownSession) app.sessionGoneCaught(road = road) else app.sessionGoneCaught())
+            // The server is told nothing. The journey that led here is over either way. Where the session was this server's,
+            // its end takes what the forgetting takes (of the caught logins, only those of this server's accounts). The
+            // question counted nothing of an account at another server, so nothing of such an account goes.
+            fault = app.joinFaults(fault, app.sessionGoneCaught(road = road, server = origin))
             // Then what is kept by the id of an account this device no longer knows anywhere goes ([AccountSweep]).
             app.sweepAccounts()
         }

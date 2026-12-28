@@ -730,6 +730,9 @@ export const SAVE_UNLOCK_TOOLBAR = "Open andvari from the toolbar and unlock it 
 /** Approved wording: a Save clicked while locked on a login that can't wait for the unlock (`locked_not_kept`): andvari knows no account
  *  for it here, or could not note the click. The login is dropped, so the line says how to save it. */
 export const SAVE_NEEDS_UNLOCK_FIRST = "This login wasn't saved, and andvari can't save it after you unlock. Open andvari from the toolbar first, then sign in here again and press Save.";
+/** Approved wording: a Save whose login went with a lock before it was sent, where another account is open by now. It never names that
+ *  account or its address: the page can be anyone's. */
+export const SAVE_OTHER_ACCOUNT = "This login wasn't saved, and andvari is open with another account now. Switch to the account you want it in, then sign in here again and press Save.";
 
 /** Approved wording (the released extension's own words): a login fill, `locked`. */
 export const FILL_LOCKED = "andvari locked before it could fill — unlock and try again.";

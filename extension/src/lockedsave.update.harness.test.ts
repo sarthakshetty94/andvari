@@ -62,7 +62,7 @@ test("a mistyped password saved while locked over a known login: nothing written
 
   assertShopUntouched(made, n, "at the unlock");
   assert.deepEqual(toastsSince(world, from), [], "no saved toast");
-  const offer = newestUpdateOffer(world, from, shopId);
+  const offer = newestUpdateOffer(offersSince(world, from), shopId);
   assert.ok(offer, "the page is offered the Update of the stored login");
   assertNamesTheShop(offer, shopId);
   const onLoad = await offerOnPage(w, SHOP);
@@ -76,7 +76,7 @@ test("a mistyped password saved while locked over a known login: nothing written
   assert.deepEqual(toastsSince(world, from), [], "and no saved toast");
 
   // The person presses Update on the offer the unlock showed: now, and only now, the login's password changes.
-  const fresh = newestUpdateOffer(world, from, shopId, late);
+  const fresh = newestUpdateOffer([...offersSince(world, from), late?.pending], shopId);
   assert.ok(fresh, "an Update offer stands");
   const r = await w.page(pressOf(fresh), TAB, SHOP);
   assert.equal(r?.ok, true, JSON.stringify(r));
@@ -120,7 +120,7 @@ test("a capture on a sibling host saved while locked: the shop's login is not ch
 
   assertShopUntouched(made, n, "at the unlock");
   assert.deepEqual(toastsSince(world, from), [], "no saved toast");
-  const offer = newestUpdateOffer(world, from, shopId);
+  const offer = newestUpdateOffer(offersSince(world, from), shopId);
   assert.ok(offer, "the page is offered the Update of the shop's login");
   assertNamesTheShop(offer, shopId);
   assert.notEqual(offerLoginHost(offer), FORUM_HOST, "the login it would change is not named as the page's host");

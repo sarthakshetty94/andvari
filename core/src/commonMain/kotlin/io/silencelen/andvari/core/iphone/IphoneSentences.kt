@@ -1,5 +1,6 @@
 package io.silencelen.andvari.core.iphone
 
+import io.silencelen.andvari.core.app.AccountDeletedNotice
 import io.silencelen.andvari.core.app.AppSnapshot
 import io.silencelen.andvari.core.app.AskOperatorResult
 import io.silencelen.andvari.core.app.CodeResult
@@ -469,7 +470,7 @@ enum class IphonePlaceholder(val gloss: String, val words: String? = null) {
     NOTICE_SIGNED_OUT_BY_SERVER("notice: the server ended this device's session", words = "You were signed out on this device. This can happen when the device is removed from your account, when your master password is changed or reset on another device, when the server's admin turns your account off, or when the sign-in here has run out. Sign in again to carry on."),
     NOTICE_OPERATOR_NEEDS_COMPUTER("notice: this account now runs the server, so this phone signed it out; use the desktop app or the command-line tool", words = "This is the server's admin account. It can only be used in the andvari desktop app or in andvari-cli, so andvari doesn't keep it on this phone."),
     RECOVERY_CHECK_STOPPED("notice: the recovery stopped because the account the operator restored is not the person's own; nothing was changed", words = "andvari stopped. No password was set and nothing was changed. Tell the operator that the account they restored wasn't yours."),
-    NOTICE_SIGN_OUT_NOT_CONFIRMED("notice: you signed out here, but the server did not confirm it ended this device's session; Sign this device out on another device ends it", words = "You're signed out, but andvari couldn't confirm that your server ended this device's sign-in, so it may stay signed in until it runs out. To end it now, open Settings → Your devices on another of your devices, find this device, and choose Sign this device out."),
+    NOTICE_SIGN_OUT_NOT_CONFIRMED("notice: at least one account was signed out here, now or earlier, and the server did not confirm that it ended the sign-in too; one notice for all such accounts; where another device still lists this one as signed in, Sign this device out there ends it", words = "andvari couldn't confirm with the server that every sign-out on this device went through, so one or more sign-ins may still be open there. On another device, open each account that was signed out on this one, and look under Settings → Your devices. If this device is still signed in there, choose Sign this device out."),
     FIRST_SIGNUP_CLOSED("the first screen's second button while sign-up is closed", words = "Sign-up is closed right now"),
     FIRST_SIGNUP_CLOSED_LINE("the line under the first screen's second button while sign-up is closed", words = "You can still sign in to an account you already have."),
     FIRST_SIGNUP_INVITATION_ONLY("the first screen's second button while sign-up needs an invitation", words = "Sign-up is invitation-only right now"),
@@ -1148,6 +1149,7 @@ internal object IphoneOutcomeWords {
         VaultActionResult.NEEDS_UNCOMPARED_WARNING,
         DeletionResult.BLOCKED,
         DeletionResult.OUTCOME_UNKNOWN,
+        DeletionResult.UNDER_WAY,
     )
 
     /**
@@ -1374,6 +1376,7 @@ internal object IphoneOutcomeWords {
         DeletionResult.STILL_CHANGING to "your shared vaults kept changing while andvari tried; nothing was deleted; try again",
         DeletionResult.CHANGED_ELSEWHERE to "the master password was changed on another device meanwhile; nothing was deleted",
         DeletionResult.OUTCOME_UNKNOWN to "andvari can't tell yet whether the account was deleted: the answer never came",
+        DeletionResult.UNDER_WAY to "a deletion of the account is already under way; this press sent nothing",
 
         // ---- people, devices ----
         ComparisonResult.LINK_FAILED to "the connection could not be checked",
@@ -1506,7 +1509,17 @@ class IphoneAskWords internal constructor(
     val tryAgain: IphoneText? = null,
     /** How many of the [lines], from the first, say what the yes would lose. */
     internal val losses: Int = 0,
-)
+    /** How many of the [lines], right after the [losses], say what stays on this phone and waits here after the yes. */
+    internal val stays: Int = 0,
+    /** How many of the [lines], right after the [stays], say what andvari still has to tell about the account, and can't after the yes. */
+    internal val noted: Int = 0,
+) {
+    /**
+     * How many of the [lines], from the first, say what goes or what stays of what is only on this phone, or what andvari
+     * still has to tell. A person reads them before the yes.
+     */
+    internal val told: Int get() = losses + stays + noted
+}
 
 /**
  * The sentence of each value the iPhone's screen model hands, one function each, named for the value. Each says the
@@ -1572,6 +1585,14 @@ object IphoneSentences {
     /** An engine line, its slots filled by the engine, as the shared code gives it. */
     fun line(line: CopyLine): IphoneText = IphoneText.of(line)
 
+    /**
+     * What the notice after a deletion says, as one text with a paragraph for each of its lines
+     * ([AccountDeletedNotice.lines]): that the account is deleted, then the logins and the passkeys from autofill that came
+     * in after the person's yes was counted, then passkeys from autofill that may still be on this phone.
+     */
+    fun accountDeleted(notice: AccountDeletedNotice): IphoneText =
+        IphoneText.Plain(notice.lines.joinToString("\n\n") { IphoneText.of(it).shown() })
+
     /** The notice that this device's saved sign-in cannot be read ([IphoneTrustModel.savedSignInUnreadable]); null without it. */
     fun savedSignInUnreadable(unreadable: Boolean): IphoneText? = if (unreadable) IphoneText.ph(IphonePlaceholder.SAVED_SIGN_IN_UNREADABLE) else null
 
@@ -1636,12 +1657,16 @@ object IphoneSentences {
     /**
      * A sign-out's confirmation where it stands ([SignOutAsk.state]); null while it is closed. Both steps say the
      * engine's lines, each where there is one: a stopped copy's backup file, the changes not sent, then the vaults kept
-     * under Recently removed; and last the logins autofill caught that go too ([caughtLost]). The first step then says
-     * what sending first answered, and has the sign-out button (a switch's first step is its own place, with the engine's
-     * label). The second has its title and button, by [SignOutAskState.switching].
+     * under Recently removed; the logins autofill caught that go too ([caughtLost]), or, over a stopped copy, that they
+     * stay on this phone ([SignOutCheck.caughtKeptLine]); the passkeys from autofill that still wait and stay
+     * here ([SignOutCheck.passkeysLine]); and last what andvari still has to tell about the account
+     * ([SignOutCheck.notedLines]). The first step then says what sending first answered,
+     * and has the sign-out button (a switch's first step is its own place, with the engine's label). The second has its
+     * title and button, by [SignOutAskState.switching].
      * Over a copy that cannot be opened ([SignOutCheck.unopenableCopy]), at either step and for a switch too: the engine's
-     * one line and then [caughtLost] (with the working mark while the opening is tried again), the first answer that tries
-     * it again ([IphoneAskWords.tryAgain]) and the second that deletes the copy ([IphoneAskWords.confirm]).
+     * one line, then the lines about the caught logins, the passkeys and what andvari still has to tell, as above (with the
+     * working mark while the opening is tried again), the first answer that tries it again ([IphoneAskWords.tryAgain]) and
+     * the second that deletes the copy ([IphoneAskWords.confirm]).
      */
     fun signOutAsk(state: SignOutAskState): IphoneAskWords? = when {
         state.step == SignOutStep.CLOSED -> null
@@ -1659,42 +1684,64 @@ object IphoneSentences {
 
     private fun unopenableAsk(check: SignOutCheck, caught: Int?, trying: Boolean): IphoneAskWords {
         val lost = listOfNotNull(check.unopenableLine?.let { IphoneText.of(it) }, caughtLost(caught))
+        val stays = listOfNotNull(check.caughtKeptLine, check.passkeysLine).map { IphoneText.of(it) }
+        val noted = check.notedLines.map { IphoneText.of(it) }
         return IphoneAskWords(
             title = null,
-            lines = lost + listOfNotNull(if (trying) IphoneText.ph(IphonePlaceholder.WORKING) else null),
+            lines = lost + stays + noted + listOfNotNull(if (trying) IphoneText.ph(IphonePlaceholder.WORKING) else null),
             confirm = check.deleteCopyLabel?.let { IphoneText.of(it) },
             tryAgain = check.tryAgainLabel?.let { IphoneText.of(it) },
             losses = lost.size,
+            stays = stays.size,
+            noted = noted.size,
         )
     }
 
     private fun ordinarySignOutAsk(state: SignOutAskState): IphoneAskWords? {
         val lost = listOfNotNull(state.check?.restoredLine, state.check?.line, state.check?.heldLine).map { IphoneText.of(it) } +
             listOfNotNull(caughtLost(state.caught))
+        val stays = listOfNotNull(state.check?.caughtKeptLine, state.check?.passkeysLine).map { IphoneText.of(it) }
+        val noted = state.check?.notedLines.orEmpty().map { IphoneText.of(it) }
         return when (state.step) {
             SignOutStep.CLOSED -> null
             SignOutStep.FIRST -> IphoneAskWords(
                 title = null,
-                lines = lost + listOfNotNull(
+                lines = lost + stays + noted + listOfNotNull(
                     state.sendAnswer?.let { IphoneText.forResult(it, 0) },
                     if (state.sending) IphoneText.ph(IphonePlaceholder.WORKING) else null,
                 ),
                 confirm = if (state.switching) null else IphoneText.ph(IphonePlaceholder.SIGN_OUT),
                 losses = lost.size,
+                stays = stays.size,
+                noted = noted.size,
             )
             SignOutStep.SECOND -> IphoneAskWords(
                 title = IphoneText.ph(if (state.switching) IphonePlaceholder.SWITCH_SECOND_CONFIRM else IphonePlaceholder.SIGN_OUT_SECOND_CONFIRM),
-                lines = lost,
+                lines = lost + stays + noted,
                 confirm = IphoneText.ph(if (state.switching) IphonePlaceholder.SWITCH_ALL_THE_SAME else IphonePlaceholder.SIGN_OUT_ALL_THE_SAME),
                 losses = lost.size,
+                stays = stays.size,
+                noted = noted.size,
             )
         }
     }
 
-    /** The second step of forgetting an account whose deletion got no answer ([IphoneTrustModel.forgetUnknownAsked]); null while closed. */
+    /**
+     * The second step of forgetting an account whose deletion got no answer ([IphoneTrustModel.forgetUnknownAsked]): the
+     * check's lines, then the one about the vaults kept under Recently removed, the one about the logins autofill caught
+     * (over a stopped copy they stay, and it says so) and the one about the passkeys from autofill that stay here; last,
+     * what andvari still has to tell about the account ([ForgetUnknownDeletion.notedLines]). Null while closed.
+     */
     fun forgetUnknownAsk(ask: ForgetUnknownAsk?): IphoneAskWords? = ask?.let {
-        val lost = listOfNotNull(it.check.restoredLine, it.check.confirmLine, it.check.unsentLine).map { l -> IphoneText.of(l) }
-        IphoneAskWords(null, lost, IphoneText.ph(IphonePlaceholder.FORGET_UNKNOWN_DELETION_CONFIRM), losses = lost.size)
+        val lost = listOfNotNull(
+            it.check.restoredLine, it.check.confirmLine, it.check.unsentLineWith(it.check.caughtLogins), it.check.heldLine, it.check.caughtLine(it.check.caughtLogins),
+        ).map { l -> IphoneText.of(l) }
+        val stays = listOfNotNull(it.check.caughtKeptLine, it.check.passkeysLine).map { l -> IphoneText.of(l) }
+        val noted = it.check.notedLines.map { l -> IphoneText.of(l) }
+        IphoneAskWords(
+            null, lost + stays + noted, IphoneText.ph(IphonePlaceholder.FORGET_UNKNOWN_DELETION_CONFIRM),
+            losses = lost.size, stays = stays.size, noted = noted.size,
+        )
     }
 
     /** The question for the name a link carries ([IphoneTrustModel.nameAsk]), with the engine's reason a name was not kept; null while closed. */
@@ -1704,7 +1751,28 @@ object IphoneSentences {
 
     /** The confirmation to remove the operator's account [held] from this phone ([IphoneTrustModel.removeHeldAsked]); null while closed. */
     fun removeHeldAsked(asked: Boolean, held: HeldOperatorAccount?): IphoneAskWords? =
-        if (!asked || held == null) null else IphoneAskWords(null, listOf(IphoneText.of(held.removeLine)), IphoneText.ph(IphonePlaceholder.OPERATOR_HELD_REMOVE_CONFIRM))
+        if (!asked || held == null) null
+        else IphoneAskWords(null, heldLost(held).map { IphoneText.of(it) }, IphoneText.ph(IphonePlaceholder.OPERATOR_HELD_REMOVE_CONFIRM))
+
+    /**
+     * What the question says, line by line, before the operator's account [held] is removed from this phone: that its copy
+     * here goes; as on the card, that this phone may not have stored every change ([HeldOperatorAccount.notStoredLine]);
+     * what a stopped copy may hold; the vaults kept under Recently removed, the logins that autofill caught, and the
+     * passkeys from autofill that stay. Last comes what andvari still has to tell ([HeldOperatorAccount.notedLines]).
+     */
+    internal fun heldLost(held: HeldOperatorAccount): List<CopyLine> = listOfNotNull(
+        held.removeLineWith(held.caughtLogins), held.notStoredLine, held.stoppedLine, held.heldLine, held.caughtLine(held.caughtLogins), held.passkeysLine,
+    ) + held.notedLines
+
+    /**
+     * The first screen's card of the operator's account [held], in paragraphs: that the account is on this phone, then,
+     * where the engine says so, that this phone may not have stored every change that hadn't synced
+     * ([HeldOperatorAccount.notStoredLine]).
+     */
+    internal fun heldCard(held: HeldOperatorAccount): IphoneText {
+        val notStored = held.notStoredLine ?: return line(held.line)
+        return IphoneText.Plain(line(held.line).shown() + "\n\n" + line(notStored).shown())
+    }
 
     /** A wait the server named, in seconds, as a length of time ("a while" for none). */
     fun waitLength(seconds: Int): IphoneText = IphoneOutcomeWords.waitLength(seconds)

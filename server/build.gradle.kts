@@ -29,7 +29,8 @@ dependencies {
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.java)
 
-    implementation(libs.sqlite.jdbc)
+    // The server's own SQLite driver, newer than the one :core brings; Gradle takes the newer of the two here.
+    implementation(libs.server.sqlite.jdbc)
     implementation(libs.logback.classic)
     implementation(libs.angus.mail) // cut 4 email-invite: SMTP submission (jakarta.mail impl)
     implementation(libs.micrometer.prometheus)

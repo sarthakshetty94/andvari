@@ -5,7 +5,7 @@
 // The real background.ts, driven through testing/bgharness.ts.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { passTime, settle } from "./testing/bgharness.ts";
+import { passTime, reached, settle } from "./testing/bgharness.ts";
 import { pressOf } from "./testing/lockedsaveseam.ts";
 import { captureWhileLocked, offerOnPage, putsSince, SHOP, shownSince, TAB, twoAccounts } from "./testing/lockedsavekit.ts";
 import {
@@ -25,6 +25,7 @@ import {
   NEWS_PW,
   NEWS_TAB,
   NOT_KEPT,
+  notNowOn,
   pressedWhileLocked,
   PW,
   restart,
@@ -105,7 +106,7 @@ for (const both of [false, true]) {
     const count = holdCount(made);
     const first = press(made, offer);
     await settle(30);
-    assert.equal(count.hit(), true, "rig: the count is being written");
+    await reached(count.hit, "rig: the count is being written");
     const again = await captureWhileLocked(made.w, SHOP, "sam", PW, { mustOffer: false });
     assert.ok(again, "rig: a second banner was drawn");
     const second = both ? press(made, again) : Promise.resolve("locked");
@@ -134,7 +135,7 @@ test("a Save that landed is settled for good: a newer capture of that login neve
   const hold = holdSave(made, true);
   const saving = made.w.popup({ type: "resolvePendingSave", action: "save", offerSeq: shown?.pending?.offerSeq });
   await settle(40);
-  assert.equal(hold.came, true, "rig: the popup's save is on the way");
+  await reached(() => hold.came, "rig: the popup's save is on the way");
   await made.w.page({ type: "capturedCredential", username: "sam", password: PW }, TAB, SHOP); // the site asks to sign in again
   hold.release();
   assert.equal((await saving)?.ok, true, "rig: it landed");
@@ -323,7 +324,7 @@ test("'Forget the earlier account': a login caught for it goes at once, though n
 
 test("'Forget the earlier account' while a Not now is being written, and Save pressed on another of its logins before the removal's turn: no count is left at rest", async () => {
   const made = await lockedWorld();
-  await pressedWhileLocked(made);
+  const offer = await pressedWhileLocked(made);
   await pressedWhileLocked(made, NEWS_PW, NEWS_TAB, NEWS);
   const MAIL = "https://mail.example";
   const MAIL_TAB = 6;
@@ -335,9 +336,9 @@ test("'Forget the earlier account' while a Not now is being written, and Save pr
   made.server.addAccount({ email, password });
   assert.equal((await made.w.popup({ type: "unlock", email, password })).code, "remade_account");
   const count = holdCount(made);
-  await made.w.page({ type: "resolvePendingSave", action: "dismiss" }, TAB, SHOP);
+  await made.w.page(notNowOn(offer), TAB, SHOP);
   await settle(40);
-  assert.equal(count.hit(), true, "rig: a count is being written");
+  await reached(count.hit, "rig: a count is being written");
   const forgetting = made.w.popup({ type: "forgetEarlierAccount", email });
   await settle(100);
   const pressing = made.w.page(pressOf(third.pending), MAIL_TAB, MAIL);
@@ -352,7 +353,7 @@ test("'Forget the earlier account' while a Not now is being written, and Save pr
 
 test("'Forget the earlier account' while a Not now on one of its two logins is being written: no count is left at rest", async () => {
   const made = await lockedWorld();
-  await pressedWhileLocked(made);
+  const offer = await pressedWhileLocked(made);
   await pressedWhileLocked(made, NEWS_PW, NEWS_TAB, NEWS);
   const { email, password } = made.acct;
   assert.deepEqual(atRest(made), { [made.acct.userId]: 2 }, "rig: both are counted");
@@ -360,9 +361,9 @@ test("'Forget the earlier account' while a Not now on one of its two logins is b
   made.server.addAccount({ email, password });
   assert.equal((await made.w.popup({ type: "unlock", email, password })).code, "remade_account");
   const count = holdCount(made);
-  await made.w.page({ type: "resolvePendingSave", action: "dismiss" }, TAB, SHOP);
+  await made.w.page(notNowOn(offer), TAB, SHOP);
   await settle(40);
-  assert.equal(count.hit(), true, "rig: being written");
+  await reached(count.hit, "rig: being written");
   const forgetting = made.w.popup({ type: "forgetEarlierAccount", email });
   await settle(200);
   count.release();

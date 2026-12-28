@@ -27,11 +27,15 @@ struct RowStatus: Equatable {
 }
 
 /// What a screen reader has to be told of the list as it stands: its page with the lines VoiceOver has to meet, the words
-/// of those lines by id, and its status lines by id.
+/// of those lines by id, its status lines by id, and its lines that are said once while the app runs, by id. `meetRows`:
+/// if a line to meet is the first one of a notice, the ids of all the notice's lines, by the first one's id. `meetWords`
+/// then holds the words of each of them.
 struct RowHeard: Equatable {
     let stand: RowVoiceOverTarget.Stand
     let meetWords: [String: String]
     let statuses: [String: RowStatus]
+    var onceLines: [String: RowToldOnce.Line] = [:]
+    var meetRows: [String: [String]] = [:]
 }
 
 /// An input whose start text was asked for: under this key, this id and this reset number it is never asked again.
@@ -79,12 +83,24 @@ struct RowShape {
     /// The status lines of the list (those inside a question too), by id: each line that carries an announce key, and a
     /// question whose own words do.
     let statuses: [String: RowStatus]
-    /// Every line of the list, and every question by its own words, that VoiceOver has to meet (one with a focus key), in
-    /// the list's order; and their words by id.
+    /// Every line of the list, and every question by its own words, that VoiceOver has to meet (one with a focus key), and
+    /// every row that stands in the place of a press (`IphoneRowList.meets`): a notice by its words, a naming row by its
+    /// first line. All in the list's order; and their words by id.
     let meets: [RowVoiceOverTarget.Line]
     let meetWords: [String: String]
-    /// Every line of the list that VoiceOver says once while the app runs (one with a once key), in the list's order.
+    /// If a notice is drawn as lines and stands in the place of a press: the ids of all its lines, by the first one's id.
+    /// `meetWords` holds the words of each of them.
+    let meetRows: [String: [String]]
+    /// The press that goes with each notice on the page, by its id (`IphoneRowList.closes`). The keys are the ids under which
+    /// the notice's words take VoiceOver's focus: one for a notice in a frame, or one for each of its lines.
+    let closes: [String: String]
+    /// Where the page is shown from when a notice comes up in the place of a press: the notice's top, by the id of its
+    /// words, or of each of its lines where it is drawn as lines (those with a once key).
+    let meetTops: [String: String]
+    /// Every line of the list that VoiceOver says once while the app runs (one with a once key), in the list's order; and
+    /// the same lines by id.
     let notices: [RowToldOnce.Line]
+    let onceLines: [String: RowToldOnce.Line]
 
     init(_ list: IphoneRowList) {
         var resets: [String: Int32] = [:]
@@ -93,7 +109,19 @@ struct RowShape {
         var statuses: [String: RowStatus] = [:]
         var meets: [RowVoiceOverTarget.Line] = []
         var meetWords: [String: String] = [:]
+        var meetTops: [String: String] = [:]
         var notices: [RowToldOnce.Line] = []
+        var onceLines: [String: RowToldOnce.Line] = [:]
+        var closes: [String: String] = [:]
+        let inPlace = Dictionary(list.meets.map { ($0.row, $0) }, uniquingKeysWith: { first, _ in first })
+        let meetRows = Dictionary(list.meets.map { ($0.row, $0.rows) }, uniquingKeysWith: { first, _ in first })
+        let inNotices = Set(list.meets.flatMap { $0.rows })
+        // Where `row` stands in the place of a press, VoiceOver has to meet it by its line `id`, which says `words`.
+        func meet(_ row: IphoneRow, by id: String, _ words: IphoneText) {
+            guard let named = inPlace[RowNames.id(row)] else { return }
+            meets.append(RowVoiceOverTarget.Line(id: id, key: named.key, after: named.presses))
+            meetWords[id] = RowNames.words(words)
+        }
         func walk(_ rows: [IphoneRow]) {
             for row in rows {
                 switch row {
@@ -108,6 +136,21 @@ struct RowShape {
                     if let key = line.onceKey {
                         notices.append(RowToldOnce.Line(key: key, words: RowNames.words(line.text)))
                     }
+                    if line.focusKey == nil {
+                        meet(line, by: RowNames.id(line), line.text)
+                    }
+                    if inNotices.contains(RowNames.id(line)) {
+                        meetWords[RowNames.id(line)] = RowNames.words(line.text)
+                    }
+                    if let close = list.closes[RowNames.id(line)] {
+                        closes[RowNames.id(line)] = close
+                    }
+                    if let once = line.onceKey {
+                        onceLines[RowNames.id(line)] = RowToldOnce.Line(key: once, words: RowNames.words(line.text))
+                        meetTops[RowNames.id(line)] = RowNames.top(line)
+                    }
+                case let naming as IphoneRow.Naming:
+                    meet(naming, by: RowNames.firstLineId(naming), naming.spokenAccount ?? naming.spokenServer)
                 case let input as IphoneRow.Input:
                     resets[RowNames.id(input)] = input.reset
                     if input.start != nil {
@@ -116,6 +159,11 @@ struct RowShape {
                 case let press as IphoneRow.Press:
                     presses[RowNames.id(press)] = press
                 case let notice as IphoneRow.Notice:
+                    meet(notice, by: RowNames.wordsId(notice), notice.text)
+                    meetTops[RowNames.wordsId(notice)] = RowNames.top(notice)
+                    if let close = list.closes[RowNames.id(notice)] {
+                        closes[RowNames.wordsId(notice)] = close
+                    }
                     if let dismiss = notice.dismiss {
                         presses[RowNames.id(dismiss)] = dismiss
                     }
@@ -206,8 +254,18 @@ struct RowShape {
         self.statuses = statuses
         self.meets = meets
         self.meetWords = meetWords
+        self.meetTops = meetTops
+        self.meetRows = meetRows
+        self.closes = closes
         self.notices = notices
+        self.onceLines = onceLines
         signature = list.screenKey + "|" + resets.keys.sorted().map { "\($0)=\(resets[$0] ?? 0)" }.joined(separator: "|")
+    }
+
+    /// Whether the line `id` takes VoiceOver's focus without a focus key of its own: it is a line of a notice, or it stands in
+    /// the place of a press, so that VoiceOver may have to meet it.
+    func takesVoiceOver(_ id: String) -> Bool {
+        closes[id] != nil || meets.contains { $0.id == id && !$0.after.isEmpty }
     }
 
     /// Whether this very press is one the bar draws: compared by identity, as the way back is.
@@ -233,8 +291,8 @@ struct RowContext {
     let shape: RowShape
     let screens: IphoneScreens
     let focus: FocusState<String?>.Binding
-    /// VoiceOver's focus on the list's presses and on a line it has to meet, where the list's view keeps one
-    /// (`RowVoiceOverTarget`); nil elsewhere.
+    /// VoiceOver's focus on the list's presses and on the lines that take it (`RowSpokenFocus`), where the list's view keeps
+    /// one; nil elsewhere.
     var spoken: AccessibilityFocusState<String?>.Binding? = nil
 }
 
@@ -268,8 +326,12 @@ final class RowDesk: ObservableObject {
     /// here.
     private var standing: [String: RowStatus] = [:]
     /// The words of the lines VoiceOver has to meet, by id: a line is said with them where VoiceOver is not reported on
-    /// it in time.
+    /// it in time. For the first line of a notice, these are the words of the whole notice.
     private var meetWords: [String: String] = [:]
+    /// The ids of all the lines of a notice VoiceOver has to meet, by the first one's id.
+    private var meetRows: [String: [String]] = [:]
+    /// The lines on the page on show that are said once while the app runs, by id.
+    private var onceLines: [String: RowToldOnce.Line] = [:]
     /// Where an announcement goes: to the system. A test puts its own here.
     var announce: (AttributedString) -> Void = { AccessibilityNotification.Announcement($0).post() }
     /// The lines of the notices on the page on show (`RowToldOnce`).
@@ -342,6 +404,11 @@ final class RowDesk: ObservableObject {
     func hears(from before: RowHeard, to now: RowHeard) -> RowVoiceOverTarget.Line? {
         standing = now.statuses
         meetWords = now.meetWords
+        for (first, rows) in now.meetRows where rows.count > 1 {
+            meetWords[first] = rows.compactMap { now.meetWords[$0] }.joined(separator: "\n")
+        }
+        meetRows = now.meetRows
+        onceLines = now.onceLines
         let line = voiceOver.meets(from: before.stand, to: now.stand)
         speak()
         return line
@@ -353,6 +420,7 @@ final class RowDesk: ObservableObject {
     func voiceOverStands(on element: Any?) {
         guard let line = voiceOver.stands(on: RowVoiceOverTarget.identifier(of: element)) else { return }
         spoken[line.id] = standing[line.id]?.key
+        met([line.id])
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.speak()
             self?.tell()
@@ -375,12 +443,21 @@ final class RowDesk: ObservableObject {
             if let words = meetWords[line.id] {
                 say(words, instead: true)
             }
+            met(meetRows[line.id] ?? [line.id])
         case .letGo:
             voiceOver.letGo()
             speak()
             tell()
         }
         return false
+    }
+
+    /// VoiceOver stands on the line with this id, or the lines with these ids were just said instead. If one of them is said
+    /// once while the app runs, it counts as said now. No other line does.
+    private func met(_ ids: [String]) {
+        if UIAccessibility.isVoiceOverRunning {
+            _ = RowDesk.told.next(of: ids.compactMap { onceLines[$0] })
+        }
     }
 
     /// Says each status line of the list as it stands that has not been said for its appearance yet: once, when it

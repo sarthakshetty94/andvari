@@ -206,8 +206,7 @@ jobs:
 
       - name: Build
         run: |
-          brew install xcodegen
-          (cd app-ios && xcodegen generate)
+          app-ios/scripts/xcode-project.sh
           set +e
           xcodebuild -project app-ios/Andvari.xcodeproj -scheme Andvari -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build > xcodebuild.log 2>&1

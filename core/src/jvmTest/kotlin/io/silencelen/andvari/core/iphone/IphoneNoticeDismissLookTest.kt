@@ -40,4 +40,12 @@ class IphoneNoticeDismissLookTest {
             assertTrue("RowPressIdPattern(head: \"$head\")" in linkPatterns, "$head is drawn as a link")
         }
     }
+
+    /** Attack: the lock screen's notice about another account's deletion closed by a row, where the first screen's is closed by a link. */
+    @Test
+    fun aNoticeOfTheLockScreenIsClosedByALinkAsOneOfTheFirstScreenIs() {
+        for (head in listOf("firstRun.", "lock.")) {
+            assertTrue("RowPressIdPattern(head: \"$head\", tail: \".dismiss\")" in linkPatterns, "a dismiss under $head is drawn as a link")
+        }
+    }
 }

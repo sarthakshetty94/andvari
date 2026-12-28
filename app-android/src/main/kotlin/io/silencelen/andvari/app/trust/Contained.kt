@@ -214,6 +214,8 @@ internal class GuardedContent(
         quiet(null, null) { inner.backupInto(passphrase, confirm, places) }
     override fun exportSaved(fileName: String, folder: String) = unit { inner.exportSaved(fileName, folder) }
     override fun exportNotSaved(written: Boolean) = unit { inner.exportNotSaved(written) }
+    override fun backupSaved(backup: io.silencelen.andvari.core.client.MadeBackup, fileName: String, folder: String) = unit { inner.backupSaved(backup, fileName, folder) }
+    override fun backupNotSaved(backup: io.silencelen.andvari.core.client.MadeBackup, written: Boolean) = unit { inner.backupNotSaved(backup, written) }
     override fun fillLogins(hosts: List<String>): List<FillLogin> = quiet(null, emptyList()) { inner.fillLogins(hosts) }
     override fun fillMatches(itemId: String, identifiers: List<String>): Boolean = quiet(null, false) { inner.fillMatches(itemId, identifiers) }
     override fun fillCredential(itemId: String): FillCredential? = quiet(null, null) { inner.fillCredential(itemId) }

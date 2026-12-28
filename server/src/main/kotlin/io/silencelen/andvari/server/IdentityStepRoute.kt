@@ -53,7 +53,7 @@ fun Route.identityStepRoutes(s: Services) {
         if (taken) conflict(WireErrors.STEP_TAKEN)
         val req = runCatching { body<IdentityStepPut>() }.getOrElse { badRequest(WireErrors.BAD_STEP) }
         val frame = Bytes.fromB64Canonical(req.step) ?: badRequest(WireErrors.BAD_STEP)
-        val stored = s.db.tx { c ->
+        val stored = sessionTx { c ->
             val keys = operatorSignKeysNaming(s, c, principal.userId)
             if (keys.isEmpty()) forbidden(WireErrors.NOT_OPERATOR)
             val (identityPub, genesis) = c.queryOne("SELECT identityPub,genesis FROM users WHERE userId=?", principal.userId) {

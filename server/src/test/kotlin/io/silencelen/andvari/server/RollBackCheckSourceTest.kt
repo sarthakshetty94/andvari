@@ -19,7 +19,7 @@ class RollBackCheckSourceTest {
             .map { File(it) }.first { it.isFile }
         val sha = MessageDigest.getInstance("SHA-256").digest(source.readBytes()).joinToString("") { "%02x".format(it) }
         assertEquals(
-            "d0664cfc169900c45e67c9cde44d9bb43d4703b4b3c87b0b8e1fa534c8fdf45d",
+            "260bd7a11e767d763a2b011a3b2017049a93a1173705f29abc216c2b44e1aae8",
             sha,
             "the start-up check changed: read every roll-back test again against it before changing this value",
         )

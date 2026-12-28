@@ -9,6 +9,7 @@ import {
 } from "../api/client";
 import type { ItemVersion, Mutation, PushResponse } from "../api/types";
 import { decodeName } from "../crypto/trust/grammar";
+import { shownName } from "../ui/itemtext";
 import { type SealsAbove, sealedAboveVersions } from "./archivedfloor";
 import { carryHeld, type CopyDeletion, deleteCopy, type HeldCarried, heldCopiesAtRest, heldRowKey, markCopyStopped, readWaiting, readWaitingFlagged, sharedVaultAtRest, type WaitingRead } from "./idbcache";
 import { COPY_BEING_REMOVED_PREFIX, copySealed, REMOVAL_SEALED, WIPE_OWED_PREFIX } from "./copyseal";
@@ -490,10 +491,11 @@ export function senderForCopy(
   return Object.assign(send, told);
 }
 
-/** The server's name as the person knows it here: the pinned card's name, or its address when the card names none. */
+/** The server's name as the person knows it here: the pinned card's name, on one safe line ({@link shownName}), or its
+ *  address when the card names none, or only blanks. */
 export function serverNameOf(pins: { pinFor(origin: string): { name: string } | null }, origin: string): string {
   const pin = pins.pinFor(origin);
-  const name = pin ? decodeName(pin.name) ?? "" : "";
+  const name = pin ? shownName(decodeName(pin.name) ?? "") : "";
   return name !== "" ? name : origin;
 }
 

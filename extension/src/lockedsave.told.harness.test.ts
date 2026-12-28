@@ -12,7 +12,7 @@
 // The real background.ts, driven through testing/bgharness.ts.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { passTime, settle } from "./testing/bgharness.ts";
+import { passTime, reached, settle } from "./testing/bgharness.ts";
 import { PENDING_READ, pendingIn, pressOf } from "./testing/lockedsaveseam.ts";
 import { captureWhileLocked, offerOnPage, putsSince, SHOP, shownSince, TAB, toastsSince, twoAccounts } from "./testing/lockedsavekit.ts";
 import {
@@ -31,6 +31,7 @@ import {
   NEWS_TAB,
   noKeyStore,
   NOT_KEPT,
+  notNowOn,
   pressedWhileLocked,
   pressKept,
   PW,
@@ -152,7 +153,7 @@ for (const lands of [true, false]) {
     const n = made.server.pushes.length;
     const hold = holdSave(made, lands);
     await unlock(made);
-    assert.equal(hold.came, true, "rig: the save has reached the server");
+    await reached(() => hold.came, "rig: the save has reached the server");
     closeTab(made.world, TAB);
     await settle(40);
     assert.equal(await toldCount(made), 0, "it is on its way, so nobody is told that it was lost");
@@ -171,7 +172,7 @@ test("the server refuses the save made at the unlock: the page's banner asks aga
   const from = made.world.tabMessages.length;
   const hold = holdSave(made, false);
   await unlock(made);
-  assert.equal(hold.came, true, "rig: the save has reached the server");
+  await reached(() => hold.came, "rig: the save has reached the server");
   hold.release();
   await settle(80);
   assert.deepEqual(putsSince(made.server, n), [], "rig: the server took nothing");
@@ -208,12 +209,12 @@ test("a second press on the same login does not count it twice", async () => {
   assert.deepEqual(atRest(made), { [made.acct.userId]: 2 }, "and once more for a second login, though both its presses came at once");
 });
 
-test("the record at rest holds a number and a random mark, nothing of the login", async () => {
+test("the record at rest holds one random mark, nothing of the login", async () => {
   const made = await lockedWorld();
   await pressedWhileLocked(made);
   const rows = [...(made.world.trusted() as Map<string, any>)].filter(([k]) => k.includes(RECORD));
   assert.equal(rows.length, 1, "one record, for the one account");
-  assert.deepEqual(Object.keys(rows[0]![1]).sort(), ["count", "tell"], "a number and a mark");
+  assert.match(JSON.stringify(rows[0]![1]), /^\{"[0-9a-f-]{36}":\[\]\}$/, "a random mark, and nothing else");
   const text = JSON.stringify(rows);
   for (const secret of [PW, "sam", new URL(SHOP).hostname]) assert.equal(text.includes(secret), false, `it does not hold ${secret === PW ? "the password" : secret}`);
 });
@@ -226,7 +227,7 @@ test("a login lost after the line was drawn survives its Dismiss, and one Dismis
   passTime(STALE_PRESS);
   await unlock(made); // the second login is still held, and its banner asks again
   const first = await told(made);
-  assert.equal(first?.count, 1, "the closed tab's login is told; the one still held is not");
+  assert.equal(first?.length, 1, "the closed tab's login is told; the one still held is not");
   closeTab(made.world, NEWS_TAB);
   await settle(40);
   await made.w.popup(dismissOf(first!));
@@ -425,7 +426,7 @@ test("control: the same login caught again is held from the newer sign-in, as to
 });
 
 for (const [what, settleIt] of [
-  ["Not now on the banner that asked again", async (made: any) => void (await made.w.page({ type: "resolvePendingSave", action: "dismiss" }, TAB, SHOP))],
+  ["Not now on the banner that asked again", async (made: any) => void (await made.w.page(notNowOn(await offerOnPage(made.w, SHOP)), TAB, SHOP))],
   ["Save on the banner that asked again", async (made: any) => void (await made.w.page(pressOf((await offerOnPage(made.w, SHOP))!), TAB, SHOP))],
 ] as const) {
   test(`control: ${what} settles it: nothing is told`, async () => {

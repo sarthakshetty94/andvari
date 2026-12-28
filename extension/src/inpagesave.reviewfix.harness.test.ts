@@ -382,11 +382,11 @@ test("after a popup Save or Not now of a toolbarOnly login or card the tab is to
   await settle(20);
   assert.deepEqual(done(from), [[TAB, "card"]], "a popup Not now of the card tells the tab");
 
-  await catchLogin(w, TAB, SITE, "third.user", "Third-hill-pw-40");
-  await catchCard(w, TAB, SITE, THIRD_FIELDS);
+  const login = await catchLogin(w, TAB, SITE, "third.user", "Third-hill-pw-40");
+  const card = await catchCard(w, TAB, SITE, THIRD_FIELDS);
   from = world.tabMessages.length;
-  assert.equal((await w.page({ type: "resolvePendingSave", action: "dismiss" }, TAB, SITE))?.ok, true, "rig: the page dismissed the login");
-  assert.equal((await w.page({ type: "resolvePendingCardSave", action: "dismiss" }, TAB, SITE))?.ok, true, "rig: the page dismissed the card");
+  assert.equal((await w.page({ type: "resolvePendingSave", action: "dismiss", offerSeq: login.pending.offerSeq }, TAB, SITE))?.ok, true, "rig: the page dismissed the login");
+  assert.equal((await w.page({ type: "resolvePendingCardSave", action: "dismiss", seq: card.pending.seq }, TAB, SITE))?.ok, true, "rig: the page dismissed the card");
   await settle(20);
   assert.deepEqual(done(from), [], "a press on the page sends nothing new");
 });
