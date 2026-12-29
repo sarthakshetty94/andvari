@@ -25,7 +25,7 @@ export interface DrawnVault extends Drawn {
   html(): string;
 }
 
-export async function drawVault(who: Browser): Promise<DrawnVault> {
+export async function drawVault(who: Browser, opts: { readOnlyCopy?: boolean } = {}): Promise<DrawnVault> {
   const page = openPage();
   // The screen opens on the view its address names (a test before this one may have left another view's fragment).
   page.history.replaceState(null, "", "/");
@@ -55,6 +55,7 @@ export async function drawVault(who: Browser): Promise<DrawnVault> {
       isAdmin: false,
       mustChangePassword: false,
       offlineRecoveryReminder: false,
+      readOnlyCopy: opts.readOnlyCopy ?? false,
       onLock: () => {},
       onRevoked: () => {},
     }),

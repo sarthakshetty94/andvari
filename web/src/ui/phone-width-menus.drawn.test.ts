@@ -14,11 +14,11 @@ afterAll(async () => {
   await closePage();
 });
 
-async function drawnAt(width: number): Promise<DrawnVault> {
+async function drawnAt(width: number, readOnlyCopy = false): Promise<DrawnVault> {
   openPage().happyDOM.setViewport({ width, height: 844 });
   const { bob } = await family();
   await bob.store.save(null, { type: "login", name: "Shed Y2", login: { username: "bo", password: "ypw5512" } });
-  return drawVault(bob);
+  return drawVault(bob, { readOnlyCopy });
 }
 
 /** The toolbar's buttons a screen reader names [name] (their aria-label). */
@@ -56,6 +56,15 @@ describe("the toolbar's other presses at phone width", () => {
     expect(spoken(screen.page, "Trash"), "no Trash press of its own").toHaveLength(0);
     await click(more[0]!);
     expect(menuWords(screen.page)).toEqual(["Import", "Back up vault…", "Export for another password manager…", "Trash"]);
+  }, 120_000);
+
+  it("at 390 px a read-only copy's More holds only the two exports and Trash, no Import", async () => {
+    const screen = await drawnAt(390, true);
+    const more = spoken(screen.page, "More");
+    expect(more, "one press called More").toHaveLength(1);
+    expect(spoken(screen.page, "Import"), "no Import press of its own").toHaveLength(0);
+    await click(more[0]!);
+    expect(menuWords(screen.page)).toEqual(["Back up vault…", "Export for another password manager…", "Trash"]);
   }, 120_000);
 
   it("at 390 px More's Trash opens the trash, and its Import opens the import", async () => {
