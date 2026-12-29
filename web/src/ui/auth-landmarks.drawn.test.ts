@@ -55,7 +55,7 @@ describe("signed-out and replacement screens", () => {
 
   it("has one auth-shell main on the error boundary's fallback", async () => {
     const boundary = createRef<ErrorBoundary>();
-    drawn = await draw(createElement(ErrorBoundary, { ref: boundary }, createElement("div", null, "App")));
+    drawn = await draw(createElement(ErrorBoundary, { ref: boundary, children: createElement("div", null, "App") }));
     await act(async () => boundary.current!.setState({ failed: true }));
     expect(drawn.page.textContent).toContain(RENDER_FAILED_HEADING);
     expectAuthMain(drawn.page);
